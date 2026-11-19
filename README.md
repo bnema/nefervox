@@ -17,6 +17,7 @@ nefervox logout P
 nefervox providers       # providers and login state (* = configured)
 nefervox transcribe a.wav
 nefervox type "texte"    # type text into the focused window
+nefervox version
 ```
 
 NeferWL binds:

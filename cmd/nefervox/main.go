@@ -9,6 +9,7 @@
 //	nefervox login [P]      log in to provider P (default: the configured one)
 //	nefervox logout P       forget provider P's credentials
 //	nefervox providers      list providers and their login state
+//	nefervox version        print the version
 package main
 
 import (
@@ -36,6 +37,9 @@ import (
 	"bnema.dev/nefervox/internal/ports"
 )
 
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	log := newLogger()
 	if err := run(log, os.Args[1:]); err != nil {
@@ -51,6 +55,10 @@ func run(log *slog.Logger, args []string) error {
 	cmd := "toggle"
 	if len(args) > 0 {
 		cmd = args[0]
+	}
+	if cmd == "version" {
+		fmt.Println(version)
+		return nil
 	}
 	cfg, warns, err := config.Load()
 	if err != nil {
@@ -101,7 +109,7 @@ func run(log *slog.Logger, args []string) error {
 	case "providers":
 		return listProviders(cfg)
 	case "-h", "--help", "help":
-		fmt.Println("usage: nefervox [toggle|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT]")
+		fmt.Println("usage: nefervox [toggle|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT|version]")
 		return nil
 	}
 	return fmt.Errorf("unknown command %q", cmd)
