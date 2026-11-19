@@ -136,6 +136,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 
 	overlay := gui.Start(gui.Options{Top: cfg.Position == "top"})
 	defer func() {
+		_ = overlay.Close() // no-op once closed; Err waits for it
 		if oerr := overlay.Err(); oerr != nil {
 			log.Warn("overlay", "err", oerr)
 		}
@@ -150,7 +151,6 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 		case <-srv.Commands():
 		case <-time.After(errorLinger):
 		}
-		_ = overlay.Close()
 		return err
 	}
 	var sink, fallback ports.TextSink = vkbd.Sink{Delay: cfg.TypeDelay}, clipboard.Sink{}

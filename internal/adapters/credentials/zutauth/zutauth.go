@@ -88,6 +88,14 @@ func (s *Source) Credential(ctx context.Context) (domain.Credential, error) {
 	return domain.Credential{AccessToken: tok.AccessToken, AccountID: tok.AccountID}, nil
 }
 
+// LoggedIn reports, without network, whether zut has a ChatGPT login.
+func (s *Source) LoggedIn() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _, err := s.load()
+	return err
+}
+
 func (s *Source) now() time.Time {
 	if s.Now != nil {
 		return s.Now()

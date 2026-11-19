@@ -141,8 +141,9 @@ func (r *recording) finish() {
 	}
 }
 
-// signal reaches the recorder's process group while it runs; once reaped,
-// its pid may belong to another process.
+// signal reaches the recorder's process group while it runs. Once reaped,
+// its pid may belong to another process: checking done narrows that window
+// to the moment between the reap and close(done).
 func (r *recording) signal(sig syscall.Signal) {
 	select {
 	case <-r.done:
@@ -179,7 +180,10 @@ func (r *recording) Stop() (domain.Audio, error) {
 		if r.readErr != nil {
 			return domain.Audio{}, r.readErr
 		}
-		return domain.Audio{}, fmt.Errorf("recorder produced no audio (%v): %s", r.waitErr, r.stderr.String())
+		if r.waitErr != nil {
+			return domain.Audio{}, fmt.Errorf("recorder produced no audio (%v): %s", r.waitErr, r.stderr.String())
+		}
+		return domain.Audio{}, fmt.Errorf("recorder produced no audio: %s", r.stderr.String())
 	}
 	if d < minAudio {
 		return domain.Audio{}, ErrTooShort

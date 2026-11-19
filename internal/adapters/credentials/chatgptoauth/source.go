@@ -23,6 +23,16 @@ type Source struct {
 
 var _ ports.CredentialSource = (*Source)(nil)
 
+// LoggedIn reports, without network, whether a login is stored. The
+// fallback is not checked.
+func (s *Source) LoggedIn() error {
+	c, err := s.Store.Get(s.Provider)
+	if errors.Is(err, domain.ErrNotLoggedIn) || err == nil && c.OAuth == nil {
+		return fmt.Errorf("%w: run nefervox login %s", domain.ErrNotLoggedIn, s.Provider)
+	}
+	return err
+}
+
 // Credential returns a usable token.
 func (s *Source) Credential(ctx context.Context) (domain.Credential, error) {
 	s.mu.Lock()

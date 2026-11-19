@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -121,7 +120,7 @@ func callback(state string, out chan<- result) http.Handler {
 		var res result
 		switch {
 		case q.Get("error") != "":
-			res.err = fmt.Errorf("authorization denied: %s", strconv.Quote(q.Get("error")))
+			res.err = fmt.Errorf("authorization denied: %q", q.Get("error"))
 		case q.Get("code") == "":
 			res.err = errors.New("missing authorization code")
 		default:

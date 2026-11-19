@@ -156,3 +156,12 @@ func TestSourceWithoutAnyLoginPointsToNefervox(t *testing.T) {
 	assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
 	assert.ErrorContains(t, err, "nefervox login chatgpt")
 }
+
+func TestLoggedInIsOffline(t *testing.T) {
+	store := portsmocks.NewMockCredentialStore(t)
+	store.EXPECT().Get("chatgpt").Return(domain.StoredCredential{OAuth: &domain.OAuthToken{AccessToken: "a", Expiry: time.Now().Add(-time.Hour)}}, nil).Once()
+	store.EXPECT().Get("chatgpt").Return(domain.StoredCredential{}, domain.ErrNotLoggedIn).Once()
+	s := &Source{Store: store, Provider: "chatgpt", Client: Client{TokenURL: "http://127.0.0.1:1/unreachable"}}
+	assert.NoError(t, s.LoggedIn(), "an expired token still counts, without a refresh")
+	assert.ErrorContains(t, s.LoggedIn(), "nefervox login chatgpt")
+}

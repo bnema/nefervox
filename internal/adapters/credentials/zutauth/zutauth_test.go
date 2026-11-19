@@ -38,6 +38,7 @@ func TestMissingLogin(t *testing.T) {
 	assert.ErrorIs(t, err, domain.ErrUnauthorized)
 	_, err = (&Source{Path: write(t, `{"anthropic":{}}`)}).Credential(context.Background())
 	assert.ErrorIs(t, err, ErrNoLogin)
+	assert.ErrorIs(t, (&Source{Path: write(t, `{"anthropic":{}}`)}).LoggedIn(), ErrNoLogin)
 }
 
 func TestExpiredTokenIsRefreshedAndSaved(t *testing.T) {
@@ -50,7 +51,9 @@ func TestExpiredTokenIsRefreshedAndSaved(t *testing.T) {
 		if !assert.NoError(t, os.WriteFile(p, []byte(strings.Replace(string(data), `"keep"`, `"zut-new"`, 1)), 0o600)) {
 			return
 		}
-		require.NoError(t, r.ParseForm())
+		if !assert.NoError(t, r.ParseForm()) {
+			return
+		}
 		assert.Equal(t, "refresh_token", r.Form.Get("grant_type"))
 		assert.Equal(t, "r1", r.Form.Get("refresh_token"))
 		_, _ = io.WriteString(w, `{"access_token":"new","refresh_token":"r2","expires_in":3600,"id_token":"`+idt+`"}`)

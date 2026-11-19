@@ -4,7 +4,6 @@
 package stt
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -48,13 +47,12 @@ var Providers = map[string]Provider{
 		LoginKind: "ChatGPT account (browser)",
 		Fallback:  "zut's login",
 		New: func(d Deps) (ports.Transcriber, error) {
-			src := &chatgptoauth.Source{
-				Store: d.Store, Provider: "chatgpt",
-				// A zut login works until nefervox has its own.
-				Fallback: zutauth.New(),
-			}
-			// Report a missing login before the user dictates.
-			if _, err := src.Credential(context.Background()); err != nil {
+			// A zut login works until nefervox has its own.
+			zut := zutauth.New()
+			src := &chatgptoauth.Source{Store: d.Store, Provider: "chatgpt", Fallback: zut}
+			// Report a missing login before the user dictates. Offline: a
+			// refresh would delay the recording.
+			if err := src.LoggedIn(); err != nil && zut.LoggedIn() != nil {
 				return nil, err
 			}
 			return &chatgpt.Transcriber{Credentials: src}, nil
