@@ -1,0 +1,142 @@
+# Builds the ermite release for a pushed v* tag (.github/workflows/release.yml)
+# and generates the nefervox-bin PKGBUILD. The workflow verifies that PKGBUILD
+# with makepkg before it pushes it to the AUR, so GoReleaser never uploads it.
+version: 2
+
+project_name: nefervox
+
+# Releases are published on ermite. In CI the runner sets GITHUB_API_URL and
+# GITHUB_SERVER_URL to an address the job can reach; the public URLs are the
+# fallback for a local run.
+github_urls:
+  api: '{{ or (index .Env "GITHUB_API_URL") "https://git.bnema.dev/-/github/api" }}/'
+  upload: '{{ or (index .Env "GITHUB_API_URL") "https://git.bnema.dev/-/github/api" }}/uploads/'
+  download: '{{ or (index .Env "GITHUB_SERVER_URL") "https://git.bnema.dev" }}/'
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: nefervox
+    main: ./cmd/nefervox
+    binary: nefervox
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+      - -buildmode=pie
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    # Same inputs give the same binary.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: nefervox
+    ids: [nefervox]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    # Everything the PKGBUILD package() installs, at the paths of the repo.
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+git:
+  tag_sort: -version:refname
+
+changelog:
+  sort: asc
+  use: git
+  filters:
+    exclude:
+      - "^style(\\([^)]+\\))?:"
+      - "^test(\\([^)]+\\))?:"
+  groups:
+    - title: Added
+      regexp: "^feat(\\([^)]+\\))?!?:"
+      order: 0
+    - title: Fixed
+      regexp: "^fix(\\([^)]+\\))?!?:"
+      order: 1
+    - title: Performance
+      regexp: "^perf(\\([^)]+\\))?!?:"
+      order: 2
+    - title: Changed
+      regexp: "^(refactor|build)(\\([^)]+\\))?!?:"
+      order: 3
+    - title: Documentation
+      regexp: "^docs(\\([^)]+\\))?!?:"
+      order: 4
+    - title: Maintenance
+      regexp: "^(chore|ci)(\\([^)]+\\))?!?:"
+      order: 5
+    - title: Other changes
+      order: 999
+
+release:
+  github:
+    owner: bnema
+    name: nefervox
+  draft: false
+  prerelease: auto
+  mode: replace
+  header: |
+    ## nefervox {{ .Tag }}
+
+    ### Install on Arch Linux
+
+    ```sh
+    paru -S nefervox-bin   # this release, pre-built (x86_64, aarch64)
+    paru -S nefervox-git   # latest main, built from source
+    ```
+
+    ### Install the pre-built archive
+
+    Linux amd64 and arm64. Replace `amd64` with `arm64` on ARM.
+
+    ```sh
+    curl -fLO https://git.bnema.dev/nefervox/releases/download/{{ .Tag }}/nefervox_{{ .Version }}_linux_amd64.tar.gz
+    curl -fLO https://git.bnema.dev/nefervox/releases/download/{{ .Tag }}/checksums.txt
+    sha256sum -c --ignore-missing checksums.txt
+    ```
+
+    The archive holds the `nefervox` binary, the README and the license. See the [README](https://git.bnema.dev/nefervox) for runtime dependencies and the compositor binds.
+
+aurs:
+  - name: nefervox-bin
+    ids: [nefervox]
+    homepage: https://git.bnema.dev/nefervox
+    # Public URL: github_urls.download is the CI-only relay address.
+    url_template: 'https://git.bnema.dev/nefervox/releases/download/{{ .Tag }}/{{ .ArtifactName }}'
+    description: "Push-to-talk dictation for Wayland: speak, then the transcript is typed into the focused window"
+    maintainers:
+      - "bnema <b at bnema dot dev>"
+    license: AGPL-3.0-only
+    # The release workflow verifies and publishes the generated PKGBUILD.
+    skip_upload: true
+    provides: [nefervox]
+    conflicts: [nefervox, nefervox-git]
+    # Loaded or run at runtime (purego, no cgo): not seen by makepkg's
+    # library scan.
+    depends:
+      - glibc
+      - vulkan-icd-loader
+      - vulkan-driver
+      - pipewire-audio # pw-record
+      - ttf-dejavu # overlay text (DejaVu Sans)
+    optdepends:
+      - "wl-clipboard: clipboard output and fallback when typing fails"
+      - "xdg-utils: open the browser for nefervox login chatgpt"
+    package: |-
+      install -Dm755 ./nefervox "${pkgdir}/usr/bin/nefervox"
+      install -Dm644 ./README.md "${pkgdir}/usr/share/doc/nefervox/README.md"
+      install -Dm644 ./LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
