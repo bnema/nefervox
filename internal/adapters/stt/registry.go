@@ -4,6 +4,7 @@
 package stt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -32,7 +33,7 @@ type Deps struct {
 
 // Provider is one speech-to-text service.
 type Provider struct {
-	// Login describes how `nefervox login <name>` authenticates.
+	// LoginKind describes how `nefervox login <name>` authenticates.
 	LoginKind string
 	// Fallback describes credentials used without a nefervox login.
 	Fallback string
@@ -47,11 +48,16 @@ var Providers = map[string]Provider{
 		LoginKind: "ChatGPT account (browser)",
 		Fallback:  "zut's login",
 		New: func(d Deps) (ports.Transcriber, error) {
-			return &chatgpt.Transcriber{Credentials: &chatgptoauth.Source{
+			src := &chatgptoauth.Source{
 				Store: d.Store, Provider: "chatgpt",
 				// A zut login works until nefervox has its own.
 				Fallback: zutauth.New(),
-			}}, nil
+			}
+			// Report a missing login before the user dictates.
+			if _, err := src.Credential(context.Background()); err != nil {
+				return nil, err
+			}
+			return &chatgpt.Transcriber{Credentials: src}, nil
 		},
 		Login: func(d Deps) ports.Authenticator {
 			return &chatgptoauth.Login{Store: d.Store, Provider: "chatgpt", OpenBrowser: d.OpenBrowser, Out: d.Out}

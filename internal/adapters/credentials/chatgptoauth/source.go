@@ -29,10 +29,15 @@ func (s *Source) Credential(ctx context.Context) (domain.Credential, error) {
 	defer s.mu.Unlock()
 	c, err := s.Store.Get(s.Provider)
 	if errors.Is(err, domain.ErrNotLoggedIn) || err == nil && c.OAuth == nil {
-		if s.Fallback != nil {
-			return s.Fallback.Credential(ctx)
+		notLoggedIn := fmt.Errorf("%w: run nefervox login %s", domain.ErrNotLoggedIn, s.Provider)
+		if s.Fallback == nil {
+			return domain.Credential{}, notLoggedIn
 		}
-		return domain.Credential{}, fmt.Errorf("%w: run nefervox login %s", domain.ErrNotLoggedIn, s.Provider)
+		c, err := s.Fallback.Credential(ctx)
+		if errors.Is(err, domain.ErrUnauthorized) {
+			return domain.Credential{}, notLoggedIn
+		}
+		return c, err
 	}
 	if err != nil {
 		return domain.Credential{}, err

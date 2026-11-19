@@ -25,3 +25,13 @@ func TestEmptyKeyIsRejected(t *testing.T) {
 	l := &Login{Store: store, Provider: "openai", In: strings.NewReader("\n"), Out: io.Discard}
 	assert.Error(t, l.Login(context.Background()))
 }
+
+func TestCancelEndsPrompt(t *testing.T) {
+	store := portsmocks.NewMockCredentialStore(t) // nothing saved
+	in, w := io.Pipe()
+	defer w.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	l := &Login{Store: store, Provider: "openai", In: in, Out: io.Discard}
+	assert.ErrorIs(t, l.Login(ctx), context.Canceled)
+}

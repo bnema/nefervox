@@ -72,7 +72,7 @@ var ErrNotLoggedIn = fmt.Errorf("%w: not logged in", ErrUnauthorized)
 type OAuthToken struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token,omitempty"`
-	Expiry       time.Time `json:"expiry,omitempty"`
+	Expiry       time.Time `json:"expiry,omitzero"`
 	IDToken      string    `json:"id_token,omitempty"`
 	AccountID    string    `json:"account_id,omitempty"`
 }

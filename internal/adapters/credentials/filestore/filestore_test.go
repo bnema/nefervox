@@ -40,3 +40,12 @@ func TestEmptyCredentialIsNotLoggedIn(t *testing.T) {
 	_, err := s.Get("chatgpt")
 	assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
 }
+
+func TestNullFileIsEmpty(t *testing.T) {
+	s := &Store{Path: filepath.Join(t.TempDir(), "auth.json")}
+	require.NoError(t, os.WriteFile(s.Path, []byte("null"), 0o600))
+	require.NoError(t, s.Put("openai", domain.StoredCredential{APIKey: "k"}))
+	c, err := s.Get("openai")
+	require.NoError(t, err)
+	assert.Equal(t, "k", c.APIKey)
+}

@@ -14,13 +14,11 @@ import (
 	"sync"
 	"time"
 
+	"bnema.dev/nefervox/internal/adapters/credentials/atomicfile"
 	"bnema.dev/nefervox/internal/adapters/credentials/chatgptoauth"
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
 )
-
-// margin refreshes slightly before expiry.
-const margin = 60 * time.Second
 
 // ErrNoLogin means auth.json has no ChatGPT login.
 var ErrNoLogin = fmt.Errorf("%w: no ChatGPT login, run zut then /login openai", domain.ErrUnauthorized)
@@ -38,7 +36,7 @@ type token struct {
 }
 
 func (t *token) expired(now time.Time) bool {
-	return !t.Expiry.IsZero() && now.After(t.Expiry.Add(-margin))
+	return domain.OAuthToken{Expiry: t.Expiry}.Expired(now)
 }
 
 // Source implements ports.CredentialSource.
@@ -147,11 +145,7 @@ func (s *Source) save(tok *token) error {
 	if err != nil {
 		return err
 	}
-	tmp := s.Path + ".nefervox.tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.Path)
+	return atomicfile.Write(s.Path, out)
 }
 
 // refresh renews tok with the shared ChatGPT OAuth client and keeps zut's

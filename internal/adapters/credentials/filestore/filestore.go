@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"bnema.dev/nefervox/internal/adapters/credentials/atomicfile"
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
 )
@@ -85,32 +86,16 @@ func (s *Store) read() (map[string]domain.StoredCredential, error) {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", s.Path, err)
 	}
+	if all == nil { // the file holds null
+		all = map[string]domain.StoredCredential{}
+	}
 	return all, nil
 }
 
 func (s *Store) write(all map[string]domain.StoredCredential) error {
-	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(all, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.Path), ".auth-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), s.Path)
+	return atomicfile.Write(s.Path, data)
 }

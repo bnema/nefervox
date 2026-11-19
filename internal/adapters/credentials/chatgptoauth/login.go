@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -112,12 +113,15 @@ func callback(state string, out chan<- result) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(callbackPath, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		if q.Get("state") != state {
+			// Not our browser: ignore it, the login goes on.
+			http.Error(w, "state mismatch", http.StatusBadRequest)
+			return
+		}
 		var res result
 		switch {
 		case q.Get("error") != "":
-			res.err = fmt.Errorf("authorization denied: %s", q.Get("error"))
-		case q.Get("state") != state:
-			res.err = errors.New("state mismatch")
+			res.err = fmt.Errorf("authorization denied: %s", strconv.Quote(q.Get("error")))
 		case q.Get("code") == "":
 			res.err = errors.New("missing authorization code")
 		default:

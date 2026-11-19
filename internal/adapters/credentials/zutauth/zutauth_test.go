@@ -47,7 +47,9 @@ func TestExpiredTokenIsRefreshedAndSaved(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// zut refreshes another login meanwhile: it must survive the save.
 		data, _ := os.ReadFile(p)
-		require.NoError(t, os.WriteFile(p, []byte(strings.Replace(string(data), `"keep"`, `"zut-new"`, 1)), 0o600))
+		if !assert.NoError(t, os.WriteFile(p, []byte(strings.Replace(string(data), `"keep"`, `"zut-new"`, 1)), 0o600)) {
+			return
+		}
 		require.NoError(t, r.ParseForm())
 		assert.Equal(t, "refresh_token", r.Form.Get("grant_type"))
 		assert.Equal(t, "r1", r.Form.Get("refresh_token"))

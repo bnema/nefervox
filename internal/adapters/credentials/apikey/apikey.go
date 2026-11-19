@@ -29,12 +29,12 @@ type Login struct {
 var _ ports.Authenticator = (*Login)(nil)
 
 // Login reads one key and stores it.
-func (l *Login) Login(context.Context) error {
+func (l *Login) Login(ctx context.Context) error {
 	if l.Hint != "" {
 		fmt.Fprintln(l.Out, l.Hint)
 	}
 	fmt.Fprintf(l.Out, "API key for %s: ", l.Provider)
-	key, err := read(l.In)
+	key, err := read(ctx, l.In)
 	fmt.Fprintln(l.Out)
 	if err != nil {
 		return fmt.Errorf("read key: %w", err)
@@ -50,14 +50,43 @@ func (l *Login) Login(context.Context) error {
 	return nil
 }
 
-func read(in io.Reader) (string, error) {
+// read returns one line; on a terminal it reads without echo. ctx ends the
+// wait (Ctrl-C) and restores the terminal.
+func read(ctx context.Context, in io.Reader) (string, error) {
+	readLine := func() (string, error) {
+		line, err := bufio.NewReader(in).ReadString('\n')
+		if errors.Is(err, io.EOF) && line != "" {
+			err = nil
+		}
+		return line, err
+	}
+	restore := func() {}
 	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		b, err := term.ReadPassword(int(f.Fd()))
-		return string(b), err
+		fd := int(f.Fd())
+		st, err := term.GetState(fd)
+		if err != nil {
+			return "", err
+		}
+		restore = func() { _ = term.Restore(fd, st) }
+		readLine = func() (string, error) {
+			b, err := term.ReadPassword(fd)
+			return string(b), err
+		}
 	}
-	line, err := bufio.NewReader(in).ReadString('\n')
-	if errors.Is(err, io.EOF) && line != "" {
-		err = nil
+	type result struct {
+		line string
+		err  error
 	}
-	return line, err
+	done := make(chan result, 1)
+	go func() {
+		line, err := readLine()
+		done <- result{line, err}
+	}()
+	select {
+	case r := <-done:
+		return r.line, r.err
+	case <-ctx.Done():
+		restore()
+		return "", ctx.Err()
+	}
 }
