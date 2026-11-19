@@ -11,23 +11,17 @@ import (
 
 func seeded(a uint64) *rand.Rand { return rand.New(rand.NewPCG(a, a)) }
 
-func TestNaturalPausesBetweenWordsNotLetters(t *testing.T) {
+func TestNaturalPausesOnlyAtPunctuation(t *testing.T) {
 	text := []rune("Salut toi, ça va. Oui")
 	ds := natural(text, 0, 0, seeded(1))
 	for i, r := range text[:len(text)-1] {
 		switch r {
-		case ' ':
-			if text[i-1] == ',' || text[i-1] == '.' {
-				assert.Less(t, ds[i], wordMin, "no second pause after punctuation")
-			} else {
-				assert.GreaterOrEqual(t, ds[i], wordMin)
-			}
 		case ',':
 			assert.GreaterOrEqual(t, ds[i], commaMin)
 		case '.':
 			assert.GreaterOrEqual(t, ds[i], sentenceMin)
 		default:
-			assert.LessOrEqual(t, ds[i], letterMax, "letter %q", r)
+			assert.LessOrEqual(t, ds[i], letterMax, "no pause after %q", r) // spaces included
 		}
 	}
 	assert.Zero(t, ds[len(ds)-1])
