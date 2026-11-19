@@ -75,3 +75,7 @@ make go-install   # $GOBIN, or $GOPATH/bin
 ```
 
 Requires Go 1.27, `pw-record`, Vulkan with DMA-BUF (NeferGUI), and a compositor with `zwp_virtual_keyboard_v1` and `zwlr_layer_shell_v1`.
+
+## License
+
+[GNU Affero General Public License v3.0](LICENSE).
