@@ -124,13 +124,31 @@ func (r *recording) supervise(ctx context.Context, max time.Duration) {
 	select {
 	case <-r.done:
 	case <-limit:
-		r.signal(syscall.SIGINT)
+		r.finish()
 	case <-ctx.Done():
 		r.Cancel()
 	}
 }
 
+// finish asks the recorder to end (SIGINT) and kills it if it ignores that.
+func (r *recording) finish() {
+	r.signal(syscall.SIGINT)
+	select {
+	case <-r.done:
+	case <-time.After(2 * time.Second):
+		r.signal(syscall.SIGKILL)
+		<-r.done
+	}
+}
+
+// signal reaches the recorder's process group while it runs; once reaped,
+// its pid may belong to another process.
 func (r *recording) signal(sig syscall.Signal) {
+	select {
+	case <-r.done:
+		return
+	default:
+	}
 	if r.cmd.Process != nil {
 		_ = syscall.Kill(-r.cmd.Process.Pid, sig)
 	}
@@ -149,15 +167,7 @@ func (r *recording) Cancel() {
 // Stop asks the recorder to finish (SIGINT), waits for the last samples and
 // returns them as a WAV file.
 func (r *recording) Stop() (domain.Audio, error) {
-	r.stopOnce.Do(func() {
-		r.signal(syscall.SIGINT)
-		select {
-		case <-r.done:
-		case <-time.After(2 * time.Second):
-			r.signal(syscall.SIGKILL)
-			<-r.done
-		}
-	})
+	r.stopOnce.Do(r.finish)
 	<-r.done
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -169,7 +179,7 @@ func (r *recording) Stop() (domain.Audio, error) {
 		if r.readErr != nil {
 			return domain.Audio{}, r.readErr
 		}
-		return domain.Audio{}, fmt.Errorf("recorder produced no audio: %s", r.stderr.String())
+		return domain.Audio{}, fmt.Errorf("recorder produced no audio (%v): %s", r.waitErr, r.stderr.String())
 	}
 	if d < minAudio {
 		return domain.Audio{}, ErrTooShort

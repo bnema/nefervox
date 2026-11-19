@@ -30,19 +30,29 @@ func TestLevel(t *testing.T) {
 	assert.InDelta(t, 1, Level(loud), 0.01)
 }
 
-// A fake recorder: one second of PCM from /dev/zero, then waits for SIGINT.
+// Real processes stand in for pw-record: the adapter's job is process
+// handling (signals, reaping, stdout).
+
+// A fake recorder that runs until it gets SIGINT.
 func fake() PWRecord {
-	return PWRecord{Command: []string{"sh", "-c", "head -c 32000 /dev/zero; trap 'exit 0' INT; while :; do sleep 0.05; done"}}
+	return PWRecord{Command: []string{"sh", "-c", "trap 'exit 0' INT; while :; do sleep 0.05; done"}}
 }
 
 func TestStopReturnsWAV(t *testing.T) {
-	rec, err := fake().Start(context.Background())
+	rec, err := PWRecord{Command: []string{"head", "-c", "32000", "/dev/zero"}}.Start(context.Background())
 	require.NoError(t, err)
-	time.Sleep(300 * time.Millisecond)
+	<-rec.Done()
 	a, err := rec.Stop()
 	require.NoError(t, err)
 	assert.Equal(t, time.Second, a.Duration)
 	assert.Equal(t, 44+32000, len(a.Data))
+}
+
+func TestStopEndsRunningRecorder(t *testing.T) {
+	rec, err := fake().Start(context.Background())
+	require.NoError(t, err)
+	_, _ = rec.Stop() // no audio: only ending matters here
+	<-rec.Done()
 }
 
 func TestCancelDiscards(t *testing.T) {
