@@ -1,69 +1,102 @@
 package vkbd
 
 import (
-	"math"
 	"math/rand/v2"
 	"time"
+	"unicode"
 )
 
-// Pacing of natural typing. Delays are drawn per key so no two dictations
-// type the same way; the whole text still fits Sink.MaxDuration.
+// Natural typing goes word by word: the letters of a word come quickly and
+// steadily, the pauses fall between words and grow at punctuation. Every
+// pause is drawn at random, so no two dictations type the same way.
 const (
-	keyMedian  = 7 * time.Millisecond // typical pause between keys
-	keySpread  = 0.45                 // log-normal sigma: mostly quick, some slow keys
-	burstOdds  = 0.12                 // chance to start a fast run of keys
-	burstSpeed = 0.4                  // delay factor inside a run
-	hesitOdds  = 0.03                 // chance of a short hesitation
-	hesitMin   = 25 * time.Millisecond
-	hesitMax   = 70 * time.Millisecond
+	letterMin    = 4 * time.Millisecond // inside a word
+	letterMax    = 9 * time.Millisecond
+	wordMin      = 30 * time.Millisecond // after a space
+	wordMax      = 110 * time.Millisecond
+	commaMin     = 140 * time.Millisecond // after , ; :
+	commaMax     = 280 * time.Millisecond
+	sentenceMin  = 260 * time.Millisecond // after . ! ? …
+	sentenceMax  = 480 * time.Millisecond
+	hesitOdds    = 0.08 // chance to hesitate before a long word
+	hesitMin     = 90 * time.Millisecond
+	hesitMax     = 220 * time.Millisecond
+	longWordRune = 8
 )
 
-// natural returns the pause after each rune of text. Bursts, hesitations
-// and punctuation pauses are random. No pause goes below floor; above it,
-// pauses shrink so the total fits limit (0: no limit) when the floor allows.
+// natural returns the pause after each rune of text. No pause goes below
+// floor. When the total exceeds limit (0: no limit), letters speed up
+// first, then the pauses between words shrink, so the rhythm survives.
 func natural(text []rune, floor, limit time.Duration, rnd *rand.Rand) []time.Duration {
-	out := make([]time.Duration, len(text))
-	burst := 0
+	letters := make([]time.Duration, len(text))
+	pauses := make([]time.Duration, len(text))
+	// The pause after a word's last letter comes from the punctuation or
+	// space that follows: pauses belong to the rune they follow.
 	for i, r := range text {
-		d := time.Duration(float64(keyMedian) * math.Exp(rnd.NormFloat64()*keySpread))
+		letters[i] = between(rnd, letterMin, letterMax)
 		switch {
-		case burst > 0:
-			burst--
-			d = time.Duration(float64(d) * burstSpeed)
-		case rnd.Float64() < burstOdds:
-			burst = 2 + rnd.IntN(5)
+		case r == ',' || r == ';' || r == ':':
+			pauses[i] = between(rnd, commaMin, commaMax)
+		case r == '.' || r == '!' || r == '?' || r == '…':
+			pauses[i] = between(rnd, sentenceMin, sentenceMax)
+		case unicode.IsSpace(r) && !afterPunct(text, i):
+			pauses[i] = between(rnd, wordMin, wordMax)
+			if wordLen(text, i+1) >= longWordRune && rnd.Float64() < hesitOdds {
+				pauses[i] += between(rnd, hesitMin, hesitMax)
+			}
 		}
-		switch r {
-		case ' ':
-			d += between(rnd, 0, 12*time.Millisecond)
-		case ',', ';', ':':
-			d += between(rnd, 30*time.Millisecond, 90*time.Millisecond)
-		case '.', '!', '?', '…':
-			d += between(rnd, 70*time.Millisecond, 160*time.Millisecond)
-		}
-		if rnd.Float64() < hesitOdds {
-			d += between(rnd, hesitMin, hesitMax)
-		}
-		out[i] = d
 	}
-	if len(out) > 0 { // nothing to wait for after the last key
-		out[len(out)-1] = 0
+	// Each key waits floor + letter + pause; letters and pauses only
+	// count above the floor. Nothing waits after the last key.
+	n := max(len(text)-1, 0)
+	for i := range n {
+		letters[i] = max(letters[i]-floor, 0)
 	}
-	// Keep the floor, shrink what lies above it until the text fits.
-	keys := out[:max(len(out)-1, 0)]
-	var extra time.Duration
-	for i, d := range keys {
-		keys[i] = max(d, floor)
-		extra += keys[i] - floor
+	if limit > 0 {
+		room := limit - time.Duration(n)*floor
+		// Letters give way first, then the pauses, so the rhythm survives.
+		fit(letters[:n], room-sum(pauses[:n]))
+		fit(pauses[:n], room-sum(letters[:n]))
 	}
-	room := limit - time.Duration(len(keys))*floor
-	if limit > 0 && extra > room {
-		scale := max(float64(room), 0) / float64(extra)
-		for i, d := range keys {
-			keys[i] = floor + time.Duration(float64(d-floor)*scale)
-		}
+	out := make([]time.Duration, len(text))
+	for i := range n {
+		out[i] = floor + letters[i] + pauses[i]
 	}
 	return out
+}
+
+// fit scales ds down so they add up to at most room.
+func fit(ds []time.Duration, room time.Duration) {
+	total := sum(ds)
+	if total <= room || total == 0 {
+		return
+	}
+	s := float64(max(room, 0)) / float64(total)
+	for i := range ds {
+		ds[i] = time.Duration(float64(ds[i]) * s)
+	}
+}
+
+func sum(ds []time.Duration) (t time.Duration) {
+	for _, d := range ds {
+		t += d
+	}
+	return t
+}
+
+// afterPunct reports whether the space at i follows punctuation, which
+// already paused.
+func afterPunct(text []rune, i int) bool {
+	return i > 0 && unicode.IsPunct(text[i-1])
+}
+
+// wordLen is the length of the word starting at i.
+func wordLen(text []rune, i int) int {
+	n := 0
+	for ; i < len(text) && !unicode.IsSpace(text[i]); i++ {
+		n++
+	}
+	return n
 }
 
 func between(rnd *rand.Rand, lo, hi time.Duration) time.Duration {
