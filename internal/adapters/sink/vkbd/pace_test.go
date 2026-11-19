@@ -12,13 +12,13 @@ import (
 func seeded(a uint64) *rand.Rand { return rand.New(rand.NewPCG(a, a)) }
 
 func TestNaturalPausesOnlyAtPunctuation(t *testing.T) {
-	text := []rune("Salut toi, ça va. Oui")
+	text := []rune("Salut toi, ça va; bien: oui. Vrai! Non? Bon… Oui")
 	ds := natural(text, 0, 0, seeded(1))
 	for i, r := range text[:len(text)-1] {
 		switch r {
-		case ',':
+		case ',', ';', ':':
 			assert.GreaterOrEqual(t, ds[i], commaMin)
-		case '.':
+		case '.', '!', '?', '…':
 			assert.GreaterOrEqual(t, ds[i], sentenceMin)
 		default:
 			assert.LessOrEqual(t, ds[i], letterMax, "no pause after %q", r) // spaces included
