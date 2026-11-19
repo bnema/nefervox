@@ -78,15 +78,20 @@ func DefaultPath() string {
 func (s *Source) Credential(ctx context.Context) (domain.Credential, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	doc, tok, err := s.load()
+	_, tok, err := s.load()
 	if err != nil {
 		return domain.Credential{}, err
 	}
 	if tok.expired(s.now()) && tok.RefreshToken != "" {
-		if next, err := s.refresh(ctx, tok); err == nil {
-			tok = next
-			_ = s.save(doc, tok) // the fresh token still serves this request
+		next, err := s.refresh(ctx, tok)
+		if err != nil {
+			return domain.Credential{AccessToken: tok.AccessToken, AccountID: tok.AccountID}, nil
 		}
+		// OpenAI rotates refresh tokens: an unsaved one would log zut out.
+		if err := s.save(next); err != nil {
+			return domain.Credential{}, fmt.Errorf("save refreshed token to %s: %w", s.Path, err)
+		}
+		tok = next
 	}
 	return domain.Credential{AccessToken: tok.AccessToken, AccountID: tok.AccountID}, nil
 }
@@ -125,8 +130,13 @@ func (s *Source) load() (map[string]json.RawMessage, *token, error) {
 	return doc, openai.OAuth, nil
 }
 
-// save replaces openai.oauth and writes the file atomically (0600).
-func (s *Source) save(doc map[string]json.RawMessage, tok *token) error {
+// save re-reads the file, so changes zut made during the refresh are kept,
+// replaces only openai.oauth and writes the file atomically (0600).
+func (s *Source) save(tok *token) error {
+	doc, _, err := s.load()
+	if err != nil {
+		return err
+	}
 	var openai map[string]json.RawMessage
 	if err := json.Unmarshal(doc["openai"], &openai); err != nil {
 		return err

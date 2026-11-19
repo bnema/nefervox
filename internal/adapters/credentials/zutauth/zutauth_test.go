@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,14 +43,18 @@ func TestMissingLogin(t *testing.T) {
 func TestExpiredTokenIsRefreshedAndSaved(t *testing.T) {
 	claims, _ := json.Marshal(map[string]any{"https://api.openai.com/auth": map[string]string{"chatgpt_account_id": "acc2"}})
 	idt := "x." + base64.RawURLEncoding.EncodeToString(claims) + ".y"
+	var p string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// zut refreshes another login meanwhile: it must survive the save.
+		data, _ := os.ReadFile(p)
+		require.NoError(t, os.WriteFile(p, []byte(strings.Replace(string(data), `"keep"`, `"zut-new"`, 1)), 0o600))
 		require.NoError(t, r.ParseForm())
 		assert.Equal(t, "refresh_token", r.Form.Get("grant_type"))
 		assert.Equal(t, "r1", r.Form.Get("refresh_token"))
 		_, _ = io.WriteString(w, `{"access_token":"new","refresh_token":"r2","expires_in":3600,"id_token":"`+idt+`"}`)
 	}))
 	defer srv.Close()
-	p := write(t, `{"anthropic":{"oauth":{"access_token":"keep"}},"openai":{"api_key":"k","oauth":{"access_token":"old","refresh_token":"r1","expiry":"2020-01-01T00:00:00Z"}}}`)
+	p = write(t, `{"anthropic":{"oauth":{"access_token":"keep"}},"openai":{"api_key":"k","oauth":{"access_token":"old","refresh_token":"r1","expiry":"2020-01-01T00:00:00Z"}}}`)
 
 	c, err := (&Source{Path: p, TokenURL: srv.URL}).Credential(context.Background())
 	require.NoError(t, err)
@@ -65,7 +70,7 @@ func TestExpiredTokenIsRefreshedAndSaved(t *testing.T) {
 	data, err := os.ReadFile(p)
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(data, &doc))
-	assert.Equal(t, "keep", doc.Anthropic.OAuth.AccessToken)
+	assert.Equal(t, "zut-new", doc.Anthropic.OAuth.AccessToken)
 	assert.Equal(t, "k", doc.OpenAI.APIKey)
 	assert.Equal(t, "r2", doc.OpenAI.OAuth.RefreshToken)
 	assert.Equal(t, "acc2", doc.OpenAI.OAuth.AccountID)
