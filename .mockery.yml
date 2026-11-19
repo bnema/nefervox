@@ -18,3 +18,5 @@ packages:
       TextSink:
       Overlay:
       CredentialSource:
+      CredentialStore:
+      Authenticator:

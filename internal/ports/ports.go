@@ -49,3 +49,16 @@ type Overlay interface {
 type CredentialSource interface {
 	Credential(ctx context.Context) (domain.Credential, error)
 }
+
+// CredentialStore persists provider credentials. Get returns
+// domain.ErrNotLoggedIn when the provider has none.
+type CredentialStore interface {
+	Get(provider string) (domain.StoredCredential, error)
+	Put(provider string, c domain.StoredCredential) error
+	Delete(provider string) error
+}
+
+// Authenticator runs a provider's interactive login and stores the result.
+type Authenticator interface {
+	Login(ctx context.Context) error
+}

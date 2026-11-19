@@ -27,8 +27,7 @@ func TestTranscribeSendsMultipart(t *testing.T) {
 		_, _ = io.WriteString(w, `{"text":" salut "}`)
 	}))
 	defer srv.Close()
-	t.Setenv("TEST_KEY", "k")
-	tr, err := New(Options{BaseURL: srv.URL + "/v1", Model: "m", APIKeyEnv: "TEST_KEY"})
+	tr, err := New(Options{BaseURL: srv.URL + "/v1", Model: "m", APIKey: "k"})
 	require.NoError(t, err)
 
 	text, err := tr.Transcribe(context.Background(), domain.Audio{Data: []byte("RIFF"), Filename: "a.wav", MIMEType: "audio/wav"}, "fr")
@@ -37,7 +36,6 @@ func TestTranscribeSendsMultipart(t *testing.T) {
 }
 
 func TestMissingKey(t *testing.T) {
-	t.Setenv("TEST_KEY", "")
-	_, err := New(Options{APIKeyEnv: "TEST_KEY"})
-	assert.Error(t, err)
+	_, err := New(Options{})
+	assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
 }

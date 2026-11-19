@@ -12,9 +12,11 @@ Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows t
 ```sh
 nefervox                 # start, or stop and type
 nefervox cancel          # discard the running dictation
+nefervox login [P]       # log in to provider P (default: the configured one)
+nefervox logout P
+nefervox providers       # providers and login state (* = configured)
 nefervox transcribe a.wav
 nefervox type "texte"    # type text into the focused window
-nefervox providers
 ```
 
 NeferWL binds:
@@ -28,10 +30,12 @@ Logs: `~/.local/state/nefervox/nefervox.log` (never the transcript).
 
 ## Providers
 
-| Name | Credentials | Notes |
-|---|---|---|
-| `chatgpt` (default) | ChatGPT login stored by zut (`/login openai`) in `~/.local/state/zut/auth.json` | ChatGPT's dictation endpoint; private, OpenAI keeps audio 30 days. The token is refreshed and written back. |
-| `openai` | `OPENAI_API_KEY` (or `openai.api-key-env`) | `/audio/transcriptions`; any compatible endpoint through `openai.base-url`. |
+| Name | `nefervox login` | Without a login | Notes |
+|---|---|---|---|
+| `chatgpt` (default) | ChatGPT account in the browser (Codex OAuth, callback on `localhost:1455`) | zut's ChatGPT login (`~/.local/state/zut/auth.json`) | ChatGPT's private dictation endpoint; OpenAI keeps audio 30 days. |
+| `openai` | API key, typed without echo | `$OPENAI_API_KEY` (name set by `openai.api-key-env`), which wins over the stored key | `/audio/transcriptions`; any compatible endpoint through `openai.base-url`. |
+
+Logins live in `~/.local/state/nefervox/auth.json` (mode 0600). Expired OAuth tokens are refreshed and saved before use.
 
 ## Configuration
 
@@ -56,7 +60,7 @@ openai.api-key-env = OPENAI_API_KEY
 
 Hexagonal: `internal/core` runs a dictation through the interfaces in `internal/ports`; types live in `internal/domain`; `internal/adapters` implement the ports.
 
-Adding a provider: a package under `internal/adapters/stt/` implementing `ports.Transcriber` (multipart APIs reuse `stt/upload`), plus one entry in `stt.Providers`.
+Adding a provider: a package under `internal/adapters/stt/` implementing `ports.Transcriber` (multipart APIs reuse `stt/upload`), plus one `stt.Providers` entry giving its transcriber and its `ports.Authenticator` (`credentials/apikey` covers API keys).
 
 ## Development
 

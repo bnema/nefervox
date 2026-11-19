@@ -6,7 +6,9 @@
 //	nefervox cancel         discard the running dictation
 //	nefervox transcribe F   transcribe a WAV file and print the text
 //	nefervox type TEXT      type TEXT into the focused window
-//	nefervox providers      list speech-to-text providers
+//	nefervox login [P]      log in to provider P (default: the configured one)
+//	nefervox logout P       forget provider P's credentials
+//	nefervox providers      list providers and their login state
 package main
 
 import (
@@ -15,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
@@ -22,6 +25,7 @@ import (
 
 	"bnema.dev/nefervox/internal/adapters/config"
 	"bnema.dev/nefervox/internal/adapters/control"
+	"bnema.dev/nefervox/internal/adapters/credentials/filestore"
 	"bnema.dev/nefervox/internal/adapters/overlay/gui"
 	"bnema.dev/nefervox/internal/adapters/recorder"
 	"bnema.dev/nefervox/internal/adapters/sink/clipboard"
@@ -74,13 +78,30 @@ func run(log *slog.Logger, args []string) error {
 			return errors.New("usage: nefervox type TEXT")
 		}
 		return vkbd.Sink{Delay: cfg.TypeDelay}.Insert(context.Background(), domain.Normalize(args[1]))
-	case "providers":
-		for _, n := range stt.Names() {
-			fmt.Println(n)
+	case "login":
+		name := cfg.Provider
+		if len(args) > 1 {
+			name = args[1]
 		}
-		return nil
+		p, err := stt.Lookup(name)
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		return p.Login(deps(cfg)).Login(ctx)
+	case "logout":
+		if len(args) < 2 {
+			return errors.New("usage: nefervox logout PROVIDER")
+		}
+		if _, err := stt.Lookup(args[1]); err != nil {
+			return err
+		}
+		return filestore.New().Delete(args[1])
+	case "providers":
+		return listProviders(cfg)
 	case "-h", "--help", "help":
-		fmt.Println("usage: nefervox [toggle|cancel|transcribe FILE.wav|type TEXT|providers]")
+		fmt.Println("usage: nefervox [toggle|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT]")
 		return nil
 	}
 	return fmt.Errorf("unknown command %q", cmd)
@@ -100,8 +121,9 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// Fail early on a bad provider, before the microphone opens.
-	tr, err := stt.New(cfg.Provider, cfg)
+	// Fail early on a bad provider or a missing login, before the
+	// microphone opens.
+	tr, err := transcriber(cfg)
 	if err != nil {
 		return err
 	}
@@ -134,7 +156,7 @@ func transcribeFile(cfg *config.Config, path string) error {
 	if err != nil {
 		return err
 	}
-	tr, err := stt.New(cfg.Provider, cfg)
+	tr, err := transcriber(cfg)
 	if err != nil {
 		return err
 	}
@@ -145,6 +167,49 @@ func transcribeFile(cfg *config.Config, path string) error {
 		return err
 	}
 	fmt.Println(domain.Normalize(text))
+	return nil
+}
+
+func deps(cfg *config.Config) stt.Deps {
+	return stt.Deps{Config: cfg, Store: filestore.New(), In: os.Stdin, Out: os.Stdout, OpenBrowser: openBrowser}
+}
+
+func transcriber(cfg *config.Config) (ports.Transcriber, error) {
+	p, err := stt.Lookup(cfg.Provider)
+	if err != nil {
+		return nil, err
+	}
+	return p.New(deps(cfg))
+}
+
+func listProviders(cfg *config.Config) error {
+	store := filestore.New()
+	for _, n := range stt.Names() {
+		state := "not logged in"
+		if fb := stt.Providers[n].Fallback; fb != "" {
+			state += ", uses " + fb
+		}
+		if _, err := store.Get(n); err == nil {
+			state = "logged in"
+		} else if !errors.Is(err, domain.ErrNotLoggedIn) {
+			return err
+		}
+		mark := " "
+		if n == cfg.Provider {
+			mark = "*"
+		}
+		fmt.Printf("%s %-8s %-28s %s\n", mark, n, stt.Providers[n].LoginKind, state)
+	}
+	return nil
+}
+
+// openBrowser starts xdg-open and reaps it in the background.
+func openBrowser(url string) error {
+	cmd := exec.Command("xdg-open", url)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
 	return nil
 }
 

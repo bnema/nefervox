@@ -5,28 +5,22 @@ package zutauth
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
+	"bnema.dev/nefervox/internal/adapters/credentials/chatgptoauth"
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
 )
 
-const (
-	tokenURL = "https://auth.openai.com/oauth/token"
-	clientID = "app_EMoamEEZ73f0CkXaXp7hrann" // Codex CLI public client
-	// margin refreshes slightly before expiry.
-	margin = 60 * time.Second
-)
+// margin refreshes slightly before expiry.
+const margin = 60 * time.Second
 
 // ErrNoLogin means auth.json has no ChatGPT login.
 var ErrNoLogin = fmt.Errorf("%w: no ChatGPT login, run zut then /login openai", domain.ErrUnauthorized)
@@ -160,77 +154,19 @@ func (s *Source) save(tok *token) error {
 	return os.Rename(tmp, s.Path)
 }
 
+// refresh renews tok with the shared ChatGPT OAuth client and keeps zut's
+// extra fields.
 func (s *Source) refresh(ctx context.Context, old *token) (*token, error) {
-	endpoint := s.TokenURL
-	if endpoint == "" {
-		endpoint = tokenURL
-	}
-	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {old.RefreshToken}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	c := chatgptoauth.Client{TokenURL: s.TokenURL, HTTP: s.Client, Now: s.Now}
+	next, err := c.Refresh(ctx, domain.OAuthToken{
+		AccessToken: old.AccessToken, RefreshToken: old.RefreshToken, Expiry: old.Expiry,
+		IDToken: old.IDToken, AccountID: old.AccountID,
+	})
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	client := s.Client
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("refresh: HTTP %d", resp.StatusCode)
-	}
-	var raw struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int    `json:"expires_in"`
-		Scope        string `json:"scope"`
-		IDToken      string `json:"id_token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil || raw.AccessToken == "" {
-		return nil, errors.New("refresh: unexpected response")
-	}
-	next := &token{
-		AccessToken: raw.AccessToken, RefreshToken: raw.RefreshToken, TokenType: raw.TokenType,
-		Scope: raw.Scope, ClientID: clientID, IDToken: old.IDToken, AccountID: old.AccountID,
-	}
-	if next.RefreshToken == "" {
-		next.RefreshToken = old.RefreshToken
-	}
-	if raw.ExpiresIn > 0 {
-		next.Expiry = s.now().Add(time.Duration(raw.ExpiresIn) * time.Second)
-	}
-	if raw.IDToken != "" {
-		next.IDToken = raw.IDToken
-		if id := accountID(raw.IDToken); id != "" {
-			next.AccountID = id
-		}
-	}
-	return next, nil
-}
-
-// accountID reads the chatgpt_account_id claim of an id_token JWT.
-func accountID(idToken string) string {
-	parts := strings.Split(idToken, ".")
-	if len(parts) < 2 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	var claims struct {
-		Auth struct {
-			AccountID string `json:"chatgpt_account_id"`
-		} `json:"https://api.openai.com/auth"`
-	}
-	if json.Unmarshal(payload, &claims) != nil {
-		return ""
-	}
-	return claims.Auth.AccountID
+	return &token{
+		AccessToken: next.AccessToken, RefreshToken: next.RefreshToken, TokenType: old.TokenType,
+		Expiry: next.Expiry, Scope: old.Scope, ClientID: old.ClientID, IDToken: next.IDToken, AccountID: next.AccountID,
+	}, nil
 }

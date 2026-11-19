@@ -1,39 +1,103 @@
-// Package stt selects a speech-to-text provider by name. Adding a provider
-// is one adapter package (most reuse stt/upload) and one Providers entry.
+// Package stt lists the speech-to-text providers. Adding one is an adapter
+// package (multipart APIs reuse stt/upload) and one Providers entry with its
+// transcriber and its login.
 package stt
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"strings"
 
 	"bnema.dev/nefervox/internal/adapters/config"
+	"bnema.dev/nefervox/internal/adapters/credentials/apikey"
+	"bnema.dev/nefervox/internal/adapters/credentials/chatgptoauth"
 	"bnema.dev/nefervox/internal/adapters/credentials/zutauth"
 	"bnema.dev/nefervox/internal/adapters/stt/chatgpt"
 	"bnema.dev/nefervox/internal/adapters/stt/openai"
+	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
 )
 
-// Factory builds a provider from the configuration.
-type Factory func(cfg *config.Config) (ports.Transcriber, error)
+// Deps are what providers are built from.
+type Deps struct {
+	Config      *config.Config
+	Store       ports.CredentialStore
+	In          io.Reader
+	Out         io.Writer
+	OpenBrowser func(url string) error
+}
 
-// Providers maps a config name (provider = <name>) to its factory.
-var Providers = map[string]Factory{
-	"chatgpt": func(*config.Config) (ports.Transcriber, error) {
-		return &chatgpt.Transcriber{Credentials: zutauth.New()}, nil
+// Provider is one speech-to-text service.
+type Provider struct {
+	// Login describes how `nefervox login <name>` authenticates.
+	LoginKind string
+	// Fallback describes credentials used without a nefervox login.
+	Fallback string
+	New       func(d Deps) (ports.Transcriber, error)
+	Login     func(d Deps) ports.Authenticator
+}
+
+// Providers maps a config name (provider = <name>) to its provider. The
+// name is also the key of its credentials in the store.
+var Providers = map[string]Provider{
+	"chatgpt": {
+		LoginKind: "ChatGPT account (browser)",
+		Fallback:  "zut's login",
+		New: func(d Deps) (ports.Transcriber, error) {
+			return &chatgpt.Transcriber{Credentials: &chatgptoauth.Source{
+				Store: d.Store, Provider: "chatgpt",
+				// A zut login works until nefervox has its own.
+				Fallback: zutauth.New(),
+			}}, nil
+		},
+		Login: func(d Deps) ports.Authenticator {
+			return &chatgptoauth.Login{Store: d.Store, Provider: "chatgpt", OpenBrowser: d.OpenBrowser, Out: d.Out}
+		},
 	},
-	"openai": func(cfg *config.Config) (ports.Transcriber, error) {
-		return openai.New(openai.Options{BaseURL: cfg.OpenAI.BaseURL, Model: cfg.OpenAI.Model, APIKeyEnv: cfg.OpenAI.APIKeyEnv, Prompt: cfg.Prompt})
+	"openai": {
+		LoginKind: "API key",
+		Fallback:  "$OPENAI_API_KEY",
+		New: func(d Deps) (ports.Transcriber, error) {
+			key, err := apiKey(d, "openai")
+			if err != nil {
+				return nil, err
+			}
+			c := d.Config.OpenAI
+			return openai.New(openai.Options{BaseURL: c.BaseURL, Model: c.Model, APIKey: key, Prompt: d.Config.Prompt})
+		},
+		Login: func(d Deps) ports.Authenticator {
+			return &apikey.Login{Store: d.Store, Provider: "openai", Hint: "Create a key at https://platform.openai.com/api-keys", In: d.In, Out: d.Out}
+		},
 	},
 }
 
-// New returns the provider named name.
-func New(name string, cfg *config.Config) (ports.Transcriber, error) {
-	f, ok := Providers[name]
-	if !ok {
-		return nil, fmt.Errorf("unknown provider %q (known: %s)", name, strings.Join(Names(), ", "))
+// apiKey prefers the environment variable named in openai.api-key-env,
+// then the stored login.
+func apiKey(d Deps, provider string) (string, error) {
+	env := d.Config.OpenAI.APIKeyEnv
+	if env == "" {
+		env = "OPENAI_API_KEY"
 	}
-	return f(cfg)
+	if k := os.Getenv(env); k != "" {
+		return k, nil
+	}
+	c, err := d.Store.Get(provider)
+	if errors.Is(err, domain.ErrNotLoggedIn) || err == nil && c.APIKey == "" {
+		return "", fmt.Errorf("%w: run nefervox login %s, or set %s", domain.ErrNotLoggedIn, provider, env)
+	}
+	return c.APIKey, err
+}
+
+// Lookup returns the provider named name.
+func Lookup(name string) (Provider, error) {
+	p, ok := Providers[name]
+	if !ok {
+		return Provider{}, fmt.Errorf("unknown provider %q (known: %s)", name, strings.Join(Names(), ", "))
+	}
+	return p, nil
 }
 
 // Names lists the provider names, sorted.

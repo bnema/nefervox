@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
 	"bnema.dev/nefervox/internal/adapters/stt/upload"
@@ -16,11 +15,11 @@ import (
 
 // Options configures the endpoint.
 type Options struct {
-	BaseURL   string // default https://api.openai.com/v1
-	Model     string // default gpt-4o-transcribe
-	APIKeyEnv string // environment variable holding the key, default OPENAI_API_KEY
-	Prompt    string // optional vocabulary hint
-	Client    *http.Client
+	BaseURL string // default https://api.openai.com/v1
+	Model   string // default gpt-4o-transcribe
+	APIKey  string
+	Prompt  string // optional vocabulary hint
+	Client  *http.Client
 }
 
 // Transcriber implements ports.Transcriber.
@@ -31,7 +30,7 @@ type Transcriber struct {
 
 var _ ports.Transcriber = (*Transcriber)(nil)
 
-// New reads the API key from the environment.
+// New needs an API key.
 func New(o Options) (*Transcriber, error) {
 	if o.BaseURL == "" {
 		o.BaseURL = "https://api.openai.com/v1"
@@ -39,14 +38,10 @@ func New(o Options) (*Transcriber, error) {
 	if o.Model == "" {
 		o.Model = "gpt-4o-transcribe"
 	}
-	if o.APIKeyEnv == "" {
-		o.APIKeyEnv = "OPENAI_API_KEY"
+	if o.APIKey == "" {
+		return nil, fmt.Errorf("openai: %w", domain.ErrNotLoggedIn)
 	}
-	key := os.Getenv(o.APIKeyEnv)
-	if key == "" {
-		return nil, fmt.Errorf("openai: %s is not set", o.APIKeyEnv)
-	}
-	return &Transcriber{opts: o, key: key}, nil
+	return &Transcriber{opts: o, key: o.APIKey}, nil
 }
 
 // Transcribe uploads the audio to /audio/transcriptions.
