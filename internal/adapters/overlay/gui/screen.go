@@ -319,16 +319,6 @@ func (ss *screens) OutputRemoved(global uint32) {
 	}
 }
 
-// covers reports whether an output already has a screen.
-func (ss *screens) covers(global uint32) bool {
-	for _, s := range ss.byID {
-		if s.output == global {
-			return true
-		}
-	}
-	return false
-}
-
 func (ss *screens) invalidateAll() {
 	for _, s := range ss.byID {
 		s.invalidate()

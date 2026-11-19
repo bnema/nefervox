@@ -22,10 +22,14 @@ func TestTranscribe(t *testing.T) {
 		assert.Equal(t, "/backend-api/transcribe", r.URL.Path)
 		assert.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
 		assert.Equal(t, "acc", r.Header.Get("ChatGPT-Account-Id"))
-		require.NoError(t, r.ParseMultipartForm(1<<20))
+		if !assert.NoError(t, r.ParseMultipartForm(1<<20)) {
+			return
+		}
 		assert.Equal(t, "fr", r.FormValue("language"))
 		f, fh, err := r.FormFile("file")
-		require.NoError(t, err)
+		if !assert.NoError(t, err) {
+			return
+		}
 		assert.Equal(t, "audio/wav", fh.Header.Get("Content-Type"))
 		b, _ := io.ReadAll(f)
 		assert.Equal(t, "RIFF", string(b))

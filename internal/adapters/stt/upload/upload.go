@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"strings"
-	"time"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -27,15 +26,9 @@ type Request struct {
 	Header  http.Header
 	Audio   domain.Audio
 	Fields  map[string]string // empty values are skipped
-	Client  *http.Client      // default: 2 minute timeout
+	Client  *http.Client      // default: http.DefaultClient; ctx bounds the request
 	FileKey string            // multipart field of the audio, default "file"
 }
-
-// HTTPError is a non-2xx answer. The body is not kept: it may echo the
-// request or a token.
-type HTTPError struct{ Status int }
-
-func (e *HTTPError) Error() string { return fmt.Sprintf("HTTP %d", e.Status) }
 
 // Do sends the request and returns the trimmed text. 401 and 403 wrap
 // domain.ErrUnauthorized.
@@ -77,14 +70,14 @@ func Do(ctx context.Context, r Request) (string, error) {
 	req.Header.Set("Accept", "application/json")
 	client := r.Client
 	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Minute}
+		client = http.DefaultClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", errors.New("network error")
+		return "", fmt.Errorf("send: %w", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
@@ -95,7 +88,8 @@ func Do(ctx context.Context, r Request) (string, error) {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return "", fmt.Errorf("%w (HTTP %d)", domain.ErrUnauthorized, resp.StatusCode)
 	case resp.StatusCode/100 != 2:
-		return "", &HTTPError{Status: resp.StatusCode}
+		// The body is not kept: it may echo the request or a token.
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var out struct {
 		Text string `json:"text"`

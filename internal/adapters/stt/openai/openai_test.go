@@ -17,11 +17,15 @@ func TestTranscribeSendsMultipart(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v1/audio/transcriptions", r.URL.Path)
 		assert.Equal(t, "Bearer k", r.Header.Get("Authorization"))
-		require.NoError(t, r.ParseMultipartForm(1<<20))
+		if !assert.NoError(t, r.ParseMultipartForm(1<<20)) {
+			return
+		}
 		assert.Equal(t, "m", r.FormValue("model"))
 		assert.Equal(t, "fr", r.FormValue("language"))
 		f, _, err := r.FormFile("file")
-		require.NoError(t, err)
+		if !assert.NoError(t, err) {
+			return
+		}
 		b, _ := io.ReadAll(f)
 		assert.Equal(t, "RIFF", string(b))
 		_, _ = io.WriteString(w, `{"text":" salut "}`)

@@ -14,6 +14,12 @@ import (
 // bars is the waveform width, as in Handy's overlay.
 const bars = 9
 
+// Element keys, spelled out once: the view runs every frame.
+var (
+	barKeys  = [bars]string{"bar0", "bar1", "bar2", "bar3", "bar4", "bar5", "bar6", "bar7", "bar8"}
+	tdotKeys = [3]string{"tdot0", "tdot1", "tdot2"}
+)
+
 // model is the overlay state. Owned by the run goroutine.
 type model struct {
 	v       domain.View
@@ -79,14 +85,14 @@ func view(f *nefergui.Frame, m *model, now time.Time) {
 		pill.Box(nefergui.Key("dot"), nefergui.Inline(cssDot("#ff4d4f", 0.65+0.35*math.Cos(t*math.Pi))))
 		wave := pill.Row(nefergui.Key("wave"), nefergui.Inline(cssWave))
 		for i, l := range m.levels {
-			wave.Box(nefergui.Key(fmt.Sprintf("bar%d", i)), nefergui.Inline(cssBar(3+math.Pow(l, 1.6)*19)))
+			wave.Box(nefergui.Key(barKeys[i]), nefergui.Inline(cssBar(3+math.Pow(l, 1.6)*19)))
 		}
 		el := int(now.Sub(m.v.Started).Seconds())
 		pill.Text(fmt.Sprintf("%d:%02d", el/60, el%60), nefergui.Key("time"), nefergui.Inline(cssTime))
 	case domain.PhaseTranscribing:
 		for i := range 3 {
 			a := 0.35 + 0.65*math.Max(0, math.Sin(t*2*math.Pi-float64(i)*0.9))
-			pill.Box(nefergui.Key(fmt.Sprintf("tdot%d", i)), nefergui.Inline(cssDot("#f2f2f2", a)))
+			pill.Box(nefergui.Key(tdotKeys[i]), nefergui.Inline(cssDot("#f2f2f2", a)))
 		}
 		pill.Text("Transcribing", nefergui.Key("label"), nefergui.Inline(cssLabel))
 	case domain.PhaseDone:

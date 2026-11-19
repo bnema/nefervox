@@ -25,7 +25,6 @@ type Options struct {
 // Transcriber implements ports.Transcriber.
 type Transcriber struct {
 	opts Options
-	key  string
 }
 
 var _ ports.Transcriber = (*Transcriber)(nil)
@@ -41,13 +40,13 @@ func New(o Options) (*Transcriber, error) {
 	if o.APIKey == "" {
 		return nil, fmt.Errorf("openai: %w", domain.ErrNotLoggedIn)
 	}
-	return &Transcriber{opts: o, key: o.APIKey}, nil
+	return &Transcriber{opts: o}, nil
 }
 
 // Transcribe uploads the audio to /audio/transcriptions.
 func (t *Transcriber) Transcribe(ctx context.Context, audio domain.Audio, language string) (string, error) {
 	h := http.Header{}
-	h.Set("Authorization", "Bearer "+t.key)
+	h.Set("Authorization", "Bearer "+t.opts.APIKey)
 	text, err := upload.Do(ctx, upload.Request{
 		URL:    strings.TrimRight(t.opts.BaseURL, "/") + "/audio/transcriptions",
 		Header: h, Audio: audio, Client: t.opts.Client,

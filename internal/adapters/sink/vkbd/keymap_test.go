@@ -21,9 +21,9 @@ func TestPlanReusesKeys(t *testing.T) {
 }
 
 func TestPlanUnicodeAndControls(t *testing.T) {
-	cs := plan("a\n€")
+	cs := plan("a\n€\u009b")
 	require.Len(t, cs, 1)
-	assert.Equal(t, []uint32{1, 2, 3}, cs[0].keys)
+	assert.Equal(t, []uint32{1, 2, 3, 2}, cs[0].keys) // C0 and C1 controls become spaces
 	assert.Contains(t, cs[0].keymap, "key <K2> {[ 0x20 ]};")
 	assert.Contains(t, cs[0].keymap, "key <K3> {[ 0x10020ac ]};")
 }

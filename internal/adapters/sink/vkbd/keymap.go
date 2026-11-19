@@ -3,6 +3,7 @@ package vkbd
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // maxKeys bounds the keys of one keymap; longer alphabets are split in
@@ -32,7 +33,7 @@ func plan(text string) []chunk {
 		cur, codes, order = chunk{}, map[rune]uint32{}, nil
 	}
 	for _, r := range text {
-		if r < 0x20 || r == 0x7f { // controls: typed as a space
+		if unicode.IsControl(r) { // controls: typed as a space
 			r = ' '
 		}
 		code, ok := codes[r]
