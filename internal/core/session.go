@@ -35,8 +35,8 @@ type Session struct {
 func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err error) {
 	defer func() {
 		if err != nil && !errors.Is(err, domain.ErrCanceled) && !errors.Is(err, context.Canceled) {
-			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: short(err)})
-			sleep(ctx, s.ErrorLinger)
+			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: err.Error()})
+			linger(ctx, s.ErrorLinger, cmds)
 		}
 		err = errors.Join(err, s.Overlay.Close())
 	}()
@@ -53,24 +53,28 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	}
 
 	s.Overlay.Show(domain.View{Phase: domain.PhaseTranscribing})
-	tctx, cancel := context.WithTimeout(ctx, s.Timeout)
-	defer cancel()
-	go func() { // a cancel command aborts the request
+	// From here a cancel command aborts the request and the typing.
+	pctx, abort := context.WithCancel(ctx)
+	defer abort()
+	go func() {
 		for {
 			select {
-			case <-tctx.Done():
+			case <-pctx.Done():
 				return
 			case c := <-cmds:
 				if c == domain.CommandCancel {
-					cancel()
+					abort()
 					return
 				}
 			}
 		}
 	}()
+	aborted := func() bool { return ctx.Err() == nil && pctx.Err() != nil }
+	tctx, cancel := context.WithTimeout(pctx, s.Timeout)
+	defer cancel()
 	text, err := s.Transcriber.Transcribe(tctx, audio, s.Language)
 	if err != nil {
-		if ctx.Err() == nil && errors.Is(err, context.Canceled) {
+		if aborted() {
 			return domain.ErrCanceled
 		}
 		return fmt.Errorf("transcribe: %w", err)
@@ -83,7 +87,10 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		text += " "
 	}
 	s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
-	if err := s.Sink.Insert(ctx, text); err != nil {
+	if err := s.Sink.Insert(pctx, text); err != nil {
+		if aborted() {
+			return domain.ErrCanceled
+		}
 		if s.Fallback == nil {
 			return fmt.Errorf("insert: %w", err)
 		}
@@ -125,16 +132,8 @@ func stop(rec ports.Recording) (domain.Audio, error) {
 	return a, nil
 }
 
-// short keeps an error message to one overlay line.
-func short(err error) string {
-	msg := err.Error()
-	if r := []rune(msg); len(r) > 72 {
-		msg = string(r[:71]) + "…"
-	}
-	return msg
-}
-
-func sleep(ctx context.Context, d time.Duration) {
+// linger keeps an error on screen for d, or until the next command.
+func linger(ctx context.Context, d time.Duration, cmds <-chan domain.Command) {
 	if d <= 0 {
 		return
 	}
@@ -142,6 +141,7 @@ func sleep(ctx context.Context, d time.Duration) {
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
+	case <-cmds:
 	case <-t.C:
 	}
 }

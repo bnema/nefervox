@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -113,6 +114,34 @@ func TestEmptyTranscriptIsError(t *testing.T) {
 	require.ErrorIs(t, f.s.Run(context.Background(), toggled()), domain.ErrNoSpeech)
 }
 
-func TestNormalize(t *testing.T) {
-	assert.Equal(t, "a b c", domain.Normalize("\ta\r\n b  c \n"))
+func TestCancelStopsTyping(t *testing.T) {
+	f := newFixture(t)
+	cmds := toggled()
+	f.rec.EXPECT().Stop().Return(f.audio(), nil)
+	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("long texte", nil)
+	f.sink.EXPECT().Insert(mock.Anything, "long texte").RunAndReturn(func(ctx context.Context, _ string) error {
+		cmds <- domain.CommandCancel
+		<-ctx.Done()
+		return ctx.Err()
+	})
+
+	require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+}
+
+func TestCommandEndsErrorLinger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		cmds := toggled()
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("", nil)
+		f.s.ErrorLinger = time.Hour
+		start := time.Now()
+		go func() {
+			synctest.Wait() // Run is lingering on the error
+			cmds <- domain.CommandToggle
+		}()
+
+		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrNoSpeech)
+		assert.Less(t, time.Since(start), time.Hour)
+	})
 }

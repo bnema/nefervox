@@ -107,6 +107,9 @@ func run(log *slog.Logger, args []string) error {
 	return fmt.Errorf("unknown command %q", cmd)
 }
 
+// errorLinger is how long an error stays on screen.
+const errorLinger = 2500 * time.Millisecond
+
 // toggle starts a dictation, or stops the running one.
 func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 	srv, first, err := control.Listen(paths)
@@ -114,41 +117,60 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 		return err
 	}
 	if !first {
-		return control.Send(paths, domain.CommandToggle)
+		err := control.Send(paths, domain.CommandToggle)
+		if !errors.Is(err, control.ErrNotRunning) {
+			return err
+		}
+		// The running instance was exiting: start a new dictation.
+		if srv, first, err = control.Listen(paths); err != nil {
+			return err
+		}
+		if !first {
+			return control.Send(paths, domain.CommandToggle)
+		}
 	}
 	defer srv.Close()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	overlay := gui.Start(gui.Options{Top: cfg.Position == "top"})
+	defer func() {
+		if oerr := overlay.Err(); oerr != nil {
+			log.Warn("overlay", "err", oerr)
+		}
+	}()
 	// Fail early on a bad provider or a missing login, before the
-	// microphone opens.
+	// microphone opens. The compositor started us: show why on screen.
 	tr, err := transcriber(cfg)
 	if err != nil {
+		overlay.Show(domain.View{Phase: domain.PhaseError, Message: err.Error()})
+		select {
+		case <-ctx.Done():
+		case <-srv.Commands():
+		case <-time.After(errorLinger):
+		}
+		_ = overlay.Close()
 		return err
 	}
 	var sink, fallback ports.TextSink = vkbd.Sink{Delay: cfg.TypeDelay}, clipboard.Sink{}
 	if cfg.Output == "clipboard" {
 		sink, fallback = clipboard.Sink{}, nil
 	}
-	overlay := gui.Start(gui.Options{Top: cfg.Position == "top"})
 	s := &core.Session{
-		Recorder:      recorder.PWRecord{Command: cfg.Recorder, MaxDuration: cfg.MaxSeconds},
+		Recorder:      recorder.PWRecord{Command: cfg.Recorder, MaxDuration: cfg.MaxDuration},
 		Transcriber:   tr,
 		Sink:          sink,
 		Fallback:      fallback,
 		Overlay:       overlay,
 		Language:      cfg.Language,
 		Timeout:       cfg.Timeout,
-		ErrorLinger:   2500 * time.Millisecond,
+		ErrorLinger:   errorLinger,
 		TrailingSpace: cfg.TrailingSpace,
 	}
 	start := time.Now()
 	err = s.Run(ctx, srv.Commands())
 	log.Info("dictation", "provider", cfg.Provider, "took", time.Since(start).Round(time.Millisecond), "err", err)
-	if oerr := overlay.Err(); oerr != nil {
-		log.Warn("overlay", "err", oerr)
-	}
 	return err
 }
 
@@ -172,7 +194,7 @@ func transcribeFile(cfg *config.Config, path string) error {
 }
 
 func deps(cfg *config.Config) stt.Deps {
-	return stt.Deps{Config: cfg, Store: filestore.New(), In: os.Stdin, Out: os.Stdout, OpenBrowser: openBrowser}
+	return stt.Deps{Config: cfg, Store: filestore.New(), In: os.Stdin, Out: os.Stderr, OpenBrowser: openBrowser}
 }
 
 func transcriber(cfg *config.Config) (ports.Transcriber, error) {

@@ -18,10 +18,10 @@ type Config struct {
 	// Prompt is a vocabulary hint for providers that accept one.
 	Prompt string `kv:"prompt"`
 	// Output is type (virtual keyboard) or clipboard.
-	Output     string        `kv:"output" oneof:"type|clipboard"`
-	MaxSeconds time.Duration `kv:"max-duration" max:"30m"`
-	Timeout    time.Duration `kv:"timeout" max:"10m"`
-	// Recorder overrides the capture command; it must contain {output}.
+	Output      string        `kv:"output" oneof:"type|clipboard"`
+	MaxDuration time.Duration `kv:"max-duration" max:"30m"`
+	Timeout     time.Duration `kv:"timeout" max:"10m"`
+	// Recorder overrides the capture command; it writes raw s16le mono 16 kHz to stdout.
 	Recorder []string `kv:"recorder"`
 	// TypeDelay is the pause between typed characters.
 	TypeDelay time.Duration `kv:"type-delay" max:"100ms"`
@@ -43,7 +43,7 @@ type OpenAI struct {
 func (c *Config) SetDefaults() {
 	c.Provider = "chatgpt"
 	c.Output = "type"
-	c.MaxSeconds = 5 * time.Minute
+	c.MaxDuration = 5 * time.Minute
 	c.Timeout = 60 * time.Second
 	c.TypeDelay = 2 * time.Millisecond
 	c.TrailingSpace = true
