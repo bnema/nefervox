@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"bnema.dev/go-wayland-bindings/client/virtualkeyboard"
@@ -26,9 +27,12 @@ const (
 
 // Sink implements ports.TextSink.
 type Sink struct {
-	// Delay is the pause after each character; some clients drop keys sent
-	// faster than they read them.
+	// Delay is the pause after each character, and the shortest pause when
+	// Natural; some clients drop keys sent faster than they read them.
 	Delay time.Duration
+	// Natural types at a random, human-like pace that fits MaxDuration.
+	Natural     bool
+	MaxDuration time.Duration
 }
 
 var _ ports.TextSink = Sink{}
@@ -55,7 +59,10 @@ func (s Sink) Insert(ctx context.Context, text string) (err error) {
 	defer func() { _ = kb.Destroy(); _ = conn.Roundtrip() }()
 	start := time.Now()
 	stamp := func() uint32 { return uint32(time.Since(start).Milliseconds()) }
-	for _, c := range plan(text) {
+	chunks := plan(text)
+	pause := s.pauses(chunks)
+	n := 0 // keys typed so far
+	for _, c := range chunks {
 		if err := upload(conn, kb, c.keymap); err != nil {
 			return err
 		}
@@ -73,20 +80,49 @@ func (s Sink) Insert(ctx context.Context, text string) (err error) {
 			if err := kb.Key(stamp(), code, keyReleased); err != nil {
 				return err
 			}
-			if (i+1)%flushEvery == 0 {
+			// Natural typing shows each key as it comes, not in batches.
+			if s.Natural || (i+1)%flushEvery == 0 {
 				if err := conn.Roundtrip(); err != nil {
 					return err
 				}
 			}
-			if s.Delay > 0 {
-				time.Sleep(s.Delay)
+			if err := sleep(ctx, pause(n)); err != nil {
+				return err
 			}
+			n++
 		}
 		if err := conn.Roundtrip(); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// pauses returns the pause after the n-th key.
+func (s Sink) pauses(chunks []chunk) func(n int) time.Duration {
+	if !s.Natural {
+		return func(int) time.Duration { return s.Delay }
+	}
+	var text []rune
+	for _, c := range chunks {
+		text = append(text, c.text...)
+	}
+	ds := natural(text, s.Delay, s.MaxDuration, rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())))
+	return func(n int) time.Duration { return ds[n] }
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // upload sends the keymap through a sealed memfd and waits until the

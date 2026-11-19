@@ -23,7 +23,12 @@ type Config struct {
 	Timeout     time.Duration `kv:"timeout" max:"10m"`
 	// Recorder overrides the capture command; it writes raw s16le mono 16 kHz to stdout.
 	Recorder []string `kv:"recorder"`
-	// TypeDelay is the pause between typed characters.
+	// Typing is natural (random, human-like pace) or instant.
+	Typing string `kv:"typing" oneof:"natural|instant"`
+	// TypingMax caps how long natural typing takes for one dictation.
+	TypingMax time.Duration `kv:"typing.max-duration" max:"30s"`
+	// TypeDelay is the pause between typed characters (the shortest one
+	// when typing is natural).
 	TypeDelay time.Duration `kv:"type-delay" max:"100ms"`
 	// TrailingSpace appends a space after each dictation.
 	TrailingSpace bool `kv:"trailing-space"`
@@ -45,6 +50,8 @@ func (c *Config) SetDefaults() {
 	c.Output = "type"
 	c.MaxDuration = 5 * time.Minute
 	c.Timeout = 60 * time.Second
+	c.Typing = "natural"
+	c.TypingMax = 1500 * time.Millisecond
 	c.TypeDelay = 2 * time.Millisecond
 	c.TrailingSpace = true
 	c.Position = "bottom"

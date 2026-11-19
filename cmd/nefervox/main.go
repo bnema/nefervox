@@ -77,7 +77,7 @@ func run(log *slog.Logger, args []string) error {
 		if len(args) < 2 {
 			return errors.New("usage: nefervox type TEXT")
 		}
-		return vkbd.Sink{Delay: cfg.TypeDelay}.Insert(context.Background(), domain.Normalize(args[1]))
+		return typer(cfg).Insert(context.Background(), domain.Normalize(args[1]))
 	case "login":
 		name := cfg.Provider
 		if len(args) > 1 {
@@ -153,7 +153,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 		}
 		return err
 	}
-	var sink, fallback ports.TextSink = vkbd.Sink{Delay: cfg.TypeDelay}, clipboard.Sink{}
+	var sink, fallback ports.TextSink = typer(cfg), clipboard.Sink{}
 	if cfg.Output == "clipboard" {
 		sink, fallback = clipboard.Sink{}, nil
 	}
@@ -191,6 +191,10 @@ func transcribeFile(cfg *config.Config, path string) error {
 	}
 	fmt.Println(domain.Normalize(text))
 	return nil
+}
+
+func typer(cfg *config.Config) vkbd.Sink {
+	return vkbd.Sink{Delay: cfg.TypeDelay, Natural: cfg.Typing == "natural", MaxDuration: cfg.TypingMax}
 }
 
 func deps(cfg *config.Config) stt.Deps {

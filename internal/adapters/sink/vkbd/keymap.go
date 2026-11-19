@@ -15,6 +15,7 @@ const maxKeys = 200
 type chunk struct {
 	keymap string
 	keys   []uint32
+	text   []rune
 }
 
 // plan splits text into chunks whose distinct characters fit one keymap.
@@ -46,6 +47,7 @@ func plan(text string) []chunk {
 			codes[r] = code
 		}
 		cur.keys = append(cur.keys, code)
+		cur.text = append(cur.text, r)
 	}
 	flush()
 	return out
