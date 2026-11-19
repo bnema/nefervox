@@ -1,0 +1,20 @@
+all: false
+formatter: goimports
+force-file-write: true
+structname: '{{.Mock}}{{.InterfaceName}}'
+template: testify
+template-schema: '{{.Template}}.schema.json'
+require-template-schema-exists: true
+packages:
+  bnema.dev/nefervox/internal/ports:
+    config:
+      dir: internal/mocks/ports
+      pkgname: portsmocks
+      filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
+    interfaces:
+      Recorder:
+      Recording:
+      Transcriber:
+      TextSink:
+      Overlay:
+      CredentialSource:

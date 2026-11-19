@@ -1,0 +1,108 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	"bnema.dev/nefervox/internal/domain"
+	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
+)
+
+type fixture struct {
+	s       *Session
+	rec     *portsmocks.MockRecording
+	stt     *portsmocks.MockTranscriber
+	sink    *portsmocks.MockTextSink
+	fb      *portsmocks.MockTextSink
+	overlay *portsmocks.MockOverlay
+	phases  []domain.Phase
+	done    chan struct{}
+}
+
+func newFixture(t *testing.T) *fixture {
+	f := &fixture{
+		rec:     portsmocks.NewMockRecording(t),
+		stt:     portsmocks.NewMockTranscriber(t),
+		sink:    portsmocks.NewMockTextSink(t),
+		fb:      portsmocks.NewMockTextSink(t),
+		overlay: portsmocks.NewMockOverlay(t),
+		done:    make(chan struct{}),
+	}
+	recorder := portsmocks.NewMockRecorder(t)
+	recorder.EXPECT().Start(mock.Anything).Return(f.rec, nil)
+	f.rec.EXPECT().Done().Return(f.done).Maybe()
+	f.overlay.EXPECT().Show(mock.Anything).Run(func(v domain.View) { f.phases = append(f.phases, v.Phase) })
+	f.overlay.EXPECT().Close().Return(nil)
+	f.s = &Session{Recorder: recorder, Transcriber: f.stt, Sink: f.sink, Fallback: f.fb, Overlay: f.overlay, Timeout: time.Second}
+	return f
+}
+
+func (f *fixture) audio() domain.Audio {
+	return domain.Audio{Data: []byte("RIFF"), Filename: "x.wav", MIMEType: "audio/wav"}
+}
+
+func toggled() chan domain.Command {
+	c := make(chan domain.Command, 1)
+	c <- domain.CommandToggle
+	return c
+}
+
+func TestToggleTranscribesAndInserts(t *testing.T) {
+	f := newFixture(t)
+	f.rec.EXPECT().Stop().Return(f.audio(), nil)
+	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "fr").Return("  bonjour\nle monde\t! ", nil)
+	f.sink.EXPECT().Insert(mock.Anything, "bonjour le monde !").Return(nil)
+	f.s.Language = "fr"
+
+	require.NoError(t, f.s.Run(context.Background(), toggled()))
+	assert.Equal(t, []domain.Phase{domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseDone}, f.phases)
+}
+
+func TestCancelDiscards(t *testing.T) {
+	f := newFixture(t)
+	f.rec.EXPECT().Cancel().Return()
+	cmds := make(chan domain.Command, 1)
+	cmds <- domain.CommandCancel
+
+	require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+	assert.Equal(t, []domain.Phase{domain.PhaseRecording}, f.phases)
+}
+
+func TestRecorderEndStillTranscribes(t *testing.T) {
+	f := newFixture(t)
+	close(f.done)
+	f.rec.EXPECT().Stop().Return(f.audio(), nil)
+	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("limite", nil)
+	f.sink.EXPECT().Insert(mock.Anything, "limite").Return(nil)
+
+	require.NoError(t, f.s.Run(context.Background(), make(chan domain.Command)))
+}
+
+func TestSinkFailureUsesFallback(t *testing.T) {
+	f := newFixture(t)
+	f.rec.EXPECT().Stop().Return(f.audio(), nil)
+	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("texte", nil)
+	f.sink.EXPECT().Insert(mock.Anything, "texte").Return(errors.New("no keyboard"))
+	f.fb.EXPECT().Insert(mock.Anything, "texte").Return(nil)
+
+	require.Error(t, f.s.Run(context.Background(), toggled()))
+	assert.Equal(t, domain.PhaseError, f.phases[len(f.phases)-1])
+}
+
+func TestEmptyTranscriptIsError(t *testing.T) {
+	f := newFixture(t)
+	f.rec.EXPECT().Stop().Return(f.audio(), nil)
+	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return(" \n ", nil)
+
+	require.ErrorIs(t, f.s.Run(context.Background(), toggled()), domain.ErrNoSpeech)
+}
+
+func TestNormalize(t *testing.T) {
+	assert.Equal(t, "a b c", domain.Normalize("\ta\r\n b  c \n"))
+}
