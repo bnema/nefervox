@@ -64,6 +64,16 @@ func TestToggleTranscribesAndInserts(t *testing.T) {
 	assert.Equal(t, []domain.Phase{domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseDone}, f.phases)
 }
 
+func TestTrailingSpace(t *testing.T) {
+	f := newFixture(t)
+	f.rec.EXPECT().Stop().Return(f.audio(), nil)
+	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("bonjour ", nil)
+	f.sink.EXPECT().Insert(mock.Anything, "bonjour ").Return(nil)
+	f.s.TrailingSpace = true
+
+	require.NoError(t, f.s.Run(context.Background(), toggled()))
+}
+
 func TestCancelDiscards(t *testing.T) {
 	f := newFixture(t)
 	f.rec.EXPECT().Cancel().Return()

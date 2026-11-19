@@ -48,6 +48,7 @@ output = type                 # or clipboard
 max-duration = 5m
 timeout = 60s
 type-delay = 2ms
+trailing-space = true         # space after each dictation, so two in a row don't stick
 overlay.position = bottom     # or top
 prompt =                      # vocabulary hint (openai)
 openai.model = gpt-4o-transcribe
@@ -65,9 +66,10 @@ Adding a provider: a package under `internal/adapters/stt/` implementing `ports.
 ## Development
 
 ```sh
-make check     # vet + race tests
-make mocks     # regenerate port mocks (mockery)
-make install   # ~/.local/bin/nefervox
+make check        # vet + race tests
+make mocks        # regenerate port mocks (mockery)
+make install      # ~/.local/bin/nefervox
+make go-install   # $GOBIN, or $GOPATH/bin
 ```
 
 Requires Go 1.27, `pw-record`, Vulkan with DMA-BUF (NeferGUI), and a compositor with `zwp_virtual_keyboard_v1` and `zwlr_layer_shell_v1`.

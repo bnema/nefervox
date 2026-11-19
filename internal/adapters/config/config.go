@@ -25,6 +25,8 @@ type Config struct {
 	Recorder []string `kv:"recorder"`
 	// TypeDelay is the pause between typed characters.
 	TypeDelay time.Duration `kv:"type-delay" max:"100ms"`
+	// TrailingSpace appends a space after each dictation.
+	TrailingSpace bool `kv:"trailing-space"`
 	// Position is the overlay edge: bottom or top.
 	Position string `kv:"overlay.position" oneof:"bottom|top"`
 	OpenAI   OpenAI
@@ -44,6 +46,7 @@ func (c *Config) SetDefaults() {
 	c.MaxSeconds = 5 * time.Minute
 	c.Timeout = 60 * time.Second
 	c.TypeDelay = 2 * time.Millisecond
+	c.TrailingSpace = true
 	c.Position = "bottom"
 }
 

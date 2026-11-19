@@ -36,8 +36,8 @@ type Provider struct {
 	LoginKind string
 	// Fallback describes credentials used without a nefervox login.
 	Fallback string
-	New       func(d Deps) (ports.Transcriber, error)
-	Login     func(d Deps) ports.Authenticator
+	New      func(d Deps) (ports.Transcriber, error)
+	Login    func(d Deps) ports.Authenticator
 }
 
 // Providers maps a config name (provider = <name>) to its provider. The

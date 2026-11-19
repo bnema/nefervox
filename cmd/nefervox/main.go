@@ -133,14 +133,15 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 	}
 	overlay := gui.Start(gui.Options{Top: cfg.Position == "top"})
 	s := &core.Session{
-		Recorder:    recorder.PWRecord{Command: cfg.Recorder, MaxDuration: cfg.MaxSeconds},
-		Transcriber: tr,
-		Sink:        sink,
-		Fallback:    fallback,
-		Overlay:     overlay,
-		Language:    cfg.Language,
-		Timeout:     cfg.Timeout,
-		ErrorLinger: 2500 * time.Millisecond,
+		Recorder:      recorder.PWRecord{Command: cfg.Recorder, MaxDuration: cfg.MaxSeconds},
+		Transcriber:   tr,
+		Sink:          sink,
+		Fallback:      fallback,
+		Overlay:       overlay,
+		Language:      cfg.Language,
+		Timeout:       cfg.Timeout,
+		ErrorLinger:   2500 * time.Millisecond,
+		TrailingSpace: cfg.TrailingSpace,
 	}
 	start := time.Now()
 	err = s.Run(ctx, srv.Commands())

@@ -25,6 +25,9 @@ type Session struct {
 	Timeout time.Duration
 	// ErrorLinger is how long an error stays on screen.
 	ErrorLinger time.Duration
+	// TrailingSpace appends a space so the next dictation does not stick
+	// to this one.
+	TrailingSpace bool
 }
 
 // Run records until a toggle command, transcribes and delivers the text. A
@@ -75,6 +78,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	text = domain.Normalize(text)
 	if text == "" {
 		return domain.ErrNoSpeech
+	}
+	if s.TrailingSpace {
+		text += " "
 	}
 	s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
 	if err := s.Sink.Insert(ctx, text); err != nil {
