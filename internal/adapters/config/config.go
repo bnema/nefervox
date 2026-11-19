@@ -51,7 +51,7 @@ func (c *Config) SetDefaults() {
 	c.MaxDuration = 5 * time.Minute
 	c.Timeout = 60 * time.Second
 	c.Typing = "natural"
-	c.TypingMax = 3 * time.Second
+	c.TypingMax = 1500 * time.Millisecond
 	c.TypeDelay = 2 * time.Millisecond
 	c.TrailingSpace = true
 	c.Position = "bottom"
