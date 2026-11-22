@@ -104,17 +104,20 @@ func layer(top bool) neferclient.LayerConfig {
 }
 
 // owner is the app handler behind the gui.Router; everything runs on run's
-// goroutine.
+// goroutine. NopHandler drops Handler.Error: non-fatal event failures (an
+// output that could not be bound, say) never stop the overlay.
 type owner struct {
 	neferclient.NopHandler
+	id     neferclient.SurfaceID
 	closed bool
 }
 
-// Closed: the compositor closed the surface; the overlay just stops.
-func (w *owner) Closed(neferclient.SurfaceID) { w.closed = true }
-
-// Error: the overlay takes no input, so event errors are not fatal.
-func (w *owner) Error(error) {}
+// Closed: the compositor closed the overlay's surface; the overlay just stops.
+func (w *owner) Closed(id neferclient.SurfaceID) {
+	if id == w.id {
+		w.closed = true
+	}
+}
 
 func viewNow(f *nefergui.Frame, m *model) { view(f, m, time.Now()) }
 
@@ -142,7 +145,7 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 	m := newModel()
 	// The input region stays the click-through one from the layer config.
 	s = gui.NewSurface(conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, m, viewNow)
-	w := &owner{}
+	w := &owner{id: s.ID()}
 	router := gui.NewRouter(w)
 	router.Add(s)
 
