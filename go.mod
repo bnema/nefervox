@@ -5,8 +5,8 @@ go 1.27.4
 require (
 	bnema.dev/go-wayland-bindings v0.2.0
 	bnema.dev/kvconf v0.2.0
-	bnema.dev/neferclient v0.6.0
-	bnema.dev/nefergui v0.11.0
+	bnema.dev/neferclient v0.7.1
+	bnema.dev/nefergui v0.12.1
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0

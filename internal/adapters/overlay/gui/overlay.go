@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"bnema.dev/neferclient"
+	"bnema.dev/neferclient/gui"
 	"bnema.dev/nefergui"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -102,20 +103,20 @@ func layer(top bool) neferclient.LayerConfig {
 	return cfg
 }
 
-// owner holds the surface; everything runs on run's goroutine.
+// owner is the app handler behind the gui.Router; everything runs on run's
+// goroutine.
 type owner struct {
-	*screens
-	m *model
+	neferclient.NopHandler
+	closed bool
 }
 
-// Closed: the compositor closed the surface; the overlay just stops drawing.
-func (w *owner) Closed(id neferclient.SurfaceID) {
-	if s := w.byID[id]; s != nil {
-		if err := w.forget(s); err != nil {
-			w.fail(err)
-		}
-	}
-}
+// Closed: the compositor closed the surface; the overlay just stops.
+func (w *owner) Closed(neferclient.SurfaceID) { w.closed = true }
+
+// Error: the overlay takes no input, so event errors are not fatal.
+func (w *owner) Error(error) {}
+
+func viewNow(f *nefergui.Frame, m *model) { view(f, m, time.Now()) }
 
 func run(ctx context.Context, opts Options, views <-chan domain.View) (err error) {
 	conn, err := neferclient.Connect(ctx, "")
@@ -125,49 +126,51 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 		}
 		return fmt.Errorf("overlay: connect: %w", err)
 	}
-	m := newModel()
-	w := &owner{screens: newScreens(conn), m: m}
-	// The overlay takes no input: event errors are not fatal.
-	w.onError = func(error) error { return nil }
-	defer func() { err = errors.Join(err, conn.Close(), w.closeAll()) }()
+	var s *gui.Surface[model]
+	// Close the connection first (it drops every Wayland object and
+	// descriptor watch), then free the renderer's GPU resources.
+	defer func() {
+		err = errors.Join(err, conn.Close())
+		if s != nil {
+			err = errors.Join(err, s.CloseAfterConn())
+		}
+	}()
 	surf, err := conn.NewLayerSurface(layer(opts.Top))
 	if err != nil {
 		return fmt.Errorf("overlay: surface: %w", err)
 	}
-	s := newScreen(conn, surf, neferclient.Output{}, true)
-	s.view = func(f *nefergui.Frame) { view(f, m, time.Now()) }
-	w.add(s)
+	m := newModel()
+	// The input region stays the click-through one from the layer config.
+	s = gui.NewSurface(conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, m, viewNow)
+	w := &owner{}
+	router := gui.NewRouter(w)
+	router.Add(s)
 
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
-	var retry <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-conn.Wake():
-			if err := conn.Dispatch(w); err != nil {
+			if err := conn.Dispatch(router); err != nil {
 				return fmt.Errorf("overlay: dispatch: %w", err)
 			}
 		case v := <-views:
 			m.set(v, time.Now())
-			w.invalidateAll()
+			s.Invalidate()
 		case now := <-ticker.C:
 			if m.animate(now) {
-				w.invalidateAll()
+				s.Invalidate()
 			}
-		case <-retry:
+		case <-s.Wake():
+		case <-s.Timer(): // a frame waits for the GPU
 		}
-		if w.err != nil {
-			return w.err
+		if w.closed {
+			return nil
 		}
-		pending, err := w.drawAll()
-		if err != nil {
-			return err
-		}
-		retry = nil
-		if pending {
-			retry = time.After(gpuRetry)
+		if err := s.Draw(); err != nil {
+			return fmt.Errorf("overlay: %w", err)
 		}
 	}
 }
