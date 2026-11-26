@@ -88,6 +88,11 @@ func (e *waylandEmitter) Finish(ctx context.Context) error {
 	return canceledRoundtrip(ctx, e.conn.Roundtrip, e.conn.Display().Close)
 }
 func (e *waylandEmitter) Close() error {
+	// An interrupted roundtrip already closed the display: destroying the
+	// keyboard would only add a spurious error over the real cancel cause.
+	if e.conn.Display().Closed() {
+		return e.conn.Close()
+	}
 	return errors.Join(e.kb.Destroy(), e.conn.Close())
 }
 
@@ -240,8 +245,10 @@ func upload(ctx context.Context, conn *neferclient.Conn, kb *virtualkeyboard.Vir
 	}
 	defer unix.Close(fd)
 	data := append([]byte(km), 0)
-	if _, err := unix.Write(fd, data); err != nil {
+	if n, err := unix.Write(fd, data); err != nil {
 		return fmt.Errorf("write keymap: %w", err)
+	} else if n != len(data) {
+		return fmt.Errorf("write keymap: short write (%d of %d bytes)", n, len(data))
 	}
 	_, _ = unix.FcntlInt(uintptr(fd), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK|unix.F_SEAL_GROW|unix.F_SEAL_WRITE|unix.F_SEAL_SEAL)
 	if err := kb.Keymap(keymapFormatXkbV1, fd, uint32(len(data))); err != nil {
