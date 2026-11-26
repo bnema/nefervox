@@ -43,6 +43,22 @@ func captureFinish(em *vkbdmocks.MockEmitter, trips *[]int, codes *[]uint32, err
 	}).Return(err)
 }
 
+// assertKeymapFirst checks that no modifiers reached the compositor before a
+// keymap: it rejects them with a "no keymap" protocol error. Call it after the
+// action.
+func assertKeymapFirst(t *testing.T, em *vkbdmocks.MockEmitter) {
+	t.Helper()
+	for _, c := range em.Calls {
+		switch c.Method {
+		case "Keymap":
+			return
+		case "Modifiers", "Key":
+			t.Errorf("%s sent before any keymap", c.Method)
+			return
+		}
+	}
+}
+
 // stall models a compositor whose roundtrip blocks until the transport is closed.
 func stall(entered, disconnected chan struct{}) func(context.Context) error {
 	return func(ctx context.Context) error {

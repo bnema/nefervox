@@ -92,10 +92,6 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 		return err
 	}
 	out := l.session.out
-	if err := out.Modifiers(); err != nil {
-		emitterFailed = true
-		return err
-	}
 	sent := 0
 	defer func() {
 		if ctx.Err() != nil && sent > 0 && !emitterFailed {
@@ -116,6 +112,12 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 				return err
 			}
 			planned.uploaded = true
+		}
+		// After the keymap: the compositor rejects modifiers without one.
+		// Physical modifiers still held (the bind's Cmd) must not apply.
+		if err := out.Modifiers(); err != nil {
+			emitterFailed = true
+			return err
 		}
 		for i, code := range c.keys {
 			if err := ctx.Err(); err != nil {

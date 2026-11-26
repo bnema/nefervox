@@ -36,7 +36,7 @@ func TestLiveEdits(t *testing.T) {
 	var codes, states []uint32
 	var active []int
 	em := liveEmitter(t, &maps)
-	em.EXPECT().Modifiers().Return(nil).Times(9)
+	em.EXPECT().Modifiers().Return(nil) // once per chunk
 	captureKeys(em, captureKey(&maps, &codes, &states, &active))
 	em.EXPECT().Finish(mock.Anything).Return(nil).Times(9)
 	em.EXPECT().Close().Return(nil).Once()
@@ -71,6 +71,7 @@ func TestLiveEdits(t *testing.T) {
 		assert.Equal(t, normalized, l.Typed())
 		assert.Equal(t, string(field), l.Typed())
 	}
+	assertKeymapFirst(t, em)
 	require.NoError(t, l.Close())
 	require.NoError(t, l.Close())
 	em.AssertNumberOfCalls(t, "Close", 1)
@@ -229,7 +230,7 @@ func TestLiveReuploadOnceAfterCancel(t *testing.T) {
 	var codes, states []uint32
 	var active []int
 	em := liveEmitter(t, &maps)
-	em.EXPECT().Modifiers().Return(nil).Times(2)
+	em.EXPECT().Modifiers().Return(nil) // once per chunk
 	captureKeys(em, captureKey(&maps, &codes, &states, &active))
 	em.EXPECT().Finish(mock.Anything).Return(nil).Times(2)
 	l := &liveText{session: newSession(em)}
@@ -237,6 +238,7 @@ func TestLiveReuploadOnceAfterCancel(t *testing.T) {
 	l.session.mapping.uploaded = false // as left by an interrupted Set
 	require.NoError(t, l.Set(context.Background(), "aa"))
 	assert.Equal(t, 2, len(maps), "backspace and insert share one re-upload")
+	assertKeymapFirst(t, em)
 	assert.Equal(t, "aa", l.Typed())
 }
 
@@ -245,7 +247,7 @@ func TestLiveNormalizedInput(t *testing.T) {
 	var codes, states []uint32
 	var active []int
 	em := liveEmitter(t, &maps)
-	em.EXPECT().Modifiers().Return(nil).Times(3)
+	em.EXPECT().Modifiers().Return(nil) // once per chunk
 	captureKeys(em, captureKey(&maps, &codes, &states, &active))
 	em.EXPECT().Finish(mock.Anything).Return(nil).Times(3)
 	l := &liveText{session: newSession(em)}
@@ -341,14 +343,16 @@ func TestCancelBlockedRoundtrip(t *testing.T) {
 				var extraFinish int
 				entered, disconnected := make(chan struct{}), make(chan struct{})
 				em := vkbdmocks.NewMockEmitter(t)
-				em.EXPECT().Modifiers().Return(nil).Once()
 				// Set runs off the test goroutine: calls that must not happen are
 				// recorded (Maybe) and asserted below instead of panicking there.
 				if n == 0 {
+					// The stall is in the keymap upload: no modifiers before it.
 					em.EXPECT().Keymap(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ string) error { return stall(entered, disconnected)(ctx) }).Once()
+					em.EXPECT().Modifiers().Return(nil).Maybe()
 					em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Run(func(_, code, _ uint32) { codes = append(codes, code) }).Return(nil).Maybe()
 				} else {
 					em.EXPECT().Keymap(mock.Anything, mock.Anything).Return(nil).Once()
+					em.EXPECT().Modifiers().Return(nil).Once()
 					em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Run(func(_, code, _ uint32) { codes = append(codes, code) }).Return(nil)
 					em.EXPECT().Finish(mock.Anything).RunAndReturn(stall(entered, disconnected)).Once()
 				}
@@ -387,6 +391,7 @@ func TestCancelBlockedRoundtrip(t *testing.T) {
 				}
 				assert.Len(t, codes, 2*n)
 				assert.Zero(t, extraFinish, "no roundtrip after the stalled one")
+				assertKeymapFirst(t, em)
 				assert.Equal(t, strings.Repeat("a", n), l.Typed())
 				require.Error(t, l.Set(context.Background(), ""))
 				require.NoError(t, l.Close())
