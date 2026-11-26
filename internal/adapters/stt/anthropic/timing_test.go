@@ -76,6 +76,16 @@ func TestQuietBeforeCloseStream(t *testing.T) {
 		at, sent := firstSent(&mu, &writes, "CloseStream")
 		require.True(t, sent, "CloseStream missing after 8s of quiet")
 		assert.Equal(t, 8*time.Second, at.Sub(last))
+		// The 8s keepalive ticker keeps running while waiting for quiet.
+		mu.Lock()
+		var alive []time.Duration
+		for _, w := range writes {
+			if writeKind(w) == "KeepAlive" {
+				alive = append(alive, w.at.Sub(writes[0].at))
+			}
+		}
+		mu.Unlock()
+		assert.Equal(t, []time.Duration{0, 8 * time.Second, 16 * time.Second}, alive, "keepalives during the quiet wait")
 		close(input)
 		res := <-done
 		require.NoError(t, res.err)
