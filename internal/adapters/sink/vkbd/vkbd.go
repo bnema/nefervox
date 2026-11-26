@@ -41,9 +41,8 @@ var _ ports.TextSink = Sink{}
 // emitter isolates protocol output so sessions can be exercised without Wayland.
 type emitter interface {
 	key(uint32, uint32, uint32) error
-	keymap(string) error
+	keymap(context.Context, string) error
 	modifiers() error
-	roundtrip() error
 	finish(context.Context) error
 	close() error
 }
@@ -54,23 +53,31 @@ type waylandEmitter struct {
 }
 
 func (e *waylandEmitter) key(t, code, state uint32) error { return e.kb.Key(t, code, state) }
-func (e *waylandEmitter) keymap(km string) error          { return upload(e.conn, e.kb, km) }
-func (e *waylandEmitter) modifiers() error                { return e.kb.Modifiers(0, 0, 0, 0) }
-func (e *waylandEmitter) roundtrip() error                { return e.conn.Roundtrip() }
+func (e *waylandEmitter) keymap(ctx context.Context, km string) error {
+	return upload(ctx, e.conn, e.kb, km)
+}
+func (e *waylandEmitter) modifiers() error { return e.kb.Modifiers(0, 0, 0, 0) }
 
 // canceledRoundtrip keeps normal syncs unbounded until cancellation, then gives
 // the compositor one short independent grace period. interrupt must be safe
 // concurrently with sync; owner-only connection cleanup is not called here.
 func canceledRoundtrip(ctx context.Context, sync func() error, interrupt func() error) error {
+	return roundtripWithGrace(ctx, sync, interrupt, func() (<-chan time.Time, func()) {
+		timer := time.NewTimer(250 * time.Millisecond)
+		return timer.C, func() { timer.Stop() }
+	})
+}
+
+func roundtripWithGrace(ctx context.Context, sync func() error, interrupt func() error, grace func() (<-chan time.Time, func())) error {
 	done := make(chan struct{})
 	watched := make(chan struct{})
 	var interruptErr error
 	stop := context.AfterFunc(ctx, func() {
-		timer := time.NewTimer(250 * time.Millisecond)
-		defer timer.Stop()
+		expired, stopTimer := grace()
+		defer stopTimer()
 		select {
 		case <-done:
-		case <-timer.C:
+		case <-expired:
 			interruptErr = errors.Join(ctx.Err(), context.DeadlineExceeded, interrupt())
 		}
 		close(watched)
@@ -182,7 +189,7 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 			return err
 		}
 		if c.keymap != "" {
-			if err := s.out.keymap(c.keymap); err != nil {
+			if err := s.out.keymap(ctx, c.keymap); err != nil {
 				return err
 			}
 		}
@@ -202,7 +209,7 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 				return err
 			}
 			if pacing.Natural || (i+1)%flushEvery == 0 {
-				if err := s.out.roundtrip(); err != nil {
+				if err := s.out.finish(ctx); err != nil {
 					return err
 				}
 			}
@@ -211,7 +218,7 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 			}
 			n++
 		}
-		if err := s.out.roundtrip(); err != nil {
+		if err := s.out.finish(ctx); err != nil {
 			return err
 		}
 	}
@@ -247,7 +254,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 
 // upload sends the keymap through a sealed memfd and waits until the
 // compositor has it.
-func upload(conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km string) error {
+func upload(ctx context.Context, conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km string) error {
 	fd, err := unix.MemfdCreate("nefervox-keymap", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
 		return fmt.Errorf("keymap memfd: %w", err)
@@ -261,7 +268,7 @@ func upload(conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km stri
 	if err := kb.Keymap(keymapFormatXkbV1, fd, uint32(len(data))); err != nil {
 		return fmt.Errorf("send keymap: %w", err)
 	}
-	return conn.Roundtrip()
+	return canceledRoundtrip(ctx, conn.Roundtrip, conn.Display().Close)
 }
 
 // normalizeText is the transcript normalization shared by one-shot and live typing.

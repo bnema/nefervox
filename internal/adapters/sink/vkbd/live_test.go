@@ -261,40 +261,61 @@ type blockingEmitter struct {
 	fakeEmitter
 	entered      chan struct{}
 	disconnected chan struct{}
+	graceStarted chan struct{}
+	expire       chan time.Time
+	blockUpload  bool
 }
 
 func (f *blockingEmitter) finish(ctx context.Context) error {
-	return canceledRoundtrip(ctx, func() error {
+	return roundtripWithGrace(ctx, func() error {
 		close(f.entered)
 		<-f.disconnected
 		return errOutput
-	}, func() error { close(f.disconnected); return errOutput })
+	}, func() error { close(f.disconnected); return errOutput }, func() (<-chan time.Time, func()) {
+		close(f.graceStarted)
+		return f.expire, func() {}
+	})
+}
+func (f *blockingEmitter) keymap(ctx context.Context, km string) error {
+	if f.blockUpload {
+		return f.finish(ctx)
+	}
+	return f.fakeEmitter.keymap(ctx, km)
 }
 func TestCancelBlockedRoundtrip(t *testing.T) {
-	for _, n := range []int{1, 64} {
+	for _, n := range []int{0, 1, 64} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			f := &blockingEmitter{entered: make(chan struct{}), disconnected: make(chan struct{})}
+			f := &blockingEmitter{entered: make(chan struct{}), disconnected: make(chan struct{}), graceStarted: make(chan struct{}), expire: make(chan time.Time), blockUpload: n == 0}
 			l := &liveText{session: newSession(f)}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			result := make(chan error, 1)
-			go func() { result <- l.Set(ctx, strings.Repeat("a", n)) }()
+			go func() { result <- l.Set(ctx, strings.Repeat("a", max(1, n))) }()
 			select {
 			case <-f.entered:
 			case <-time.After(time.Second):
 				t.Fatal("sync not entered")
 			}
-			start := time.Now()
 			cancel()
+			select {
+			case <-f.graceStarted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("grace not started")
+			}
+			select {
+			case <-result:
+				t.Fatal("returned before grace expired")
+			default:
+			}
+			f.expire <- time.Now()
 			select {
 			case err := <-result:
 				require.ErrorIs(t, err, context.Canceled)
 				require.ErrorIs(t, err, errOutput)
 				require.ErrorIs(t, err, context.DeadlineExceeded)
-			case <-time.After(2 * time.Second):
+			case <-time.After(5 * time.Second):
 				t.Fatal("Set did not stop")
 			}
-			assert.Less(t, time.Since(start), time.Second)
 			assert.Equal(t, strings.Repeat("a", n), l.Typed())
 			require.Error(t, l.Set(context.Background(), ""))
 			require.NoError(t, l.Close())

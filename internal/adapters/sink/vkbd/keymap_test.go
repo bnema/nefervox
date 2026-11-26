@@ -27,7 +27,7 @@ func (f *fakeEmitter) key(_ uint32, code, state uint32) error {
 	}
 	return nil
 }
-func (f *fakeEmitter) keymap(km string) error {
+func (f *fakeEmitter) keymap(_ context.Context, km string) error {
 	f.maps = append(f.maps, km)
 	f.symbols = map[uint32]uint32{}
 	for _, line := range strings.Split(km, "\n") {

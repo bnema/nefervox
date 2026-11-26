@@ -108,7 +108,7 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 			return err
 		}
 		if c.keymap != "" {
-			if err := out.keymap(c.keymap); err != nil {
+			if err := out.keymap(ctx, c.keymap); err != nil {
 				emitterFailed = true
 				return err
 			}
