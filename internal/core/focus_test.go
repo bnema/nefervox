@@ -37,10 +37,11 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 					// Focus lost mid-interim: no final Set and no erase.
 					live.EXPECT().Set(mock.Anything, "partial").RunAndReturn(loseFocus).Once()
 				}
-				finalTyped, erased := forbidSet(live, "final"), forbidSet(live, "")
-				if phase == "final" {
-					finalTyped = new(bool)
+				finalTyped := new(bool)
+				if phase != "final" {
+					finalTyped = forbidSet(live, "final")
 				}
+				erased := forbidSet(live, "")
 				live.EXPECT().Close().Return(nil).Once()
 				f.s.Live = newLiveSink(t, live, nil)
 				reader, writer := io.Pipe()

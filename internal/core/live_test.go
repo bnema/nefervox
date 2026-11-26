@@ -93,33 +93,54 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 }
 
 func TestLiveTaintFallback(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		var typed string
-		live := portsmocks.NewMockLiveText(t)
-		typingInto(t, live, &typed)
-		// The failed interim taints the typer: no final Set, no erase.
-		live.EXPECT().Set(mock.Anything, "partial").Return(errors.New("keyboard failed")).Once()
-		finalTyped := forbidSet(live, "final")
-		live.EXPECT().Close().Return(nil).Once()
-		f.s.Live = newLiveSink(t, live, nil)
-		reader, writer := io.Pipe()
-		defer func() { _ = reader.Close() }() // io.Pipe Close never fails
-		defer func() { _ = writer.Close() }()
-		f.rec.EXPECT().PCM().Return(reader)
-		f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
-		cmds := make(chan domain.Command, 1)
-		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
-			u("partial")
-			_, _ = io.ReadAll(r)
-			return "final", nil
+	for _, focusLost := range []bool{false, true} {
+		t.Run(map[bool]string{false: "taint", true: "focus change wins over taint"}[focusLost], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				changed := make(chan struct{})
+				if focusLost {
+					var watchCtx context.Context
+					f.s.Focus = newFocus(t, changed, &watchCtx)
+				}
+				var typed string
+				live := portsmocks.NewMockLiveText(t)
+				typingInto(t, live, &typed)
+				// The failed interim taints the typer: no final Set, no erase.
+				live.EXPECT().Set(mock.Anything, "partial").Return(errors.New("keyboard failed")).Once()
+				finalTyped, erased := forbidSet(live, "final"), forbidSet(live, "")
+				live.EXPECT().Close().Return(nil).Once()
+				f.s.Live = newLiveSink(t, live, nil)
+				reader, writer := io.Pipe()
+				defer func() { _ = reader.Close() }() // io.Pipe Close never fails
+				defer func() { _ = writer.Close() }()
+				f.rec.EXPECT().PCM().Return(reader)
+				f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
+				cmds := make(chan domain.Command, 1)
+				f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
+					u("partial")
+					_, _ = io.ReadAll(r)
+					return "final", nil
+				})
+				go func() {
+					synctest.Wait()
+					if focusLost {
+						close(changed)
+						synctest.Wait()
+					}
+					cmds <- domain.CommandToggle
+				}()
+				f.fb.EXPECT().Insert(mock.Anything, "final").Return(nil).Once() // clipboard used
+				err := f.s.Run(context.Background(), cmds)
+				require.False(t, *finalTyped, "no final Set after a taint")
+				require.False(t, *erased, "no erase after a taint")
+				// A focus change after a taint wins: set checks focus before
+				// taint, so the final reports the focus error. Either way the
+				// text goes to the clipboard and nothing is erased.
+				want := map[bool]string{false: "typing failed", true: "focus changed"}[focusLost]
+				require.ErrorContains(t, err, want+", text copied to clipboard")
+			})
 		})
-		go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
-		f.fb.EXPECT().Insert(mock.Anything, "final").Return(nil)
-		err := f.s.Run(context.Background(), cmds)
-		require.False(t, *finalTyped, "no final Set after a taint")
-		require.ErrorContains(t, err, "typing failed, text copied to clipboard")
-	})
+	}
 }
 
 func TestLiveCancel(t *testing.T) {
@@ -283,13 +304,17 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		typingInto(t, text, &typed)
 		// The failure taints the typer: no "second" and no erase.
 		text.EXPECT().Set(mock.Anything, "first").Return(errors.New("broken")).Once()
+		second, erased := forbidSet(text, "second"), forbidSet(text, "")
 		text.EXPECT().Close().Return(nil).Once()
 		l := newLiveTyper(context.Background(), text)
 		l.update("first")
 		synctest.Wait()
 		l.update("second")
 		synctest.Wait()
-		require.NoError(t, l.close(context.Background(), true))
+		err := l.close(context.Background(), true)
+		require.False(t, *second, "no interim Set after a taint")
+		require.False(t, *erased, "no erase after a taint")
+		require.NoError(t, err)
 	})
 }
 
