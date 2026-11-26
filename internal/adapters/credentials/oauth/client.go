@@ -133,7 +133,8 @@ func (c Client) token(ctx context.Context, form url.Values) (domain.OAuthToken, 
 	if err != nil {
 		return domain.OAuthToken{}, fmt.Errorf("token request: %w", err)
 	}
-	defer resp.Body.Close()
+	// The body is only read; a close error cannot change the token result.
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
 		// The body is not echoed: it can quote the code or a token.
 		return domain.OAuthToken{}, fmt.Errorf("token request: HTTP %d", resp.StatusCode)

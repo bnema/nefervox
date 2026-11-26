@@ -24,8 +24,8 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 				f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 				f.s.Focus = newFocus(t, watch)
 				reader, writer := io.Pipe()
-				defer reader.Close()
-				defer writer.Close()
+				defer func() { _ = reader.Close() }() // io.Pipe Close never fails
+				defer func() { _ = writer.Close() }()
 				f.rec.EXPECT().PCM().Return(reader)
 				cmds := make(chan domain.Command, 1)
 				if phase == "cancel" {

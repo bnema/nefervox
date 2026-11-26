@@ -67,7 +67,7 @@ func TestLoginAndRefreshWire(t *testing.T) {
 		go func() {
 			resp, err := http.Get(redirect + "?" + url.Values{"code": {"code#unchanged"}, "state": {state}}.Encode())
 			if assert.NoError(t, err) {
-				resp.Body.Close()
+				_ = resp.Body.Close() // response unused; only the callback matters
 			}
 		}()
 		return nil

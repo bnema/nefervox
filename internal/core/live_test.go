@@ -35,7 +35,7 @@ func TestLiveMailboxAndCap(t *testing.T) {
 		synctest.Wait()
 		require.Len(t, f.calls, 2)
 		require.NoError(t, l.final(context.Background(), "final "))
-		l.close(context.Background(), false)
+		require.NoError(t, l.close(context.Background(), false))
 		require.Equal(t, "final ", f.typed)
 		require.True(t, f.closed)
 	})
@@ -49,8 +49,8 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 			f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 			f.s.TrailingSpace = true
 			reader, writer := io.Pipe()
-			defer reader.Close()
-			defer writer.Close()
+			defer func() { _ = reader.Close() }() // io.Pipe Close never fails
+			defer func() { _ = writer.Close() }()
 			f.rec.EXPECT().PCM().Return(reader)
 			f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
 			cmds := make(chan domain.Command, 1)
@@ -79,8 +79,8 @@ func TestLiveTaintFallback(t *testing.T) {
 		live := &liveRecord{hook: func(context.Context, string) error { return errors.New("keyboard failed") }}
 		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 		reader, writer := io.Pipe()
-		defer reader.Close()
-		defer writer.Close()
+		defer func() { _ = reader.Close() }() // io.Pipe Close never fails
+		defer func() { _ = writer.Close() }()
 		f.rec.EXPECT().PCM().Return(reader)
 		f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
 		cmds := make(chan domain.Command, 1)
@@ -114,8 +114,8 @@ func TestLiveCancel(t *testing.T) {
 				}
 				f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 				reader, writer := io.Pipe()
-				defer reader.Close()
-				defer writer.Close()
+				defer func() { _ = reader.Close() }() // io.Pipe Close never fails
+				defer func() { _ = writer.Close() }()
 				f.rec.EXPECT().PCM().Return(reader)
 				cmds := make(chan domain.Command, 1)
 				if phase == "final" {
@@ -178,7 +178,7 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		l.update("replacement")
 		synctest.Wait()
 		require.Equal(t, "replacement", f.typed)
-		l.close(context.Background(), false)
+		require.NoError(t, l.close(context.Background(), false))
 	})
 	synctest.Test(t, func(t *testing.T) {
 		f := &liveRecord{hook: func(context.Context, string) error { return errors.New("broken") }}
@@ -187,7 +187,7 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		synctest.Wait()
 		l.update("second")
 		synctest.Wait()
-		l.close(context.Background(), true)
+		require.NoError(t, l.close(context.Background(), true))
 		require.Equal(t, []string{"first"}, f.calls)
 	})
 }

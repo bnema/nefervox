@@ -135,10 +135,7 @@ func TestQuietBeforeCloseStream(t *testing.T) {
 	}
 	clk.advance(4 * time.Second)
 	e.timer.ch <- clk.Now()
-	for {
-		if <-c.writes == "CloseStream" {
-			break
-		}
+	for <-c.writes != "CloseStream" {
 	}
 	close(input)
 	assert.Equal(t, "one two three", <-done)
@@ -235,7 +232,7 @@ func TestTranscribeQuietDurationGate(t *testing.T) {
 				if !assert.NoError(t, err) {
 					return
 				}
-				defer c.CloseNow()
+				defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
 				for {
 					_, b, err := c.Read(r.Context())
 					if err != nil {

@@ -63,7 +63,7 @@ func TestShutdownForceClosesActiveConnection(t *testing.T) {
 		defer close(done)
 		resp, err := srv.Client().Get(srv.URL)
 		if err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close() // response unused; only the request matters
 		}
 	}()
 	select {

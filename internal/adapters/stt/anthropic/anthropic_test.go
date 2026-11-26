@@ -43,7 +43,7 @@ func TestTranscribe(t *testing.T) {
 				if !assert.NoError(t, err) {
 					return
 				}
-				defer c.CloseNow()
+				defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
 				ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 				defer cancel()
 				typ, b, err := c.Read(ctx)
@@ -95,7 +95,7 @@ func TestServerErrors(t *testing.T) {
 				if !assert.NoError(t, err) {
 					return
 				}
-				defer c.CloseNow()
+				defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
 				for {
 					_, b, err := c.Read(r.Context())
 					if err != nil {
@@ -156,7 +156,7 @@ func TestContextCancel(t *testing.T) {
 		if !assert.NoError(t, err) {
 			return
 		}
-		defer c.CloseNow()
+		defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
 		close(ready)
 		for {
 			if _, _, err := c.Read(r.Context()); err != nil {
@@ -181,7 +181,7 @@ func TestReaderFailureInterruptsUpload(t *testing.T) {
 				if !assert.NoError(t, err) {
 					return
 				}
-				defer c.CloseNow()
+				defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
 				_ = c.Write(r.Context(), websocket.MessageText, []byte(event))
 				<-release // deliberately never read the upload
 			}))
@@ -261,7 +261,7 @@ func TestStreamUpdates(t *testing.T) {
 				if !assert.NoError(t, err) {
 					return
 				}
-				defer c.CloseNow()
+				defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
 				for {
 					_, b, err := c.Read(r.Context())
 					if err != nil {
@@ -299,8 +299,8 @@ func TestStreamUpdates(t *testing.T) {
 
 func TestLivePCM(t *testing.T) {
 	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
+	defer func() { _ = reader.Close() }() // io.Pipe Close never fails
+	defer func() { _ = writer.Close() }()
 	received := make(chan []byte, 2)
 	closed := make(chan time.Time, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -308,7 +308,7 @@ func TestLivePCM(t *testing.T) {
 		if !assert.NoError(t, err) {
 			return
 		}
-		defer c.CloseNow()
+		defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
 		for {
 			typ, b, err := c.Read(r.Context())
 			if err != nil {
@@ -358,15 +358,15 @@ func TestLivePCM(t *testing.T) {
 func TestStreamCancelBlockedPCM(t *testing.T) {
 	entered := make(chan struct{})
 	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
+	defer func() { _ = reader.Close() }() // io.Pipe Close never fails
+	defer func() { _ = writer.Close() }()
 	ready := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
 		if !assert.NoError(t, err) {
 			return
 		}
-		defer c.CloseNow()
+		defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
 		close(ready)
 		for {
 			if _, _, err := c.Read(r.Context()); err != nil {

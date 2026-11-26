@@ -65,8 +65,8 @@ func TestStreamCancel(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newFixture(t)
 				reader, writer := io.Pipe()
-				defer reader.Close()
-				defer writer.Close()
+				defer func() { _ = reader.Close() }() // io.Pipe Close never fails
+				defer func() { _ = writer.Close() }()
 				f.rec.EXPECT().PCM().Return(reader)
 				cmds := make(chan domain.Command, 1)
 				joined := make(chan struct{})
@@ -289,8 +289,8 @@ func TestStreamCloseDuringStopDrainUsesFullWAV(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
 		reader, writer := io.Pipe()
-		defer reader.Close()
-		defer writer.Close()
+		defer func() { _ = reader.Close() }() // io.Pipe Close never fails
+		defer func() { _ = writer.Close() }()
 		f.rec.EXPECT().PCM().Return(reader)
 		draining := make(chan struct{})
 		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) {

@@ -68,7 +68,7 @@ func newLiveTyper(parent context.Context, text ports.LiveText) *liveTyper {
 			if l.focusChanged.Load() {
 				return errFocusChanged
 			}
-			if err != nil && !(ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))) {
+			if err != nil && (ctx.Err() == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded))) {
 				taint = err
 			}
 			return err

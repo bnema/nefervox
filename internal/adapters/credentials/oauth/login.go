@@ -73,7 +73,8 @@ func (l *Login) Login(ctx context.Context) error {
 	}()
 
 	link := l.Client.AuthorizeURL(redirect, challenge, state)
-	fmt.Fprintf(l.Out, "Open this URL to log in to %s:\n\n  %s\n\nWaiting for the browser...\n", l.Client.Provider.DisplayName, link)
+	// Terminal output is informational; a failed write must not abort the login.
+	_, _ = fmt.Fprintf(l.Out, "Open this URL to log in to %s:\n\n  %s\n\nWaiting for the browser...\n", l.Client.Provider.DisplayName, link)
 	if l.OpenBrowser != nil {
 		_ = l.OpenBrowser(link) // the printed URL is the fallback
 	}
@@ -94,7 +95,7 @@ func (l *Login) Login(ctx context.Context) error {
 	if err := l.Store.Put(l.Provider, domain.StoredCredential{OAuth: &tok}); err != nil {
 		return fmt.Errorf("save login: %w", err)
 	}
-	fmt.Fprintln(l.Out, "Logged in.")
+	_, _ = fmt.Fprintln(l.Out, "Logged in.") // the login already succeeded
 	return nil
 }
 
@@ -125,10 +126,11 @@ func callback(path, state string, out chan<- result) http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if res.err != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, page("Login failed", "Go back to the terminal for details."))
+			_, _ = fmt.Fprint(w, page("Login failed", "Go back to the terminal for details."))
 		} else {
-			fmt.Fprint(w, page("nefervox is logged in", "You can close this tab."))
+			_, _ = fmt.Fprint(w, page("nefervox is logged in", "You can close this tab."))
 		}
+		// The page is cosmetic: the result reaches the terminal through out.
 		select {
 		case out <- res:
 		default:

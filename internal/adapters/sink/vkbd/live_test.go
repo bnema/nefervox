@@ -248,8 +248,8 @@ func TestCancelBlockedRoundtrip(t *testing.T) {
 				time.Sleep(250*time.Millisecond - time.Nanosecond)
 				synctest.Wait()
 				select {
-				case <-result:
-					t.Fatal("returned before grace expired")
+				case err := <-result:
+					t.Fatalf("returned before grace expired: %v", err)
 				default:
 				}
 				time.Sleep(time.Nanosecond)
