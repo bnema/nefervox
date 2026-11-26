@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -66,22 +65,13 @@ func TestShutdownForceClosesActiveConnection(t *testing.T) {
 			_ = resp.Body.Close() // response unused; only the request matters
 		}
 	}()
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("handler not started")
-	}
+	// Real loopback I/O: shutdownServer acts on a real http.Server and its
+	// sockets, which synctest cannot see through. Plain waits suffice; the
+	// go test timeout catches a hang.
+	<-started
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	shutdownServer(ctx, srv.Config)
-	select {
-	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("active connection not force-closed")
-	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("client not released")
-	}
+	<-stopped // active connection force-closed
+	<-done    // client released
 }

@@ -104,17 +104,15 @@ func TestPCMLiveIndependentReaders(t *testing.T) {
 	}
 	audio, err := rec.Stop()
 	require.NoError(t, err)
+	// Real process I/O (the recorder spawns a command), outside synctest:
+	// the reads must reach EOF; the go test timeout catches a hang.
 	for range 2 {
-		select {
-		case got := <-results:
-			require.NoError(t, got.err)
-			if len(got.data) == 0 {
-				assert.Equal(t, audio.Data[44:], prefix)
-			} else {
-				assert.Equal(t, audio.Data[44:], got.data)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("PCM reader did not reach EOF")
+		got := <-results
+		require.NoError(t, got.err)
+		if len(got.data) == 0 {
+			assert.Equal(t, audio.Data[44:], prefix)
+		} else {
+			assert.Equal(t, audio.Data[44:], got.data)
 		}
 	}
 	b, err := io.ReadAll(rec.PCM())
@@ -141,12 +139,9 @@ func TestPCMEnd(t *testing.T) {
 			if end == "cancel" {
 				rec.Cancel()
 			}
-			select {
-			case err := <-result:
-				require.ErrorIs(t, err, io.EOF)
-			case <-time.After(3 * time.Second):
-				t.Fatal("reader did not wake at end")
-			}
+			// Real process I/O (the recorder spawns a command), outside synctest:
+			// the reader must wake at the end; the go test timeout catches a hang.
+			require.ErrorIs(t, <-result, io.EOF)
 			<-rec.Done()
 		})
 	}
