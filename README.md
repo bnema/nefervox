@@ -37,7 +37,7 @@ Logs: `~/.local/state/nefervox/nefervox.log` (never the transcript).
 | `anthropic` | Claude Pro/Max account in the browser (callback on `localhost:53692`) | Claude Code's private dictation endpoint; requires a Pro/Max plan. |
 | `openai` | API key, typed without echo | `/audio/transcriptions`; any compatible endpoint through `openai.base-url`. |
 
-ChatGPT requires `nefervox login chatgpt`. OpenAI also accepts `$OPENAI_API_KEY` (name set by `openai.api-key-env`), which takes precedence over the stored key.
+Browser providers require `nefervox login <name>` once. OpenAI also accepts `$OPENAI_API_KEY` (name set by `openai.api-key-env`), which takes precedence over the stored key.
 
 Logins live in `~/.local/state/nefervox/auth.json` (mode 0600). Expired OAuth tokens are refreshed and saved before use.
 
@@ -58,7 +58,7 @@ language = fr                 # empty: auto-detect
 output = type                 # or clipboard
 live = true   # anthropic: type while you speak, corrected as it goes; false types once at the end
 max-duration = 5m
-timeout = 60s                 # bounds the entire transcription request; increase for long Anthropic dictations
+timeout = 60s                 # minimum time for a transcription; long recordings get more (half their duration + 40s)
 typing = natural              # phrases flow, random pauses only after , ; : . ! ? …; or instant
 typing.max-duration = 1.5s    # natural typing never takes longer (unless type-delay forces it)
 type-delay = 2ms              # pause between keys; the shortest one when natural
