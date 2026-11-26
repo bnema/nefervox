@@ -18,9 +18,11 @@ import (
 type Session struct {
 	Recorder    ports.Recorder
 	Transcriber ports.Transcriber
-	// Streamer optionally transcribes during recording; only its final is delivered.
+	// Streamer optionally transcribes during recording.
 	Streamer ports.StreamTranscriber
-	Sink     ports.TextSink
+	// Live optionally types streaming updates; ignored without Streamer.
+	Live ports.LiveSink
+	Sink ports.TextSink
 	// Fallback receives the text when Sink fails, so it is never lost.
 	Fallback ports.TextSink
 	Overlay  ports.Overlay
@@ -45,6 +47,15 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		err = errors.Join(err, s.Overlay.Close())
 	}()
 
+	var live *liveTyper
+	if s.Live != nil && s.Streamer != nil {
+		if text, openErr := s.Live.Open(ctx); openErr == nil {
+			live = newLiveTyper(ctx, text)
+		}
+	}
+	if live != nil {
+		defer func() { live.close(ctx, errors.Is(err, domain.ErrCanceled)) }()
+	}
 	rec, err := s.Recorder.Start(ctx)
 	if err != nil {
 		return fmt.Errorf("record: %w", err)
@@ -63,7 +74,11 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		pcm := &eofReader{Reader: rec.PCM()}
 		go func() {
 			defer close(joined)
-			text, err := s.Streamer.Stream(sctx, pcm, s.Language, func(string) {})
+			update := func(string) {}
+			if live != nil {
+				update = live.update
+			}
+			text, err := s.Streamer.Stream(sctx, pcm, s.Language, update)
 			streamed <- result{text: text, err: err, early: !pcm.eof.Load()}
 		}()
 	}
@@ -75,7 +90,13 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	}()
 	s.Overlay.Show(domain.View{Phase: domain.PhaseRecording, Level: rec.Level, Started: time.Now()})
 
-	audio, err := waitStop(ctx, rec, cmds, streamCancel)
+	cancelCapture := func() {
+		streamCancel()
+		if live != nil {
+			live.cancel()
+		}
+	}
+	audio, err := waitStop(ctx, rec, cmds, cancelCapture)
 	if err != nil {
 		if s.Streamer != nil && ctx.Err() != nil {
 			return domain.ErrCanceled
@@ -91,7 +112,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	defer abort()
 	aborted := func() bool { return ctx.Err() == nil && pctx.Err() != nil }
 	canceled := func() error {
-		streamCancel()
+		cancelCapture()
 		abort()
 		if s.Streamer == nil && ctx.Err() != nil {
 			return fmt.Errorf("transcribe: %w", ctx.Err())
@@ -177,13 +198,16 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		return fmt.Errorf("transcribe: %w", err)
 	}
 	text = domain.Normalize(text)
-	if text == "" {
+	empty := text == ""
+	if empty && live == nil {
 		return domain.ErrNoSpeech
 	}
-	if s.TrailingSpace {
+	if s.TrailingSpace && !empty {
 		text += " "
 	}
-	s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
+	if live == nil {
+		s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
+	}
 	if err := resolvePending(); err != nil {
 		return err
 	}
@@ -200,13 +224,33 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 					return
 				}
 				if c == domain.CommandCancel {
-					streamCancel()
+					cancelCapture()
 					abort()
 					return
 				}
 			}
 		}
 	}()
+	if live != nil {
+		lerr := live.final(pctx, text)
+		if pctx.Err() != nil {
+			return domain.ErrCanceled
+		}
+		if lerr != nil {
+			if s.Fallback == nil {
+				return fmt.Errorf("insert: %w", lerr)
+			}
+			if ferr := s.Fallback.Insert(ctx, text); ferr != nil {
+				return errors.Join(fmt.Errorf("insert: %w", lerr), fmt.Errorf("fallback: %w", ferr))
+			}
+			return fmt.Errorf("typing failed, text copied to clipboard: %w", lerr)
+		}
+		if empty {
+			return domain.ErrNoSpeech
+		}
+		s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
+		return nil
+	}
 	if err := s.Sink.Insert(pctx, text); err != nil {
 		if aborted() {
 			return domain.ErrCanceled
