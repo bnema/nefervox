@@ -15,12 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type streamFunc func(context.Context, io.Reader, string, func(string)) (string, error)
-
-func (f streamFunc) Stream(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
-	return f(ctx, r, lang, update)
-}
-
 func TestStreamFinal(t *testing.T) {
 	for _, text := range []string{"  bonjour\n monde ", " \n "} {
 		t.Run(text, func(t *testing.T) {
@@ -30,7 +24,7 @@ func TestStreamFinal(t *testing.T) {
 			f.rec.EXPECT().Stop().Run(func() { close(stopped) }).Return(f.audio(), nil)
 			joined := make(chan struct{})
 			var gotLang string
-			f.s.Streamer = streamFunc(func(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
+			f.s.Streamer = newStreamer(t, func(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
 				defer close(joined)
 				<-stopped
 				_, _ = io.ReadAll(r)
@@ -70,7 +64,7 @@ func TestStreamCancel(t *testing.T) {
 				f.rec.EXPECT().PCM().Return(reader)
 				cmds := make(chan domain.Command, 1)
 				joined := make(chan struct{})
-				f.s.Streamer = streamFunc(func(ctx context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+				f.s.Streamer = newStreamer(t, func(ctx context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
 					defer close(joined)
 					_, _ = io.ReadAll(r)
 					if waiting {
@@ -106,7 +100,7 @@ func TestStreamFallback(t *testing.T) {
 				audio.Duration = 386 * time.Second
 				f.rec.EXPECT().Stop().Return(audio, nil)
 				joined := make(chan struct{})
-				f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+				f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
 					defer close(joined)
 					if timeout {
 						<-ctx.Done()
@@ -154,7 +148,7 @@ func TestStreamContextCancelJoined(t *testing.T) {
 		f.rec.EXPECT().Cancel().Return()
 		ctx, cancel := context.WithCancel(context.Background())
 		joined := make(chan struct{})
-		f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
 			defer close(joined)
 			<-ctx.Done()
 			return "discard", nil
@@ -175,7 +169,7 @@ func TestStreamStopErrorJoined(t *testing.T) {
 	tooShort := errors.New("too short")
 	f.rec.EXPECT().Stop().Return(domain.Audio{}, tooShort)
 	joined := make(chan struct{})
-	f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+	f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
 		defer close(joined)
 		<-ctx.Done()
 		return "discard", nil
@@ -196,7 +190,7 @@ func TestStreamInsertNotBoundByTranscriptionTimeout(t *testing.T) {
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		stopped := make(chan struct{})
 		f.rec.EXPECT().Stop().Run(func() { close(stopped) }).Return(f.audio(), nil)
-		f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
 			<-stopped
 			_, _ = io.ReadAll(r)
 			return "final", nil
@@ -216,7 +210,7 @@ func TestBufferedFinalPendingCancel(t *testing.T) {
 		stopped := make(chan struct{})
 		cmds := toggled()
 		f.rec.EXPECT().Stop().Run(func() { close(stopped); synctest.Wait(); cmds <- domain.CommandCancel }).Return(f.audio(), nil)
-		f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
 			<-stopped
 			_, _ = io.ReadAll(r)
 			return "final", nil
@@ -230,7 +224,7 @@ func TestEarlyStreamUsesFullRecording(t *testing.T) {
 		f := newFixture(t)
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		f.rec.EXPECT().Stop().Return(f.audio(), nil)
-		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) { return "early", nil })
+		f.s.Streamer = newStreamer(t, func(context.Context, io.Reader, string, func(string)) (string, error) { return "early", nil })
 		cmds := make(chan domain.Command, 1)
 		go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
 		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("full recording", nil)
@@ -293,7 +287,7 @@ func TestStreamCloseDuringStopDrainUsesFullWAV(t *testing.T) {
 		defer func() { _ = writer.Close() }()
 		f.rec.EXPECT().PCM().Return(reader)
 		draining := make(chan struct{})
-		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(context.Context, io.Reader, string, func(string)) (string, error) {
 			<-draining
 			return "incomplete", nil
 		})
@@ -315,7 +309,7 @@ func TestBufferedEmptyFinalPendingCancel(t *testing.T) {
 		stopped := make(chan struct{})
 		cmds := toggled()
 		f.rec.EXPECT().Stop().Run(func() { close(stopped); synctest.Wait(); cmds <- domain.CommandCancel }).Return(f.audio(), nil)
-		f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
 			<-stopped
 			_, _ = io.ReadAll(r)
 			return " \n ", nil

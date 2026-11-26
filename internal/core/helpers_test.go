@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"io"
 	"sync/atomic"
 	"testing"
 
@@ -67,6 +68,13 @@ func newLiveText(t *testing.T, r *liveRecord) *portsmocks.MockLiveText {
 func newLiveSink(t *testing.T, text ports.LiveText, err error) *portsmocks.MockLiveSink {
 	m := portsmocks.NewMockLiveSink(t)
 	m.EXPECT().Open(mock.Anything).Return(text, err).Once()
+	return m
+}
+
+// newStreamer returns a MockStreamTranscriber whose single Stream runs fn.
+func newStreamer(t *testing.T, fn func(context.Context, io.Reader, string, func(string)) (string, error)) *portsmocks.MockStreamTranscriber {
+	m := portsmocks.NewMockStreamTranscriber(t)
+	m.EXPECT().Stream(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(fn).Once()
 	return m
 }
 

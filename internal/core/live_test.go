@@ -54,7 +54,7 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 			f.rec.EXPECT().PCM().Return(reader)
 			f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
 			cmds := make(chan domain.Command, 1)
-			f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, update func(string)) (string, error) {
+			f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, update func(string)) (string, error) {
 				update("a b")
 				_, _ = io.ReadAll(r)
 				return final, nil
@@ -84,7 +84,7 @@ func TestLiveTaintFallback(t *testing.T) {
 		f.rec.EXPECT().PCM().Return(reader)
 		f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
 		cmds := make(chan domain.Command, 1)
-		f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
 			u("partial")
 			_, _ = io.ReadAll(r)
 			return "final", nil
@@ -123,7 +123,7 @@ func TestLiveCancel(t *testing.T) {
 				} else {
 					f.rec.EXPECT().Cancel().Run(func() { _ = writer.Close() })
 				}
-				f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
+				f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
 					u("partial")
 					_, _ = io.ReadAll(r)
 					return "final", nil
@@ -161,7 +161,7 @@ func TestLiveOpenFailureFinalOnly(t *testing.T) {
 	f.s.Live = newLiveSink(t, nil, errors.New("no keyboard"))
 	f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+	f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
 		_, _ = io.ReadAll(r)
 		return "final", nil
 	})
@@ -217,7 +217,7 @@ func TestLiveCleanupErrorsJoinedOnCancel(t *testing.T) {
 		f := newFixture(t)
 		live := &liveRecord{closeErr: closeErr, hook: func(context.Context, string) error { return eraseErr }}
 		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
-		f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
 		})
@@ -242,7 +242,7 @@ func TestLiveFallbackCancel(t *testing.T) {
 			f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 			f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 			f.rec.EXPECT().Stop().Return(f.audio(), nil)
-			f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+			f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
 				_, _ = io.ReadAll(r)
 				return "final", nil
 			})

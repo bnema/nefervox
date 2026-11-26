@@ -42,7 +42,7 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 					}
 					return nil
 				}
-				f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
+				f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
 					u("partial")
 					_, _ = io.ReadAll(r)
 					return "final", nil
@@ -82,7 +82,7 @@ func TestFocusWatchFailureFinalOnly(t *testing.T) {
 	f.s.Focus = watcher
 	f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
+	f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
 		u("ignored")
 		_, _ = io.ReadAll(r)
 		return "final", nil
@@ -99,7 +99,7 @@ func TestFocusWatchClosedOnStopError(t *testing.T) {
 	watch := &focusRecord{}
 	f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 	f.s.Focus = newFocus(t, watch)
-	f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+	f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	})
@@ -120,7 +120,7 @@ func TestFocusSurvivesStreamFallback(t *testing.T) {
 		f.s.Focus = newFocus(t, watch)
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		f.rec.EXPECT().Stop().Return(f.audio(), nil)
-		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(context.Context, io.Reader, string, func(string)) (string, error) {
 			return "", errors.New("stream failed")
 		})
 		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("full final", nil)
@@ -149,7 +149,7 @@ func TestFocusChangeInterruptsCleanupErase(t *testing.T) {
 		f.s.Focus = newFocus(t, watch)
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		f.rec.EXPECT().Cancel().Return()
-		f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
 		})
