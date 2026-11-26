@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -86,4 +87,30 @@ func TestAuthorizeConfiguration(t *testing.T) {
 	u, err := url.Parse(c.AuthorizeURL("redirect", "challenge", "state"))
 	require.NoError(t, err)
 	assert.Equal(t, url.Values{"response_type": {"code"}, "client_id": {"client"}, "scope": {"scope"}, "redirect_uri": {"redirect"}, "code_challenge": {"challenge"}, "code_challenge_method": {"S256"}, "state": {"state"}, "extra": {"value"}}, u.Query())
+}
+
+func TestTokenRequestRejectsRedirectAndHidesBody(t *testing.T) {
+	var forwarded atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded.Add(1)
+		_, _ = io.WriteString(w, `{"access_token":"access"}`)
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"invalid_grant","detail":"secret-marker"}`)
+	}))
+	defer srv.Close()
+
+	_, err := Client{Provider: Provider{TokenURL: srv.URL + "/redirect"}}.Refresh(context.Background(), domain.OAuthToken{RefreshToken: "refresh"})
+	require.EqualError(t, err, "token request: HTTP 307")
+	assert.Zero(t, forwarded.Load(), "the refresh token must not follow a redirect")
+
+	_, err = Client{Provider: Provider{TokenURL: srv.URL}}.Refresh(context.Background(), domain.OAuthToken{RefreshToken: "refresh"})
+	require.EqualError(t, err, "token request: HTTP 400")
+	assert.NotContains(t, err.Error(), "secret-marker")
 }

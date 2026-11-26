@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -61,6 +62,9 @@ func (c Client) AuthorizeURL(redirect, challenge, state string) string {
 	}
 	return base + "?" + q.Encode()
 }
+
+// maxTokenResponse bounds the token JSON read from the server.
+const maxTokenResponse = 1 << 20
 
 // Exchange swaps an authorization code for a token. state is sent with it
 // when StateInTokenRequest is enabled.
@@ -123,7 +127,11 @@ func (c Client) token(ctx context.Context, form url.Values) (domain.OAuthToken, 
 	req.Header.Set("Accept", "application/json")
 	client := c.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		// A redirect would resend the code, verifier or refresh token to
+		// another URL, so it surfaces as a non-2xx error instead.
+		client = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -141,7 +149,7 @@ func (c Client) token(ctx context.Context, form url.Values) (domain.OAuthToken, 
 		ExpiresIn    int    `json:"expires_in"`
 		IDToken      string `json:"id_token"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil || raw.AccessToken == "" {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokenResponse)).Decode(&raw); err != nil || raw.AccessToken == "" {
 		return domain.OAuthToken{}, errors.New("token request: unexpected response")
 	}
 	t := domain.OAuthToken{AccessToken: raw.AccessToken, RefreshToken: raw.RefreshToken, IDToken: raw.IDToken}
