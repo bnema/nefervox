@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -74,8 +75,14 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 }
 
 func TestFocusWatchFailureFinalOnly(t *testing.T) {
+	for _, closeErr := range []error{nil, errors.New("close failed")} {
+		t.Run(fmt.Sprint(closeErr), func(t *testing.T) { focusWatchFailureFinalOnly(t, closeErr) })
+	}
+}
+
+func focusWatchFailureFinalOnly(t *testing.T, closeErr error) {
 	f := newFixture(t)
-	live := &liveRecord{}
+	live := &liveRecord{closeErr: closeErr}
 	f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 	watcher := portsmocks.NewMockFocusWatcher(t)
 	watcher.EXPECT().Watch(mock.Anything).Return(nil, errors.New("unsupported")).Once()
@@ -88,7 +95,12 @@ func TestFocusWatchFailureFinalOnly(t *testing.T) {
 		return "final", nil
 	})
 	f.sink.EXPECT().Insert(mock.Anything, "final").Return(nil)
-	require.NoError(t, f.s.Run(context.Background(), toggled()))
+	err := f.s.Run(context.Background(), toggled())
+	if closeErr == nil {
+		require.NoError(t, err)
+	} else {
+		require.ErrorIs(t, err, closeErr)
+	}
 	require.Empty(t, live.calls)
 	require.True(t, live.closed)
 }

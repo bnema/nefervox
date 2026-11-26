@@ -28,7 +28,8 @@ type Session struct {
 	Fallback ports.TextSink
 	Overlay  ports.Overlay
 	Language string
-	// Timeout bounds the transcription request.
+	// Timeout is the minimum transcription time (see TranscriptionTimeout); it
+	// also bounds the wait for a streamed final after Stop.
 	Timeout time.Duration
 	// ErrorLinger is how long an error stays on screen.
 	ErrorLinger time.Duration
@@ -63,8 +64,10 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		defer cancelFocus()
 		watch, watchErr := s.Focus.Watch(focusCtx)
 		if watchErr != nil {
+			// Without focus observation the dictation goes on final-only; a
+			// failed close is reported, not a reason to drop the recording.
 			if closeErr := live.close(ctx, false); closeErr != nil {
-				return closeErr
+				defer func() { err = errors.Join(err, closeErr) }()
 			}
 			live = nil
 		} else {
