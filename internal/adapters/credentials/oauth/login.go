@@ -10,6 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -34,9 +37,9 @@ var _ ports.Authenticator = (*Login)(nil)
 // Login waits for the browser callback, exchanges the code and stores the
 // token.
 func (l *Login) Login(ctx context.Context) error {
-	addr := l.Addr
-	if addr == "" {
-		addr = net.JoinHostPort(l.Client.Provider.RedirectHost, l.Client.Provider.RedirectPort)
+	addr, err := callbackAddr(l.Client.Provider, l.Addr)
+	if err != nil {
+		return err
 	}
 	timeout := l.Timeout
 	if timeout <= 0 {
@@ -66,7 +69,7 @@ func (l *Login) Login(ctx context.Context) error {
 	defer func() {
 		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer scancel()
-		_ = srv.Shutdown(sctx)
+		shutdownServer(sctx, srv)
 	}()
 
 	link := l.Client.AuthorizeURL(redirect, challenge, state)
@@ -162,4 +165,54 @@ func loginState(p Provider, verifier string) (string, error) {
 		return verifier, nil
 	}
 	return random(16)
+}
+
+// callbackAddr validates both the advertised redirect and the listener override.
+// Resolve localhost ourselves so a DNS/hosts-file change cannot expose the server.
+func callbackAddr(p Provider, override string) (string, error) {
+	host, err := loopbackHost(p.RedirectHost)
+	if err != nil {
+		return "", err
+	}
+	port, err := strconv.Atoi(p.RedirectPort)
+	if err != nil || port < 1 || port > 65535 {
+		return "", errors.New("oauth callback: invalid redirect port")
+	}
+	path, err := url.Parse(p.RedirectPath)
+	if err != nil || !strings.HasPrefix(p.RedirectPath, "/") || strings.HasPrefix(p.RedirectPath, "//") || path.IsAbs() || path.RawQuery != "" || path.Fragment != "" || strings.ContainsAny(p.RedirectPath, "{} \t\r\n") {
+		return "", errors.New("oauth callback: invalid redirect path")
+	}
+	if override == "" {
+		return net.JoinHostPort(host, p.RedirectPort), nil
+	}
+	host, portString, err := net.SplitHostPort(override)
+	if err != nil {
+		return "", fmt.Errorf("oauth callback: invalid listener address: %w", err)
+	}
+	host, err = loopbackHost(host)
+	if err != nil {
+		return "", err
+	}
+	port, err = strconv.Atoi(portString)
+	if err != nil || port < 0 || port > 65535 {
+		return "", errors.New("oauth callback: invalid listener port")
+	}
+	return net.JoinHostPort(host, portString), nil
+}
+
+func loopbackHost(host string) (string, error) {
+	switch host {
+	case "localhost", "127.0.0.1":
+		return "127.0.0.1", nil
+	case "::1":
+		return "::1", nil
+	default:
+		return "", errors.New("oauth callback: host must be localhost, 127.0.0.1, or ::1")
+	}
+}
+
+func shutdownServer(ctx context.Context, srv *http.Server) {
+	if err := srv.Shutdown(ctx); err != nil {
+		_ = srv.Close()
+	}
 }
