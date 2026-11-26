@@ -1,0 +1,166 @@
+package vkbd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"bnema.dev/nefervox/internal/domain"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type liveEmitter struct {
+	fakeEmitter
+	calls    int
+	failAt   int
+	cancelAt int
+	cancel   context.CancelFunc
+	tripAt   []int
+	failTrip bool
+}
+
+var errOutput = errors.New("fake output failure")
+
+func (f *liveEmitter) key(stamp, code, state uint32) error {
+	f.calls++
+	if f.calls == f.failAt {
+		return errOutput
+	}
+	err := f.fakeEmitter.key(stamp, code, state)
+	if f.calls == f.cancelAt {
+		f.cancel()
+	}
+	return err
+}
+func (f *liveEmitter) roundtrip() error {
+	f.tripAt = append(f.tripAt, len(f.output))
+	if f.failTrip {
+		return errOutput
+	}
+	return f.fakeEmitter.roundtrip()
+}
+func symbol(t *testing.T, r rune) uint32 {
+	t.Helper()
+	var sym uint32
+	_, err := fmt.Sscanf(keysym(r), "0x%x", &sym)
+	require.NoError(t, err)
+	return sym
+}
+
+func TestLiveEdits(t *testing.T) {
+	f := &liveEmitter{}
+	l := &liveText{session: newSession(f)}
+	var field []rune
+	for _, target := range []string{"bon", "bonjour", "bonsoir", "bon", "", "é界🙂", "é語", "é\n\u009b", "", ""} {
+		before := l.Typed()
+		normalized := string(normalizeText(target))
+		n, insert := domain.Edit(before, normalized)
+		var want []uint32
+		for i := 0; i < n; i++ {
+			want = append(want, 0xff08)
+		}
+		for _, r := range insert {
+			want = append(want, symbol(t, r))
+		}
+		start := len(f.output)
+		require.NoError(t, l.Set(context.Background(), target))
+		assert.Equal(t, want, append([]uint32(nil), f.output[start:]...))
+		for _, sym := range f.output[start:] {
+			if sym == 0xff08 {
+				require.NotEmpty(t, field, "must never backspace beyond owned text")
+				field = field[:len(field)-1]
+			} else {
+				if sym&0x01000000 != 0 {
+					sym &^= 0x01000000
+				}
+				field = append(field, rune(sym))
+			}
+		}
+		assert.Equal(t, normalized, l.Typed())
+		assert.Equal(t, string(field), l.Typed())
+	}
+	require.NoError(t, l.Close())
+	require.NoError(t, l.Close())
+	assert.Equal(t, 1, f.closes)
+	require.Error(t, l.Set(context.Background(), "no"))
+}
+
+func TestLivePartialOutput(t *testing.T) {
+	// Exercise failure on both presses and releases, during insertion and deletion.
+	for _, target := range []string{"aé界xyz", "q"} {
+		for at := 1; at <= 8; at++ {
+			for _, cancel := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%d/cancel=%v", target, at, cancel), func(t *testing.T) {
+					f := &liveEmitter{}
+					l := &liveText{session: newSession(f)}
+					require.NoError(t, l.Set(context.Background(), "aé界"))
+					start := len(f.output)
+					ctx, stop := context.WithCancel(context.Background())
+					defer stop()
+					if cancel {
+						f.cancelAt, f.cancel = f.calls+at, stop
+					} else {
+						f.failAt = f.calls + at
+					}
+					err := l.Set(ctx, target)
+					// Derive the actual field from accepted presses, not completed pairs.
+					field := []rune("aé界")
+					for _, sym := range f.output[start:] {
+						if sym == 0xff08 {
+							require.NotEmpty(t, field)
+							field = field[:len(field)-1]
+						} else {
+							if sym&0x01000000 != 0 {
+								sym &^= 0x01000000
+							}
+							field = append(field, rune(sym))
+						}
+					}
+					assert.Equal(t, string(field), l.Typed())
+					if err != nil {
+						if cancel {
+							require.ErrorIs(t, err, context.Canceled)
+						} else {
+							require.ErrorIs(t, err, errOutput)
+						}
+						calls := f.calls
+						require.Error(t, l.Set(context.Background(), "again"))
+						assert.Equal(t, calls, f.calls)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestLiveCadenceAndGrowth(t *testing.T) {
+	f := &liveEmitter{}
+	l := &liveText{session: newSession(f)}
+	ctx := context.Background()
+	require.NoError(t, l.Set(ctx, strings.Repeat("a", 130)))
+	assert.Equal(t, []int{64, 128, 130}, f.tripAt)
+	a := l.session.mapping.codes['a']
+	require.NoError(t, l.Set(ctx, l.Typed()+"界"))
+	dynamic := l.session.mapping.codes['界']
+	require.NoError(t, l.Set(ctx, l.Typed()+"語"))
+	assert.Equal(t, dynamic, l.session.mapping.codes['界'])
+	assert.Equal(t, a, l.session.mapping.codes['a'])
+	assert.Len(t, f.maps, 3)
+	require.NoError(t, l.Set(ctx, l.Typed()+"a界"))
+	assert.Len(t, f.maps, 3)
+	// The counter spans deletion and insertion within a Set.
+	f.tripAt = nil
+	start := len(f.output)
+	require.NoError(t, l.Set(ctx, "b"))
+	assert.Equal(t, []int{start + 64, start + 128, len(f.output)}, f.tripAt)
+}
+
+func TestLiveRoundtripFailure(t *testing.T) {
+	f := &liveEmitter{failTrip: true}
+	l := &liveText{session: newSession(f)}
+	require.ErrorIs(t, l.Set(context.Background(), strings.Repeat("é", 70)), errOutput)
+	assert.Equal(t, strings.Repeat("é", 64), l.Typed())
+}

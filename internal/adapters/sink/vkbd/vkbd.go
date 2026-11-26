@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"time"
+	"unicode"
 
 	"bnema.dev/go-wayland-bindings/client/virtualkeyboard"
 	"bnema.dev/go-wayland-bindings/client/wayland"
@@ -106,7 +107,7 @@ func (s Sink) Insert(ctx context.Context, text string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, session.close()) }()
-	return session.typeRunes(ctx, []rune(text), s)
+	return session.typeRunes(ctx, normalizeText(text), s)
 }
 
 func (s *session) typeRunes(ctx context.Context, text []rune, pacing Sink) error {
@@ -217,4 +218,15 @@ func upload(conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km stri
 		return fmt.Errorf("send keymap: %w", err)
 	}
 	return conn.Roundtrip()
+}
+
+// normalizeText is the transcript normalization shared by one-shot and live typing.
+func normalizeText(text string) []rune {
+	runes := []rune(text)
+	for i, r := range runes {
+		if unicode.IsControl(r) {
+			runes[i] = ' '
+		}
+	}
+	return runes
 }
