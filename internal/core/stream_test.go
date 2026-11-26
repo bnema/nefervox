@@ -26,10 +26,12 @@ func TestStreamFinal(t *testing.T) {
 		t.Run(text, func(t *testing.T) {
 			f := newFixture(t)
 			f.rec.EXPECT().PCM().Return(strings.NewReader("pcm"))
-			f.rec.EXPECT().Stop().Return(f.audio(), nil)
+			stopped := make(chan struct{})
+			f.rec.EXPECT().Stop().Run(func() { close(stopped) }).Return(f.audio(), nil)
 			joined := make(chan struct{})
 			f.s.Streamer = streamFunc(func(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
 				defer close(joined)
+				<-stopped
 				require.Equal(t, "fr", lang)
 				update("not inserted")
 				return text, nil
@@ -185,12 +187,85 @@ func TestStreamInsertNotBoundByTranscriptionTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
-		f.rec.EXPECT().Stop().Return(f.audio(), nil)
-		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) { return "final", nil })
+		stopped := make(chan struct{})
+		f.rec.EXPECT().Stop().Run(func() { close(stopped) }).Return(f.audio(), nil)
+		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) { <-stopped; return "final", nil })
 		f.sink.EXPECT().Insert(mock.Anything, "final").RunAndReturn(func(ctx context.Context, _ string) error {
 			time.Sleep(2 * f.s.Timeout)
 			return ctx.Err()
 		})
 		require.NoError(t, f.s.Run(context.Background(), toggled()))
 	})
+}
+
+func TestBufferedFinalPendingCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		stopped := make(chan struct{})
+		cmds := toggled()
+		f.rec.EXPECT().Stop().Run(func() { close(stopped); synctest.Wait(); cmds <- domain.CommandCancel }).Return(f.audio(), nil)
+		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) { <-stopped; return "final", nil })
+		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+	})
+}
+
+func TestEarlyStreamUsesFullRecording(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) { return "early", nil })
+		cmds := make(chan domain.Command, 1)
+		go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
+		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("full recording", nil)
+		f.sink.EXPECT().Insert(mock.Anything, "full recording").Return(nil).Once()
+		require.NoError(t, f.s.Run(context.Background(), cmds))
+	})
+}
+
+func TestMalformedWAVTimeout(t *testing.T) {
+	for _, b := range [][]byte{nil, []byte("RIFFxxxxWAVEdata\xff\xff\xff\xff"), []byte("not a WAV")} {
+		require.Equal(t, 60*time.Second, TranscriptionTimeout(60*time.Second, domain.Audio{Data: b}))
+	}
+}
+
+func TestBlockParentCancellationMapping(t *testing.T) {
+	for _, recording := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFixture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			cmds := make(chan domain.Command, 1)
+			if recording {
+				f.rec.EXPECT().Cancel().Return()
+				go func() { synctest.Wait(); cancel() }()
+			} else {
+				cmds <- domain.CommandToggle
+				f.rec.EXPECT().Stop().Return(f.audio(), nil)
+				f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").RunAndReturn(func(ctx context.Context, _ domain.Audio, _ string) (string, error) {
+					cancel()
+					<-ctx.Done()
+					return "", ctx.Err()
+				})
+			}
+			err := f.s.Run(ctx, cmds)
+			require.ErrorIs(t, err, context.Canceled)
+			require.NotErrorIs(t, err, domain.ErrCanceled)
+		})
+	}
+}
+
+// A sink that reports success still owns that outcome, even if it observed
+// cancellation. This preserves the pre-streaming delivery contract.
+func TestInsertSuccessAfterCancelUnchanged(t *testing.T) {
+	f := newFixture(t)
+	cmds := toggled()
+	f.rec.EXPECT().Stop().Return(f.audio(), nil)
+	f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("text", nil)
+	f.sink.EXPECT().Insert(mock.Anything, "text").RunAndReturn(func(ctx context.Context, _ string) error {
+		cmds <- domain.CommandCancel
+		<-ctx.Done()
+		return nil
+	})
+	require.NoError(t, f.s.Run(context.Background(), cmds))
 }
