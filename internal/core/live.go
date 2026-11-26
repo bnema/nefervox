@@ -145,8 +145,9 @@ func (l *liveTyper) close(parent context.Context, erase bool) error {
 	return err
 }
 
-// eraseTimeout bounds a cancel's erase: 5s plus 10ms per typed rune, enough
-// for a long dictation at the keyboard's per-key delay and flush roundtrips.
+// eraseTimeout bounds a cancel's erase: 5s plus 10ms per typed rune. That
+// covers the default 2ms type-delay plus flush roundtrips; a type-delay near
+// 10ms or more can cut a long erase short.
 func eraseTimeout(typed string) time.Duration {
 	return 5*time.Second + time.Duration(utf8.RuneCountInString(typed))*10*time.Millisecond
 }
