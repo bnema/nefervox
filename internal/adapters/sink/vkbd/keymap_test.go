@@ -27,7 +27,7 @@ func (f *fakeEmitter) key(_ uint32, code, state uint32) error {
 	}
 	return nil
 }
-func (f *fakeEmitter) keymap(km string) error {
+func (f *fakeEmitter) keymap(_ context.Context, km string) error {
 	f.maps = append(f.maps, km)
 	f.symbols = map[uint32]uint32{}
 	for _, line := range strings.Split(km, "\n") {
@@ -38,9 +38,10 @@ func (f *fakeEmitter) keymap(km string) error {
 	}
 	return nil
 }
-func (f *fakeEmitter) modifiers() error { f.modifiersCount++; return nil }
-func (f *fakeEmitter) roundtrip() error { f.trips++; return nil }
-func (f *fakeEmitter) close() error     { f.closes++; return nil }
+func (f *fakeEmitter) finish(context.Context) error { return f.roundtrip() }
+func (f *fakeEmitter) modifiers() error             { f.modifiersCount++; return nil }
+func (f *fakeEmitter) roundtrip() error             { f.trips++; return nil }
+func (f *fakeEmitter) close() error                 { f.closes++; return nil }
 
 func TestSessionSequence(t *testing.T) {
 	for _, text := range []string{"hello, world!", "élan l'é\n€\u009b"} {

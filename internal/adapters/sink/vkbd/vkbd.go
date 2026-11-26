@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"time"
+	"unicode"
 
 	"bnema.dev/go-wayland-bindings/client/virtualkeyboard"
 	"bnema.dev/go-wayland-bindings/client/wayland"
@@ -40,9 +41,9 @@ var _ ports.TextSink = Sink{}
 // emitter isolates protocol output so sessions can be exercised without Wayland.
 type emitter interface {
 	key(uint32, uint32, uint32) error
-	keymap(string) error
+	keymap(context.Context, string) error
 	modifiers() error
-	roundtrip() error
+	finish(context.Context) error
 	close() error
 }
 
@@ -52,22 +53,58 @@ type waylandEmitter struct {
 }
 
 func (e *waylandEmitter) key(t, code, state uint32) error { return e.kb.Key(t, code, state) }
-func (e *waylandEmitter) keymap(km string) error          { return upload(e.conn, e.kb, km) }
-func (e *waylandEmitter) modifiers() error                { return e.kb.Modifiers(0, 0, 0, 0) }
-func (e *waylandEmitter) roundtrip() error                { return e.conn.Roundtrip() }
+func (e *waylandEmitter) keymap(ctx context.Context, km string) error {
+	return upload(ctx, e.conn, e.kb, km)
+}
+func (e *waylandEmitter) modifiers() error { return e.kb.Modifiers(0, 0, 0, 0) }
+
+// canceledRoundtrip keeps normal syncs unbounded until cancellation, then gives
+// the compositor one short independent grace period. interrupt must be safe
+// concurrently with sync; owner-only connection cleanup is not called here.
+func canceledRoundtrip(ctx context.Context, sync func() error, interrupt func() error) error {
+	return roundtripWithGrace(ctx, sync, interrupt, func() (<-chan time.Time, func()) {
+		timer := time.NewTimer(250 * time.Millisecond)
+		return timer.C, func() { timer.Stop() }
+	})
+}
+
+func roundtripWithGrace(ctx context.Context, sync func() error, interrupt func() error, grace func() (<-chan time.Time, func())) error {
+	done := make(chan struct{})
+	watched := make(chan struct{})
+	var interruptErr error
+	stop := context.AfterFunc(ctx, func() {
+		expired, stopTimer := grace()
+		defer stopTimer()
+		select {
+		case <-done:
+		case <-expired:
+			interruptErr = errors.Join(ctx.Err(), context.DeadlineExceeded, interrupt())
+		}
+		close(watched)
+	})
+	err := sync()
+	close(done)
+	if !stop() {
+		<-watched
+	}
+	return errors.Join(err, interruptErr)
+}
+
+func (e *waylandEmitter) finish(ctx context.Context) error {
+	return canceledRoundtrip(ctx, e.conn.Roundtrip, e.conn.Display().Close)
+}
 func (e *waylandEmitter) close() error {
-	// Preserve Insert's cleanup contract: only connection-close errors surface.
-	_ = e.kb.Destroy()
-	_ = e.conn.Roundtrip()
-	return e.conn.Close()
+	return errors.Join(e.kb.Destroy(), e.conn.Close())
 }
 
 // session is single-owner: bursts and close must not run concurrently.
 // A failed burst invalidates the session; callers must close it.
 type session struct {
-	out     emitter
-	mapping *keymapState
-	start   time.Time
+	out      emitter
+	mapping  *keymapState
+	start    time.Time
+	closed   bool
+	closeErr error
 }
 
 func newSession(out emitter) *session {
@@ -97,7 +134,22 @@ func openSession(ctx context.Context) (_ *session, err error) {
 	}
 	return newSession(&waylandEmitter{conn: conn, kb: kb}), nil
 }
-func (s *session) close() error { return s.out.close() }
+func (s *session) close() error {
+	if !s.closed {
+		s.closed = true
+		s.closeErr = s.out.close()
+	}
+	return s.closeErr
+}
+
+// release retries once, then disconnects immediately on any release failure.
+func (s *session) release(stamp, code uint32) error {
+	if err := s.out.key(stamp, code, keyReleased); err != nil {
+		retry := s.out.key(stamp, code, keyReleased)
+		return errors.Join(err, retry, s.close())
+	}
+	return nil
+}
 
 // Insert retains its one-shot lifetime on top of the reusable session.
 func (s Sink) Insert(ctx context.Context, text string) (err error) {
@@ -106,7 +158,7 @@ func (s Sink) Insert(ctx context.Context, text string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, session.close()) }()
-	return session.typeRunes(ctx, []rune(text), s)
+	return session.typeRunes(ctx, normalizeText(text), s)
 }
 
 func (s *session) typeRunes(ctx context.Context, text []rune, pacing Sink) error {
@@ -137,7 +189,7 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 			return err
 		}
 		if c.keymap != "" {
-			if err := s.out.keymap(c.keymap); err != nil {
+			if err := s.out.keymap(ctx, c.keymap); err != nil {
 				return err
 			}
 		}
@@ -153,11 +205,11 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 			if err := s.out.key(stamp(), code, keyPressed); err != nil {
 				return err
 			}
-			if err := s.out.key(stamp(), code, keyReleased); err != nil {
+			if err := s.release(stamp(), code); err != nil {
 				return err
 			}
 			if pacing.Natural || (i+1)%flushEvery == 0 {
-				if err := s.out.roundtrip(); err != nil {
+				if err := s.out.finish(ctx); err != nil {
 					return err
 				}
 			}
@@ -166,7 +218,7 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 			}
 			n++
 		}
-		if err := s.out.roundtrip(); err != nil {
+		if err := s.out.finish(ctx); err != nil {
 			return err
 		}
 	}
@@ -202,7 +254,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 
 // upload sends the keymap through a sealed memfd and waits until the
 // compositor has it.
-func upload(conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km string) error {
+func upload(ctx context.Context, conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km string) error {
 	fd, err := unix.MemfdCreate("nefervox-keymap", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
 		return fmt.Errorf("keymap memfd: %w", err)
@@ -216,5 +268,16 @@ func upload(conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km stri
 	if err := kb.Keymap(keymapFormatXkbV1, fd, uint32(len(data))); err != nil {
 		return fmt.Errorf("send keymap: %w", err)
 	}
-	return conn.Roundtrip()
+	return canceledRoundtrip(ctx, conn.Roundtrip, conn.Display().Close)
+}
+
+// normalizeText is the transcript normalization shared by one-shot and live typing.
+func normalizeText(text string) []rune {
+	runes := []rune(text)
+	for i, r := range runes {
+		if unicode.IsControl(r) {
+			runes[i] = ' '
+		}
+	}
+	return runes
 }
