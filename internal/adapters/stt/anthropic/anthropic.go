@@ -28,6 +28,7 @@ type Transcriber struct {
 	Client      *http.Client
 	// Quiet is the unchanged-transcript interval before CloseStream; zero uses 8s.
 	Quiet time.Duration
+	clock clock
 }
 
 var _ ports.Transcriber = (*Transcriber)(nil)
@@ -41,6 +42,9 @@ func (t *Transcriber) Transcribe(ctx context.Context, audio domain.Audio, langua
 	quiet := t.Quiet
 	if quiet <= 0 {
 		quiet = 8 * time.Second
+	}
+	if time.Duration(len(pcm))*time.Second/32000 <= 120*time.Second {
+		quiet = 0
 	}
 	return t.stream(ctx, bytes.NewReader(pcm), language, nil, quiet)
 }
@@ -66,7 +70,7 @@ func (t *Transcriber) stream(ctx context.Context, pcm io.Reader, language string
 		return "", fmt.Errorf("anthropic: invalid endpoint")
 	}
 	q := u.Query()
-	for k, v := range map[string]string{"encoding": "linear16", "sample_rate": "16000", "channels": "1", "endpointing_ms": "300", "utterance_end_ms": "1000", "use_conversation_engine": "true", "forward_interims": "typed"} {
+	for k, v := range map[string]string{"encoding": "linear16", "sample_rate": "16000", "channels": "1", "endpointing_ms": "300", "utterance_end_ms": "1000", "use_conversation_engine": "true"} {
 		q.Set(k, v)
 	}
 	q.Del("language")
@@ -100,7 +104,56 @@ type voiceConn interface {
 	CloseNow() error
 }
 
+// clock keeps protocol timing controllable without changing public options.
+type clock interface {
+	Now() time.Time
+	Timer(time.Duration) protocolTimer
+	Ticker(time.Duration) protocolTimer
+	Timeout(context.Context, time.Duration) (context.Context, context.CancelFunc)
+}
+type protocolTimer interface {
+	C() <-chan time.Time
+	Reset(time.Duration)
+	Stop()
+}
+type wallClock struct{}
+type wallTimer struct {
+	timer  *time.Timer
+	ticker *time.Ticker
+}
+
+func (w wallClock) Now() time.Time                       { return time.Now() }
+func (w wallClock) Timer(d time.Duration) protocolTimer  { return wallTimer{timer: time.NewTimer(d)} }
+func (w wallClock) Ticker(d time.Duration) protocolTimer { return wallTimer{ticker: time.NewTicker(d)} }
+func (w wallClock) Timeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, d)
+}
+func (w wallTimer) C() <-chan time.Time {
+	if w.timer != nil {
+		return w.timer.C
+	}
+	return w.ticker.C
+}
+func (w wallTimer) Reset(d time.Duration) {
+	if w.timer != nil {
+		w.timer.Reset(d)
+	} else {
+		w.ticker.Reset(d)
+	}
+}
+func (w wallTimer) Stop() {
+	if w.timer != nil {
+		w.timer.Stop()
+	} else {
+		w.ticker.Stop()
+	}
+}
+
 func (t *Transcriber) run(parent context.Context, c voiceConn, pcm io.Reader, callback func(string), quiet time.Duration) (string, error) {
+	clk := t.clock
+	if clk == nil {
+		clk = wallClock{}
+	}
 	ctx, cancel := context.WithCancel(parent)
 	var text string
 	var readErr error
@@ -108,14 +161,14 @@ func (t *Transcriber) run(parent context.Context, c voiceConn, pcm io.Reader, ca
 	exited := make(chan struct{})
 	var finalCtx context.Context
 	var mu sync.Mutex
-	lastChange := time.Now()
+	lastChange := clk.Now()
 	changed := make(chan struct{}, 1)
 	update := func(text string) {
 		if callback != nil {
 			callback(text)
 		}
 		mu.Lock()
-		lastChange = time.Now()
+		lastChange = clk.Now()
 		mu.Unlock()
 		select {
 		case changed <- struct{}{}:
@@ -149,7 +202,7 @@ func (t *Transcriber) run(parent context.Context, c voiceConn, pcm io.Reader, ca
 		// Do not cancel first: a normal close already being read owns its transcript.
 		return terminal()
 	}
-	ticker := time.NewTicker(8 * time.Second)
+	ticker := clk.Ticker(8 * time.Second)
 	defer ticker.Stop()
 	keepAlive := func(wctx context.Context) error {
 		return write(wctx, websocket.MessageText, []byte(`{"type":"KeepAlive"}`))
@@ -191,7 +244,7 @@ upload:
 			return terminal()
 		case <-ctx.Done():
 			return terminal()
-		case <-ticker.C:
+		case <-ticker.C():
 			if err := keepAlive(ctx); err != nil {
 				return failWrite()
 			}
@@ -212,17 +265,17 @@ upload:
 	}
 	// Start the silent-audio grace period after upload, not at connection time.
 	mu.Lock()
-	lastChange = time.Now()
+	lastChange = clk.Now()
 	mu.Unlock()
-	quietTimer := time.NewTimer(quiet)
+	quietTimer := clk.Timer(quiet)
 	defer quietTimer.Stop()
 	duration := time.Duration(total) * time.Second / 32000
-	drainCtx, drainCancel := context.WithTimeout(ctx, max(30*time.Second, duration))
+	drainCtx, drainCancel := clk.Timeout(ctx, max(30*time.Second, duration))
 	defer drainCancel()
 	// Drain writes are bounded too; finalization also cancels the reader.
 
 waitQuiet:
-	for {
+	for quiet > 0 {
 		select {
 		case <-done:
 			return terminal()
@@ -230,18 +283,18 @@ waitQuiet:
 			break waitQuiet
 		case <-changed:
 			mu.Lock()
-			remaining := time.Until(lastChange.Add(quiet))
+			remaining := lastChange.Add(quiet).Sub(clk.Now())
 			mu.Unlock()
 			quietTimer.Reset(max(0, remaining))
-		case <-quietTimer.C:
+		case <-quietTimer.C():
 			mu.Lock()
-			remaining := time.Until(lastChange.Add(quiet))
+			remaining := lastChange.Add(quiet).Sub(clk.Now())
 			mu.Unlock()
 			if remaining <= 0 {
 				break waitQuiet
 			}
 			quietTimer.Reset(remaining)
-		case <-ticker.C:
+		case <-ticker.C():
 			if err := keepAlive(drainCtx); err != nil {
 				return failWrite()
 			}
@@ -254,7 +307,7 @@ waitQuiet:
 		return terminal()
 	}
 	var finalCancel context.CancelFunc
-	finalCtx, finalCancel = context.WithTimeout(ctx, max(10*time.Second, duration/2))
+	finalCtx, finalCancel = clk.Timeout(ctx, max(10*time.Second, duration/2))
 	defer finalCancel()
 	stopFinal := context.AfterFunc(finalCtx, cancel)
 	defer stopFinal()
@@ -271,7 +324,7 @@ waitQuiet:
 		case <-finalCtx.Done():
 			cancel()
 			return terminal()
-		case <-ticker.C:
+		case <-ticker.C():
 			if err := keepAlive(finalCtx); err != nil {
 				return failWrite()
 			}
