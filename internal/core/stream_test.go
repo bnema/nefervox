@@ -32,6 +32,7 @@ func TestStreamFinal(t *testing.T) {
 			f.s.Streamer = streamFunc(func(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
 				defer close(joined)
 				<-stopped
+				_, _ = io.ReadAll(r)
 				require.Equal(t, "fr", lang)
 				update("not inserted")
 				return text, nil
@@ -189,7 +190,11 @@ func TestStreamInsertNotBoundByTranscriptionTimeout(t *testing.T) {
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		stopped := make(chan struct{})
 		f.rec.EXPECT().Stop().Run(func() { close(stopped) }).Return(f.audio(), nil)
-		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) { <-stopped; return "final", nil })
+		f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+			<-stopped
+			_, _ = io.ReadAll(r)
+			return "final", nil
+		})
 		f.sink.EXPECT().Insert(mock.Anything, "final").RunAndReturn(func(ctx context.Context, _ string) error {
 			time.Sleep(2 * f.s.Timeout)
 			return ctx.Err()
@@ -205,7 +210,11 @@ func TestBufferedFinalPendingCancel(t *testing.T) {
 		stopped := make(chan struct{})
 		cmds := toggled()
 		f.rec.EXPECT().Stop().Run(func() { close(stopped); synctest.Wait(); cmds <- domain.CommandCancel }).Return(f.audio(), nil)
-		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) { <-stopped; return "final", nil })
+		f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+			<-stopped
+			_, _ = io.ReadAll(r)
+			return "final", nil
+		})
 		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
 	})
 }
@@ -268,4 +277,43 @@ func TestInsertSuccessAfterCancelUnchanged(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, f.s.Run(context.Background(), cmds))
+}
+
+func TestStreamCloseDuringStopDrainUsesFullWAV(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		defer writer.Close()
+		f.rec.EXPECT().PCM().Return(reader)
+		draining := make(chan struct{})
+		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) {
+			<-draining
+			return "incomplete", nil
+		})
+		f.rec.EXPECT().Stop().Run(func() {
+			close(draining)
+			synctest.Wait() // Stream has returned while PCM still has no EOF.
+			_ = writer.Close()
+		}).Return(f.audio(), nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("whole capture", nil)
+		f.sink.EXPECT().Insert(mock.Anything, "whole capture").Return(nil).Once()
+		require.NoError(t, f.s.Run(context.Background(), toggled()))
+	})
+}
+
+func TestBufferedEmptyFinalPendingCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		stopped := make(chan struct{})
+		cmds := toggled()
+		f.rec.EXPECT().Stop().Run(func() { close(stopped); synctest.Wait(); cmds <- domain.CommandCancel }).Return(f.audio(), nil)
+		f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+			<-stopped
+			_, _ = io.ReadAll(r)
+			return " \n ", nil
+		})
+		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+	})
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync/atomic"
 	"time"
 
@@ -54,18 +55,16 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		err   error
 		early bool
 	}
-	var recording atomic.Bool
-	recording.Store(true)
 	var streamed chan result
 	var joined chan struct{}
 	if s.Streamer != nil {
 		streamed = make(chan result, 1)
 		joined = make(chan struct{})
-		pcm := rec.PCM()
+		pcm := &eofReader{Reader: rec.PCM()}
 		go func() {
 			defer close(joined)
 			text, err := s.Streamer.Stream(sctx, pcm, s.Language, func(string) {})
-			streamed <- result{text: text, err: err, early: recording.Load()}
+			streamed <- result{text: text, err: err, early: !pcm.eof.Load()}
 		}()
 	}
 	defer func() {
@@ -76,7 +75,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	}()
 	s.Overlay.Show(domain.View{Phase: domain.PhaseRecording, Level: rec.Level, Started: time.Now()})
 
-	audio, err := waitStop(ctx, rec, cmds, streamCancel, func() { recording.Store(false) })
+	audio, err := waitStop(ctx, rec, cmds, streamCancel)
 	if err != nil {
 		if s.Streamer != nil && ctx.Err() != nil {
 			return domain.ErrCanceled
@@ -98,6 +97,25 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			return fmt.Errorf("transcribe: %w", ctx.Err())
 		}
 		return domain.ErrCanceled
+	}
+	resolvePending := func() error {
+		for {
+			select {
+			case c, ok := <-cmds:
+				if !ok {
+					cmds = nil
+					return nil
+				}
+				if c == domain.CommandCancel {
+					return canceled()
+				}
+			default:
+				if s.Streamer != nil && ctx.Err() != nil {
+					return canceled()
+				}
+				return nil
+			}
+		}
 	}
 	await := func(results <-chan result, timeout <-chan time.Time) (result, bool) {
 		for {
@@ -125,6 +143,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		timer := time.NewTimer(time.Until(stopped.Add(s.Timeout)))
 		r, received := await(streamed, timer.C)
 		timer.Stop()
+		if err := resolvePending(); err != nil {
+			return err
+		}
 		text, err = r.text, r.err
 		useBlock = !received || r.early || err != nil
 		if useBlock {
@@ -149,6 +170,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		<-done
 		text, err = r.text, r.err
 	}
+	if err := resolvePending(); err != nil {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("transcribe: %w", err)
 	}
@@ -160,25 +184,8 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		text += " "
 	}
 	s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
-	// Resolve commands already pending before handing ownership to the
-	// watcher that cancels an in-progress Insert.
-drain:
-	for {
-		select {
-		case c, ok := <-cmds:
-			if !ok {
-				cmds = nil
-				break drain
-			}
-			if c == domain.CommandCancel {
-				return canceled()
-			}
-		default:
-			break drain
-		}
-	}
-	if s.Streamer != nil && ctx.Err() != nil {
-		return canceled()
+	if err := resolvePending(); err != nil {
+		return err
 	}
 	watchDone := make(chan struct{})
 	defer func() { abort(); <-watchDone }()
@@ -217,7 +224,7 @@ drain:
 
 // waitStop waits for the user to stop (toggle), cancel, or for the recorder
 // to end on its own (time limit or failure).
-func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Command, cancelStream context.CancelFunc, stopping func()) (domain.Audio, error) {
+func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Command, cancelStream context.CancelFunc) (domain.Audio, error) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -231,11 +238,9 @@ func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Comma
 				rec.Cancel()
 				return domain.Audio{}, domain.ErrCanceled
 			case domain.CommandToggle:
-				stopping()
 				return stop(rec)
 			}
 		case <-rec.Done():
-			stopping()
 			return stop(rec)
 		}
 	}
@@ -261,4 +266,19 @@ func linger(ctx context.Context, d time.Duration, cmds <-chan domain.Command) {
 	case <-cmds:
 	case <-t.C:
 	}
+}
+
+// eofReader records consumption of the entire capture, not merely a request
+// to stop it. A remote close before EOF cannot cover the full WAV.
+type eofReader struct {
+	io.Reader
+	eof atomic.Bool
+}
+
+func (r *eofReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err == io.EOF {
+		r.eof.Store(true)
+	}
+	return n, err
 }
