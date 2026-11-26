@@ -4,6 +4,7 @@ package ports
 
 import (
 	"context"
+	"io"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -15,6 +16,12 @@ type Recorder interface {
 
 // Recording is one running capture. Its methods are safe concurrently.
 type Recording interface {
+	// PCM returns a reader over the captured raw s16le 16 kHz mono audio,
+	// from the start of the capture. Each call returns an independent reader.
+	// Reads block for new samples and return io.EOF once the capture has ended
+	// (Stop, Cancel, error or time limit) and all data was read.
+	// Cancel makes readers return io.EOF immediately, discarding unread audio.
+	PCM() io.Reader
 	// Level is the current input level in [0, 1].
 	Level() float64
 	// Stop ends the capture and returns the audio.
