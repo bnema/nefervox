@@ -58,16 +58,33 @@ func (e *waylandEmitter) keymap(km string) error          { return upload(e.conn
 func (e *waylandEmitter) modifiers() error                { return e.kb.Modifiers(0, 0, 0, 0) }
 func (e *waylandEmitter) roundtrip() error                { return e.conn.Roundtrip() }
 
-// finish bounds the sync without racing Conn's single-owner state. Display.Close
-// is concurrency-safe and interrupts the transport; Conn cleanup stays on owner.
-func (e *waylandEmitter) finish(ctx context.Context) error {
+// canceledRoundtrip keeps normal syncs unbounded until cancellation, then gives
+// the compositor one short independent grace period. interrupt must be safe
+// concurrently with sync; owner-only connection cleanup is not called here.
+func canceledRoundtrip(ctx context.Context, sync func() error, interrupt func() error) error {
 	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { _ = e.conn.Display().Close(); close(done) })
-	err := e.conn.Roundtrip()
+	watched := make(chan struct{})
+	var interruptErr error
+	stop := context.AfterFunc(ctx, func() {
+		timer := time.NewTimer(250 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			interruptErr = errors.Join(ctx.Err(), context.DeadlineExceeded, interrupt())
+		}
+		close(watched)
+	})
+	err := sync()
+	close(done)
 	if !stop() {
-		<-done
+		<-watched
 	}
-	return errors.Join(err, ctx.Err())
+	return errors.Join(err, interruptErr)
+}
+
+func (e *waylandEmitter) finish(ctx context.Context) error {
+	return canceledRoundtrip(ctx, e.conn.Roundtrip, e.conn.Display().Close)
 }
 func (e *waylandEmitter) close() error {
 	return errors.Join(e.kb.Destroy(), e.conn.Close())

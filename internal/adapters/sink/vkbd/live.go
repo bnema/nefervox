@@ -96,9 +96,7 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 	sent := 0
 	defer func() {
 		if ctx.Err() != nil && sent > 0 && !emitterFailed {
-			flushCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-			defer cancel()
-			if flushErr := out.finish(flushCtx); flushErr != nil {
+			if flushErr := out.finish(ctx); flushErr != nil {
 				emitterFailed = true
 				err = errors.Join(err, flushErr)
 				l.failed = err
@@ -138,9 +136,9 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 			}
 			sent++
 			if sent%flushEvery == 0 {
-				if err := out.roundtrip(); err != nil {
+				if err := out.finish(ctx); err != nil {
 					emitterFailed = true
-					return err
+					return errors.Join(err, ctx.Err())
 				}
 			}
 			if err := sleep(ctx, l.delay); err != nil {
@@ -148,9 +146,9 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 			}
 		}
 	}
-	if err := out.roundtrip(); err != nil {
+	if err := out.finish(ctx); err != nil {
 		emitterFailed = true
-		return err
+		return errors.Join(err, ctx.Err())
 	}
 	l.session.mapping = planned
 	complete = true

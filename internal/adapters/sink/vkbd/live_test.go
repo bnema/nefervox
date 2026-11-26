@@ -37,10 +37,7 @@ func (f *liveEmitter) key(stamp, code, state uint32) error {
 	return err
 }
 func (f *liveEmitter) finish(ctx context.Context) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return f.roundtrip()
+	return canceledRoundtrip(ctx, f.roundtrip, func() error { return nil })
 }
 func (f *liveEmitter) roundtrip() error {
 	f.tripAt = append(f.tripAt, len(f.output))
@@ -256,5 +253,51 @@ func TestCanceledBurstFinishes(t *testing.T) {
 			assert.Len(t, f.maps, maps)
 		}
 		cancel()
+	}
+}
+
+// blockingEmitter models a stalled compositor; transport close unblocks sync.
+type blockingEmitter struct {
+	fakeEmitter
+	entered      chan struct{}
+	disconnected chan struct{}
+}
+
+func (f *blockingEmitter) finish(ctx context.Context) error {
+	return canceledRoundtrip(ctx, func() error {
+		close(f.entered)
+		<-f.disconnected
+		return errOutput
+	}, func() error { close(f.disconnected); return errOutput })
+}
+func TestCancelBlockedRoundtrip(t *testing.T) {
+	for _, n := range []int{1, 64} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			f := &blockingEmitter{entered: make(chan struct{}), disconnected: make(chan struct{})}
+			l := &liveText{session: newSession(f)}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- l.Set(ctx, strings.Repeat("a", n)) }()
+			select {
+			case <-f.entered:
+			case <-time.After(time.Second):
+				t.Fatal("sync not entered")
+			}
+			start := time.Now()
+			cancel()
+			select {
+			case err := <-result:
+				require.ErrorIs(t, err, context.Canceled)
+				require.ErrorIs(t, err, errOutput)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(2 * time.Second):
+				t.Fatal("Set did not stop")
+			}
+			assert.Less(t, time.Since(start), time.Second)
+			assert.Equal(t, strings.Repeat("a", n), l.Typed())
+			require.Error(t, l.Set(context.Background(), ""))
+			require.NoError(t, l.Close())
+		})
 	}
 }
