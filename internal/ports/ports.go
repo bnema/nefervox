@@ -76,3 +76,15 @@ type CredentialStore interface {
 type Authenticator interface {
 	Login(ctx context.Context) error
 }
+
+// FocusWatcher reports focus changes away from the window focused when Watch starts.
+type FocusWatcher interface {
+	Watch(ctx context.Context) (FocusWatch, error)
+}
+
+// FocusWatch is one running focus observation.
+type FocusWatch interface {
+	// Changed closes when the focused window is no longer the one focused at Watch.
+	Changed() <-chan struct{}
+	Close() error
+}
