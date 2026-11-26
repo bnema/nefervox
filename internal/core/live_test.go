@@ -5,53 +5,17 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
 	"bnema.dev/nefervox/internal/domain"
-	"bnema.dev/nefervox/internal/ports"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-type fakeLive struct {
-	t        *testing.T
-	typed    string
-	calls    []string
-	hook     func(context.Context, string) error
-	active   atomic.Bool
-	closed   bool
-	closeErr error
-}
-
-func (f *fakeLive) Set(ctx context.Context, text string) error {
-	if !f.active.CompareAndSwap(false, true) {
-		f.t.Error("concurrent Set")
-	}
-	defer f.active.Store(false)
-	f.calls = append(f.calls, text)
-	if f.hook != nil {
-		if err := f.hook(ctx, text); err != nil {
-			return err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	f.typed = text
-	return nil
-}
-func (f *fakeLive) Typed() string { return f.typed }
-func (f *fakeLive) Close() error  { f.closed = true; return f.closeErr }
-
-type liveSinkFunc func(context.Context) (ports.LiveText, error)
-
-func (f liveSinkFunc) Open(ctx context.Context) (ports.LiveText, error) { return f(ctx) }
-
 func TestLiveMailboxAndCap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := &fakeLive{t: t}
+		f := &liveRecord{}
 		release := make(chan struct{})
 		f.hook = func(ctx context.Context, text string) error {
 			if text == "first" {
@@ -59,7 +23,7 @@ func TestLiveMailboxAndCap(t *testing.T) {
 			}
 			return nil
 		}
-		l := newLiveTyper(context.Background(), f)
+		l := newLiveTyper(context.Background(), newLiveText(t, f))
 		l.update("first")
 		synctest.Wait()
 		l.update("obsolete")
@@ -81,8 +45,8 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 	for _, final := range []string{"a b c d", " \n "} {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFixture(t)
-			live := &fakeLive{t: t}
-			f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
+			live := &liveRecord{}
+			f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 			f.s.TrailingSpace = true
 			reader, writer := io.Pipe()
 			defer reader.Close()
@@ -112,8 +76,8 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 func TestLiveTaintFallback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
-		live := &fakeLive{t: t, hook: func(context.Context, string) error { return errors.New("keyboard failed") }}
-		f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
+		live := &liveRecord{hook: func(context.Context, string) error { return errors.New("keyboard failed") }}
+		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 		reader, writer := io.Pipe()
 		defer reader.Close()
 		defer writer.Close()
@@ -138,7 +102,7 @@ func TestLiveCancel(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newFixture(t)
-				live := &fakeLive{t: t}
+				live := &liveRecord{}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				live.hook = func(ctx context.Context, text string) error {
@@ -151,7 +115,7 @@ func TestLiveCancel(t *testing.T) {
 					}
 					return nil
 				}
-				f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
+				f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 				reader, writer := io.Pipe()
 				defer reader.Close()
 				defer writer.Close()
@@ -194,7 +158,7 @@ func TestLiveCancel(t *testing.T) {
 
 func TestLiveOpenFailureFinalOnly(t *testing.T) {
 	f := newFixture(t)
-	f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return nil, errors.New("no keyboard") })
+	f.s.Live = newLiveSink(t, nil, errors.New("no keyboard"))
 	f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 	f.rec.EXPECT().Stop().Return(f.audio(), nil)
 	f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
@@ -207,8 +171,8 @@ func TestLiveOpenFailureFinalOnly(t *testing.T) {
 
 func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := &fakeLive{t: t}
-		l := newLiveTyper(context.Background(), f)
+		f := &liveRecord{}
+		l := newLiveTyper(context.Background(), newLiveText(t, f))
 		l.update(strings.Repeat("x", 32))
 		synctest.Wait()
 		l.update("replacement")
@@ -217,8 +181,8 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		l.close(context.Background(), false)
 	})
 	synctest.Test(t, func(t *testing.T) {
-		f := &fakeLive{t: t, hook: func(context.Context, string) error { return errors.New("broken") }}
-		l := newLiveTyper(context.Background(), f)
+		f := &liveRecord{hook: func(context.Context, string) error { return errors.New("broken") }}
+		l := newLiveTyper(context.Background(), newLiveText(t, f))
 		l.update("first")
 		synctest.Wait()
 		l.update("second")
@@ -231,14 +195,14 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 func TestLiveEraseInterruptedByParent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		parent, cancel := context.WithCancel(context.Background())
-		f := &fakeLive{t: t, hook: func(ctx context.Context, text string) error {
+		f := &liveRecord{hook: func(ctx context.Context, text string) error {
 			require.Equal(t, "", text)
 			require.NoError(t, ctx.Err())
 			cancel()
 			<-ctx.Done()
 			return ctx.Err()
 		}}
-		l := newLiveTyper(parent, f)
+		l := newLiveTyper(parent, newLiveText(t, f))
 		err := l.close(parent, true)
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorContains(t, err, "erase dictated text:")
@@ -252,8 +216,8 @@ func TestLiveCleanupErrorsJoinedOnCancel(t *testing.T) {
 		eraseErr := errors.New("erase failed")
 		closeErr := errors.New("close failed")
 		f := newFixture(t)
-		live := &fakeLive{t: t, closeErr: closeErr, hook: func(context.Context, string) error { return eraseErr }}
-		f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
+		live := &liveRecord{closeErr: closeErr, hook: func(context.Context, string) error { return eraseErr }}
+		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 		f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
@@ -275,8 +239,8 @@ func TestLiveFallbackCancel(t *testing.T) {
 	for _, blocking := range []bool{true, false} {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFixture(t)
-			live := &fakeLive{t: t, hook: func(context.Context, string) error { return errors.New("tainted") }}
-			f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
+			live := &liveRecord{hook: func(context.Context, string) error { return errors.New("tainted") }}
+			f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
 			f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 			f.rec.EXPECT().Stop().Return(f.audio(), nil)
 			f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {

@@ -9,32 +9,20 @@ import (
 	"testing/synctest"
 
 	"bnema.dev/nefervox/internal/domain"
-	"bnema.dev/nefervox/internal/ports"
+	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
-
-type fakeFocus struct {
-	changed chan struct{}
-	closed  bool
-}
-
-func (f *fakeFocus) Changed() <-chan struct{} { return f.changed }
-func (f *fakeFocus) Close() error             { f.closed = true; return nil }
-
-type focusFunc func(context.Context) (ports.FocusWatch, error)
-
-func (f focusFunc) Watch(ctx context.Context) (ports.FocusWatch, error) { return f(ctx) }
 
 func TestFocusChangeStopsTyping(t *testing.T) {
 	for _, phase := range []string{"interim", "final", "cancel"} {
 		t.Run(phase, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newFixture(t)
-				watch := &fakeFocus{changed: make(chan struct{})}
-				live := &fakeLive{t: t}
-				f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
-				f.s.Focus = focusFunc(func(context.Context) (ports.FocusWatch, error) { return watch, nil })
+				watch := &focusRecord{}
+				live := &liveRecord{}
+				f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+				f.s.Focus = newFocus(t, watch)
 				reader, writer := io.Pipe()
 				defer reader.Close()
 				defer writer.Close()
@@ -87,9 +75,11 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 
 func TestFocusWatchFailureFinalOnly(t *testing.T) {
 	f := newFixture(t)
-	live := &fakeLive{t: t}
-	f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
-	f.s.Focus = focusFunc(func(context.Context) (ports.FocusWatch, error) { return nil, errors.New("unsupported") })
+	live := &liveRecord{}
+	f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+	watcher := portsmocks.NewMockFocusWatcher(t)
+	watcher.EXPECT().Watch(mock.Anything).Return(nil, errors.New("unsupported")).Once()
+	f.s.Focus = watcher
 	f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 	f.rec.EXPECT().Stop().Return(f.audio(), nil)
 	f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
@@ -105,10 +95,10 @@ func TestFocusWatchFailureFinalOnly(t *testing.T) {
 
 func TestFocusWatchClosedOnStopError(t *testing.T) {
 	f := newFixture(t)
-	live := &fakeLive{t: t}
-	watch := &fakeFocus{changed: make(chan struct{})}
-	f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
-	f.s.Focus = focusFunc(func(context.Context) (ports.FocusWatch, error) { return watch, nil })
+	live := &liveRecord{}
+	watch := &focusRecord{}
+	f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+	f.s.Focus = newFocus(t, watch)
 	f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
 		<-ctx.Done()
 		return "", ctx.Err()
@@ -124,11 +114,10 @@ func TestFocusWatchClosedOnStopError(t *testing.T) {
 func TestFocusSurvivesStreamFallback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
-		watch := &fakeFocus{changed: make(chan struct{})}
-		var watchCtx context.Context
-		live := &fakeLive{t: t}
-		f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
-		f.s.Focus = focusFunc(func(ctx context.Context) (ports.FocusWatch, error) { watchCtx = ctx; return watch, nil })
+		watch := &focusRecord{}
+		live := &liveRecord{}
+		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+		f.s.Focus = newFocus(t, watch)
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		f.rec.EXPECT().Stop().Return(f.audio(), nil)
 		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) {
@@ -136,7 +125,7 @@ func TestFocusSurvivesStreamFallback(t *testing.T) {
 		})
 		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("full final", nil)
 		live.hook = func(ctx context.Context, text string) error {
-			require.NoError(t, watchCtx.Err())
+			require.NoError(t, watch.ctx.Err())
 			close(watch.changed)
 			<-ctx.Done()
 			return ctx.Err()
@@ -145,18 +134,17 @@ func TestFocusSurvivesStreamFallback(t *testing.T) {
 		require.ErrorContains(t, f.s.Run(context.Background(), toggled()), "focus changed, text copied to clipboard")
 		require.Equal(t, []string{"full final"}, live.calls)
 		require.True(t, watch.closed)
-		require.ErrorIs(t, watchCtx.Err(), context.Canceled)
+		require.ErrorIs(t, watch.ctx.Err(), context.Canceled)
 	})
 }
 
 func TestFocusChangeInterruptsCleanupErase(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
-		watch := &fakeFocus{changed: make(chan struct{})}
-		var watchCtx context.Context
-		live := &fakeLive{t: t}
-		f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
-		f.s.Focus = focusFunc(func(ctx context.Context) (ports.FocusWatch, error) { watchCtx = ctx; return watch, nil })
+		watch := &focusRecord{}
+		live := &liveRecord{}
+		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+		f.s.Focus = newFocus(t, watch)
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		f.rec.EXPECT().Cancel().Return()
 		f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
@@ -165,7 +153,7 @@ func TestFocusChangeInterruptsCleanupErase(t *testing.T) {
 		})
 		live.hook = func(ctx context.Context, text string) error {
 			require.Equal(t, "", text)
-			require.NoError(t, watchCtx.Err())
+			require.NoError(t, watch.ctx.Err())
 			require.NoError(t, ctx.Err())
 			close(watch.changed)
 			<-ctx.Done()
