@@ -32,3 +32,10 @@ packages:
       filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
     interfaces:
       Emitter:
+  bnema.dev/nefervox/internal/adapters/stt/anthropic:
+    config:
+      dir: internal/mocks/anthropic
+      pkgname: anthropicmocks
+      filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
+    interfaces:
+      VoiceConn:
