@@ -176,6 +176,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 		ErrorLinger:   errorLinger,
 		TrailingSpace: cfg.TrailingSpace,
 	}
+	s.Streamer, _ = tr.(ports.StreamTranscriber)
 	start := time.Now()
 	err = s.Run(ctx, srv.Commands())
 	log.Info("dictation", "provider", cfg.Provider, "took", time.Since(start).Round(time.Millisecond), "err", err)
@@ -191,9 +192,10 @@ func transcribeFile(cfg *config.Config, path string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+	audio := domain.Audio{Data: data, Filename: filepath.Base(path), MIMEType: "audio/wav"}
+	ctx, cancel := context.WithTimeout(context.Background(), core.TranscriptionTimeout(cfg.Timeout, audio))
 	defer cancel()
-	text, err := tr.Transcribe(ctx, domain.Audio{Data: data, Filename: filepath.Base(path), MIMEType: "audio/wav"}, cfg.Language)
+	text, err := tr.Transcribe(ctx, audio, cfg.Language)
 	if err != nil {
 		return err
 	}

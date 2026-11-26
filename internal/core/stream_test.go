@@ -1,0 +1,196 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"bnema.dev/nefervox/internal/adapters/recorder"
+	"bnema.dev/nefervox/internal/domain"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+)
+
+type streamFunc func(context.Context, io.Reader, string, func(string)) (string, error)
+
+func (f streamFunc) Stream(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
+	return f(ctx, r, lang, update)
+}
+
+func TestStreamFinal(t *testing.T) {
+	for _, text := range []string{"  bonjour\n monde ", " \n "} {
+		t.Run(text, func(t *testing.T) {
+			f := newFixture(t)
+			f.rec.EXPECT().PCM().Return(strings.NewReader("pcm"))
+			f.rec.EXPECT().Stop().Return(f.audio(), nil)
+			joined := make(chan struct{})
+			f.s.Streamer = streamFunc(func(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
+				defer close(joined)
+				require.Equal(t, "fr", lang)
+				update("not inserted")
+				return text, nil
+			})
+			f.s.Language = "fr"
+			f.s.TrailingSpace = true
+			if domain.Normalize(text) != "" {
+				f.sink.EXPECT().Insert(mock.Anything, "bonjour monde ").Return(nil).Once()
+			}
+			err := f.s.Run(context.Background(), toggled())
+			if domain.Normalize(text) == "" {
+				require.ErrorIs(t, err, domain.ErrNoSpeech)
+			} else {
+				require.NoError(t, err)
+			}
+			select {
+			case <-joined:
+			default:
+				t.Fatal("stream not joined")
+			}
+		})
+	}
+}
+
+func TestStreamCancel(t *testing.T) {
+	for _, waiting := range []bool{false, true} {
+		t.Run(map[bool]string{false: "recording", true: "final"}[waiting], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				reader, writer := io.Pipe()
+				defer reader.Close()
+				defer writer.Close()
+				f.rec.EXPECT().PCM().Return(reader)
+				cmds := make(chan domain.Command, 1)
+				joined := make(chan struct{})
+				f.s.Streamer = streamFunc(func(ctx context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+					defer close(joined)
+					_, _ = io.ReadAll(r)
+					if waiting {
+						<-ctx.Done()
+					}
+					return "must not insert", nil
+				})
+				if waiting {
+					cmds <- domain.CommandToggle
+					f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
+				} else {
+					f.rec.EXPECT().Cancel().Run(func() { _ = writer.Close() })
+				}
+				go func() { synctest.Wait(); cmds <- domain.CommandCancel }()
+				require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+				select {
+				case <-joined:
+				default:
+					t.Fatal("stream not joined")
+				}
+			})
+		})
+	}
+}
+
+func TestStreamFallback(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		t.Run(map[bool]string{false: "error", true: "timeout"}[timeout], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+				audio := f.audio()
+				audio.Duration = 386 * time.Second
+				f.rec.EXPECT().Stop().Return(audio, nil)
+				joined := make(chan struct{})
+				f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+					defer close(joined)
+					if timeout {
+						<-ctx.Done()
+					}
+					return "", errors.New("stream failed")
+				})
+				f.s.Timeout = 60 * time.Second
+				f.stt.EXPECT().Transcribe(mock.Anything, audio, "").RunAndReturn(func(ctx context.Context, _ domain.Audio, _ string) (string, error) {
+					deadline, ok := ctx.Deadline()
+					require.True(t, ok)
+					require.Equal(t, 233*time.Second, time.Until(deadline))
+					return "fallback", nil
+				})
+				f.sink.EXPECT().Insert(mock.Anything, "fallback").Return(nil)
+				start := time.Now()
+				require.NoError(t, f.s.Run(context.Background(), toggled()))
+				if timeout {
+					require.Equal(t, 60*time.Second, time.Since(start))
+				}
+				select {
+				case <-joined:
+				default:
+					t.Fatal("stream not joined")
+				}
+			})
+		})
+	}
+}
+
+func TestTranscriptionTimeout(t *testing.T) {
+	require.Equal(t, 60*time.Second, TranscriptionTimeout(60*time.Second, domain.Audio{}))
+	require.Equal(t, 233*time.Second, TranscriptionTimeout(60*time.Second, domain.Audio{Duration: 386 * time.Second}))
+	wav := recorder.WAV(make([]byte, 386*32000))
+	require.Equal(t, 233*time.Second, TranscriptionTimeout(60*time.Second, domain.Audio{Data: wav}))
+}
+
+func TestStreamContextCancelJoined(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Cancel().Return()
+		ctx, cancel := context.WithCancel(context.Background())
+		joined := make(chan struct{})
+		f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+			defer close(joined)
+			<-ctx.Done()
+			return "discard", nil
+		})
+		go func() { synctest.Wait(); cancel() }()
+		require.ErrorIs(t, f.s.Run(ctx, make(chan domain.Command)), domain.ErrCanceled)
+		select {
+		case <-joined:
+		default:
+			t.Fatal("stream not joined")
+		}
+	})
+}
+
+func TestStreamStopErrorJoined(t *testing.T) {
+	f := newFixture(t)
+	f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+	tooShort := errors.New("too short")
+	f.rec.EXPECT().Stop().Return(domain.Audio{}, tooShort)
+	joined := make(chan struct{})
+	f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+		defer close(joined)
+		<-ctx.Done()
+		return "discard", nil
+	})
+	err := f.s.Run(context.Background(), toggled())
+	require.ErrorIs(t, err, tooShort)
+	require.ErrorContains(t, err, "record:")
+	select {
+	case <-joined:
+	default:
+		t.Fatal("stream not joined")
+	}
+}
+
+func TestStreamInsertNotBoundByTranscriptionTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) { return "final", nil })
+		f.sink.EXPECT().Insert(mock.Anything, "final").RunAndReturn(func(ctx context.Context, _ string) error {
+			time.Sleep(2 * f.s.Timeout)
+			return ctx.Err()
+		})
+		require.NoError(t, f.s.Run(context.Background(), toggled()))
+	})
+}

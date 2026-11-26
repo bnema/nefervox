@@ -16,7 +16,9 @@ import (
 type Session struct {
 	Recorder    ports.Recorder
 	Transcriber ports.Transcriber
-	Sink        ports.TextSink
+	// Streamer optionally transcribes during recording; only its final is delivered.
+	Streamer ports.StreamTranscriber
+	Sink     ports.TextSink
 	// Fallback receives the text when Sink fails, so it is never lost.
 	Fallback ports.TextSink
 	Overlay  ports.Overlay
@@ -45,38 +47,88 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	if err != nil {
 		return fmt.Errorf("record: %w", err)
 	}
+	sctx, streamCancel := context.WithCancel(ctx)
+	type result struct {
+		text string
+		err  error
+	}
+	var streamed chan result
+	var joined chan struct{}
+	if s.Streamer != nil {
+		streamed = make(chan result, 1)
+		joined = make(chan struct{})
+		pcm := rec.PCM()
+		go func() {
+			defer close(joined)
+			text, err := s.Streamer.Stream(sctx, pcm, s.Language, func(string) {})
+			streamed <- result{text, err}
+		}()
+	}
+	defer func() {
+		streamCancel()
+		if joined != nil {
+			<-joined
+		}
+	}()
 	s.Overlay.Show(domain.View{Phase: domain.PhaseRecording, Level: rec.Level, Started: time.Now()})
 
-	audio, err := waitStop(ctx, rec, cmds)
+	audio, err := waitStop(ctx, rec, cmds, streamCancel)
 	if err != nil {
 		return err
 	}
 
+	stopped := time.Now()
 	s.Overlay.Show(domain.View{Phase: domain.PhaseTranscribing})
 	// From here a cancel command aborts the request and the typing.
 	pctx, abort := context.WithCancel(ctx)
 	defer abort()
+	watchDone := make(chan struct{})
+	defer func() { abort(); <-watchDone }()
 	go func() {
+		defer close(watchDone)
 		for {
 			select {
 			case <-pctx.Done():
 				return
-			case c := <-cmds:
+			case c, ok := <-cmds:
+				if !ok {
+					return
+				}
 				if c == domain.CommandCancel {
+					streamCancel()
 					abort()
 					return
 				}
 			}
 		}
 	}()
-	aborted := func() bool { return ctx.Err() == nil && pctx.Err() != nil }
-	tctx, cancel := context.WithTimeout(pctx, s.Timeout)
-	defer cancel()
-	text, err := s.Transcriber.Transcribe(tctx, audio, s.Language)
-	if err != nil {
-		if aborted() {
-			return domain.ErrCanceled
+	aborted := func() bool { return pctx.Err() != nil }
+	var text string
+	useBlock := true
+	if streamed != nil {
+		timer := time.NewTimer(time.Until(stopped.Add(s.Timeout)))
+		select {
+		case r := <-streamed:
+			text, err = r.text, r.err
+			useBlock = err != nil
+		case <-timer.C:
+			streamCancel()
+		case <-pctx.Done():
 		}
+		timer.Stop()
+	}
+	if pctx.Err() != nil {
+		return domain.ErrCanceled
+	}
+	if useBlock {
+		tctx, cancel := context.WithTimeout(pctx, TranscriptionTimeout(s.Timeout, audio))
+		defer cancel()
+		text, err = s.Transcriber.Transcribe(tctx, audio, s.Language)
+	}
+	if pctx.Err() != nil {
+		return domain.ErrCanceled
+	}
+	if err != nil {
 		return fmt.Errorf("transcribe: %w", err)
 	}
 	text = domain.Normalize(text)
@@ -104,15 +156,17 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 
 // waitStop waits for the user to stop (toggle), cancel, or for the recorder
 // to end on its own (time limit or failure).
-func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Command) (domain.Audio, error) {
+func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Command, cancelStream context.CancelFunc) (domain.Audio, error) {
 	for {
 		select {
 		case <-ctx.Done():
+			cancelStream()
 			rec.Cancel()
-			return domain.Audio{}, ctx.Err()
+			return domain.Audio{}, domain.ErrCanceled
 		case c := <-cmds:
 			switch c {
 			case domain.CommandCancel:
+				cancelStream()
 				rec.Cancel()
 				return domain.Audio{}, domain.ErrCanceled
 			case domain.CommandToggle:
