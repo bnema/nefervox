@@ -57,7 +57,11 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		}
 	}
 	if live != nil && s.Focus != nil {
-		watch, watchErr := s.Focus.Watch(sctx)
+		// Observation outlives streaming, including block fallback and erase.
+		// The focus adapter signals Changed on lost observation (dispatch/cleanup failure).
+		focusCtx, cancelFocus := context.WithCancel(ctx)
+		defer cancelFocus()
+		watch, watchErr := s.Focus.Watch(focusCtx)
 		if watchErr != nil {
 			if closeErr := live.close(ctx, false); closeErr != nil {
 				return closeErr

@@ -120,3 +120,64 @@ func TestFocusWatchClosedOnStopError(t *testing.T) {
 	require.True(t, watch.closed)
 	require.True(t, live.closed)
 }
+
+func TestFocusSurvivesStreamFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		watch := &fakeFocus{changed: make(chan struct{})}
+		var watchCtx context.Context
+		live := &fakeLive{t: t}
+		f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
+		f.s.Focus = focusFunc(func(ctx context.Context) (ports.FocusWatch, error) { watchCtx = ctx; return watch, nil })
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.s.Streamer = streamFunc(func(context.Context, io.Reader, string, func(string)) (string, error) {
+			return "", errors.New("stream failed")
+		})
+		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("full final", nil)
+		live.hook = func(ctx context.Context, text string) error {
+			require.NoError(t, watchCtx.Err())
+			close(watch.changed)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		f.fb.EXPECT().Insert(mock.Anything, "full final").Return(nil)
+		require.ErrorContains(t, f.s.Run(context.Background(), toggled()), "focus changed, text copied to clipboard")
+		require.Equal(t, []string{"full final"}, live.calls)
+		require.True(t, watch.closed)
+		require.ErrorIs(t, watchCtx.Err(), context.Canceled)
+	})
+}
+
+func TestFocusChangeInterruptsCleanupErase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		watch := &fakeFocus{changed: make(chan struct{})}
+		var watchCtx context.Context
+		live := &fakeLive{t: t}
+		f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
+		f.s.Focus = focusFunc(func(ctx context.Context) (ports.FocusWatch, error) { watchCtx = ctx; return watch, nil })
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Cancel().Return()
+		f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		live.hook = func(ctx context.Context, text string) error {
+			require.Equal(t, "", text)
+			require.NoError(t, watchCtx.Err())
+			require.NoError(t, ctx.Err())
+			close(watch.changed)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		cmds := make(chan domain.Command, 1)
+		cmds <- domain.CommandCancel
+		err := f.s.Run(context.Background(), cmds)
+		require.ErrorIs(t, err, domain.ErrCanceled)
+		require.ErrorContains(t, err, "erase dictated text:")
+		require.Equal(t, []string{""}, live.calls)
+		require.True(t, watch.closed)
+		require.True(t, live.closed)
+	})
+}
