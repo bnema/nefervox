@@ -10,35 +10,46 @@ import (
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
+	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
+// errNotCalled marks a captured ctx error whose Set never ran.
+var errNotCalled = errors.New("not called")
+
 func TestLiveMailboxAndCap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := &liveRecord{}
+		x40 := strings.Repeat("x", 40)
+		var typed string
+		text := portsmocks.NewMockLiveText(t)
+		apply := typingInto(t, text, &typed)
 		release := make(chan struct{})
-		f.hook = func(ctx context.Context, text string) error {
-			if text == "first" {
-				<-release
-			}
-			return nil
-		}
-		l := newLiveTyper(context.Background(), newLiveText(t, f))
+		text.EXPECT().Set(mock.Anything, "first").RunAndReturn(func(ctx context.Context, s string) error {
+			<-release
+			return apply(ctx, s)
+		}).Once()
+		// "obsolete" is replaced in the mailbox; "skip" exceeds the cap.
+		text.EXPECT().Set(mock.Anything, x40).RunAndReturn(apply).Once()
+		text.EXPECT().Set(mock.Anything, "final ").RunAndReturn(apply).Once()
+		text.EXPECT().Close().Return(nil).Once()
+		l := newLiveTyper(context.Background(), text)
 		l.update("first")
 		synctest.Wait()
 		l.update("obsolete")
-		l.update(strings.Repeat("x", 40))
+		l.update(x40)
 		close(release)
 		synctest.Wait()
-		require.Equal(t, []string{"first", strings.Repeat("x", 40)}, f.calls)
+		afterRelease := typed
 		l.update("skip")
 		synctest.Wait()
-		require.Len(t, f.calls, 2)
-		require.NoError(t, l.final(context.Background(), "final "))
+		afterSkip := typed
+		finalErr := l.final(context.Background(), "final ")
 		require.NoError(t, l.close(context.Background(), false))
-		require.Equal(t, "final ", f.typed)
-		require.True(t, f.closed)
+		require.Equal(t, x40, afterRelease, "the newest interim replaces the queued one")
+		require.Equal(t, x40, afterSkip, "an interim over the backspace cap is skipped")
+		require.NoError(t, finalErr)
+		require.Equal(t, "final ", typed)
 	})
 }
 
@@ -46,8 +57,17 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 	for _, final := range []string{"a b c d", " \n "} {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFixture(t)
-			live := &liveRecord{}
-			f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+			var typed string
+			live := portsmocks.NewMockLiveText(t)
+			apply := typingInto(t, live, &typed)
+			live.EXPECT().Set(mock.Anything, "a b").RunAndReturn(apply).Once()
+			want := "a b c d "
+			if domain.Normalize(final) == "" {
+				want = "" // the empty final clears the interim
+			}
+			live.EXPECT().Set(mock.Anything, want).RunAndReturn(apply).Once()
+			live.EXPECT().Close().Return(nil).Once()
+			f.s.Live = newLiveSink(t, live, nil)
 			f.s.TrailingSpace = true
 			reader, writer := io.Pipe()
 			defer func() { _ = reader.Close() }() // io.Pipe Close never fails
@@ -62,14 +82,12 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 			})
 			go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
 			err := f.s.Run(context.Background(), cmds)
-			if domain.Normalize(final) == "" {
+			if want == "" {
 				require.ErrorIs(t, err, domain.ErrNoSpeech)
-				require.Equal(t, "", live.typed)
 			} else {
 				require.NoError(t, err)
-				require.Equal(t, []string{"a b", "a b c d "}, live.calls)
 			}
-			require.True(t, live.closed)
+			require.Equal(t, want, typed)
 		})
 	}
 }
@@ -77,8 +95,13 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 func TestLiveTaintFallback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
-		live := &liveRecord{hook: func(context.Context, string) error { return errors.New("keyboard failed") }}
-		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+		var typed string
+		live := portsmocks.NewMockLiveText(t)
+		typingInto(t, live, &typed)
+		// The failed interim taints the typer: no final Set, no erase.
+		live.EXPECT().Set(mock.Anything, "partial").Return(errors.New("keyboard failed")).Once()
+		live.EXPECT().Close().Return(nil).Once()
+		f.s.Live = newLiveSink(t, live, nil)
 		reader, writer := io.Pipe()
 		defer func() { _ = reader.Close() }() // io.Pipe Close never fails
 		defer func() { _ = writer.Close() }()
@@ -93,8 +116,6 @@ func TestLiveTaintFallback(t *testing.T) {
 		go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
 		f.fb.EXPECT().Insert(mock.Anything, "final").Return(nil)
 		require.ErrorContains(t, f.s.Run(context.Background(), cmds), "typing failed, text copied to clipboard")
-		require.Equal(t, []string{"partial"}, live.calls)
-		require.True(t, live.closed)
 	})
 }
 
@@ -103,17 +124,24 @@ func TestLiveCancel(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newFixture(t)
-				live := &liveRecord{}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				live.hook = func(ctx context.Context, text string) error {
-					if text == "final" {
-						<-ctx.Done()
-						return ctx.Err()
-					}
-					return nil
+				var typed string
+				eraseCtxErr := errNotCalled
+				live := portsmocks.NewMockLiveText(t)
+				apply := typingInto(t, live, &typed)
+				live.EXPECT().Set(mock.Anything, "partial").RunAndReturn(apply).Once()
+				if phase == "final" {
+					live.EXPECT().Set(mock.Anything, "final").RunAndReturn(blockUntilDone).Once()
 				}
-				f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+				if phase != "parent" {
+					live.EXPECT().Set(mock.Anything, "").RunAndReturn(func(ctx context.Context, s string) error {
+						eraseCtxErr = ctx.Err()
+						return apply(ctx, s)
+					}).Once()
+				}
+				live.EXPECT().Close().Return(nil).Once()
+				f.s.Live = newLiveSink(t, live, nil)
 				reader, writer := io.Pipe()
 				defer func() { _ = reader.Close() }() // io.Pipe Close never fails
 				defer func() { _ = writer.Close() }()
@@ -144,14 +172,12 @@ func TestLiveCancel(t *testing.T) {
 				err := f.s.Run(ctx, cmds)
 				require.ErrorIs(t, err, domain.ErrCanceled)
 				if phase == "parent" {
-					require.Equal(t, []string{"partial"}, live.calls)
+					require.Equal(t, "partial", typed, "a parent cancel must not erase")
 				} else {
-					require.Equal(t, "", live.typed)
-					require.Equal(t, "", live.calls[len(live.calls)-1])
-					require.NoError(t, live.ctxErrs[len(live.ctxErrs)-1], "erase must get a live context")
+					require.NoError(t, eraseCtxErr, "erase must get a live context")
+					require.Equal(t, "", typed)
 					require.NotContains(t, err.Error(), "erase dictated text")
 				}
-				require.True(t, live.closed)
 			})
 		})
 	}
@@ -160,19 +186,22 @@ func TestLiveCancel(t *testing.T) {
 func TestLiveEraseBoundScalesWithText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
-		typed := strings.Repeat("é", 4000) // 4000 runes (8000 bytes): 5s + 40s
+		long := strings.Repeat("é", 4000) // 4000 runes (8000 bytes): 5s + 40s
+		var typed string
 		var eraseFor time.Duration
-		live := &liveRecord{hook: func(ctx context.Context, text string) error {
-			if text == "" {
-				start := time.Now()
-				<-ctx.Done()
-				eraseFor = time.Since(start)
-			}
-			return nil
-		}}
-		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+		live := portsmocks.NewMockLiveText(t)
+		apply := typingInto(t, live, &typed)
+		live.EXPECT().Set(mock.Anything, long).RunAndReturn(apply).Once()
+		live.EXPECT().Set(mock.Anything, "").RunAndReturn(func(ctx context.Context, _ string) error {
+			start := time.Now()
+			<-ctx.Done()
+			eraseFor = time.Since(start)
+			return ctx.Err()
+		}).Once()
+		live.EXPECT().Close().Return(nil).Once()
+		f.s.Live = newLiveSink(t, live, nil)
 		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, u func(string)) (string, error) {
-			u(typed)
+			u(long)
 			<-ctx.Done()
 			return "", ctx.Err()
 		})
@@ -184,9 +213,9 @@ func TestLiveEraseBoundScalesWithText(t *testing.T) {
 			cmds <- domain.CommandCancel
 		}()
 		err := f.s.Run(context.Background(), cmds)
+		require.Equal(t, 45*time.Second, eraseFor)
 		require.ErrorIs(t, err, domain.ErrCanceled)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Equal(t, 45*time.Second, eraseFor)
 	})
 }
 
@@ -207,42 +236,74 @@ func TestLiveOpenFailureFinalOnly(t *testing.T) {
 
 func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := &liveRecord{}
-		l := newLiveTyper(context.Background(), newLiveText(t, f))
-		l.update(strings.Repeat("x", 32))
+		x32 := strings.Repeat("x", 32)
+		var typed string
+		text := portsmocks.NewMockLiveText(t)
+		apply := typingInto(t, text, &typed)
+		text.EXPECT().Set(mock.Anything, x32).RunAndReturn(apply).Once()
+		// Exactly 32 backspaces is still within the cap.
+		text.EXPECT().Set(mock.Anything, "replacement").RunAndReturn(apply).Once()
+		text.EXPECT().Close().Return(nil).Once()
+		l := newLiveTyper(context.Background(), text)
+		l.update(x32)
 		synctest.Wait()
 		l.update("replacement")
 		synctest.Wait()
-		require.Equal(t, "replacement", f.typed)
 		require.NoError(t, l.close(context.Background(), false))
+		require.Equal(t, "replacement", typed)
 	})
 	synctest.Test(t, func(t *testing.T) {
-		f := &liveRecord{hook: func(context.Context, string) error { return errors.New("broken") }}
-		l := newLiveTyper(context.Background(), newLiveText(t, f))
+		x33 := strings.Repeat("x", 33)
+		var typed string
+		text := portsmocks.NewMockLiveText(t)
+		apply := typingInto(t, text, &typed)
+		text.EXPECT().Set(mock.Anything, x33).RunAndReturn(apply).Once()
+		// 33 backspaces exceeds the cap: the interim is skipped, so any Set
+		// of "replacement" is unexpected and its capture shows the skip failed.
+		text.EXPECT().Set(mock.Anything, "replacement").RunAndReturn(apply).Maybe()
+		text.EXPECT().Close().Return(nil).Once()
+		l := newLiveTyper(context.Background(), text)
+		l.update(x33)
+		synctest.Wait()
+		l.update("replacement")
+		synctest.Wait()
+		require.NoError(t, l.close(context.Background(), false))
+		require.Equal(t, x33, typed, "an interim over the backspace cap must be skipped")
+	})
+	synctest.Test(t, func(t *testing.T) {
+		var typed string
+		text := portsmocks.NewMockLiveText(t)
+		typingInto(t, text, &typed)
+		// The failure taints the typer: no "second" and no erase.
+		text.EXPECT().Set(mock.Anything, "first").Return(errors.New("broken")).Once()
+		text.EXPECT().Close().Return(nil).Once()
+		l := newLiveTyper(context.Background(), text)
 		l.update("first")
 		synctest.Wait()
 		l.update("second")
 		synctest.Wait()
 		require.NoError(t, l.close(context.Background(), true))
-		require.Equal(t, []string{"first"}, f.calls)
 	})
 }
 
 func TestLiveEraseInterruptedByParent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		parent, cancel := context.WithCancel(context.Background())
-		f := &liveRecord{hook: func(ctx context.Context, _ string) error {
+		var typed string
+		eraseCtxErr := errNotCalled
+		text := portsmocks.NewMockLiveText(t)
+		typingInto(t, text, &typed)
+		text.EXPECT().Set(mock.Anything, "").RunAndReturn(func(ctx context.Context, s string) error {
+			eraseCtxErr = ctx.Err()
 			cancel()
-			<-ctx.Done()
-			return ctx.Err()
-		}}
-		l := newLiveTyper(parent, newLiveText(t, f))
+			return blockUntilDone(ctx, s)
+		}).Once()
+		text.EXPECT().Close().Return(nil).Once()
+		l := newLiveTyper(parent, text)
 		err := l.close(parent, true)
+		require.NoError(t, eraseCtxErr, "erase must start with a live context")
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorContains(t, err, "erase dictated text:")
-		require.Equal(t, []string{""}, f.calls)
-		require.NoError(t, f.ctxErrs[0], "erase must start with a live context")
-		require.True(t, f.closed)
 	})
 }
 
@@ -251,8 +312,12 @@ func TestLiveCleanupErrorsJoinedOnCancel(t *testing.T) {
 		eraseErr := errors.New("erase failed")
 		closeErr := errors.New("close failed")
 		f := newFixture(t)
-		live := &liveRecord{closeErr: closeErr, hook: func(context.Context, string) error { return eraseErr }}
-		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+		var typed string
+		live := portsmocks.NewMockLiveText(t)
+		typingInto(t, live, &typed)
+		live.EXPECT().Set(mock.Anything, "").Return(eraseErr).Once()
+		live.EXPECT().Close().Return(closeErr).Once()
+		f.s.Live = newLiveSink(t, live, nil)
 		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
@@ -266,7 +331,6 @@ func TestLiveCleanupErrorsJoinedOnCancel(t *testing.T) {
 		require.ErrorIs(t, err, eraseErr)
 		require.ErrorIs(t, err, closeErr)
 		require.ErrorContains(t, err, "erase dictated text:")
-		require.True(t, live.closed)
 	})
 }
 
@@ -274,8 +338,13 @@ func TestLiveFallbackCancel(t *testing.T) {
 	for _, blocking := range []bool{true, false} {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFixture(t)
-			live := &liveRecord{hook: func(context.Context, string) error { return errors.New("tainted") }}
-			f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+			var typed string
+			live := portsmocks.NewMockLiveText(t)
+			typingInto(t, live, &typed)
+			// The tainted final is the only Set: no erase after taint.
+			live.EXPECT().Set(mock.Anything, "final").Return(errors.New("tainted")).Once()
+			live.EXPECT().Close().Return(nil).Once()
+			f.s.Live = newLiveSink(t, live, nil)
 			f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 			f.rec.EXPECT().Stop().Return(f.audio(), nil)
 			f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
@@ -292,8 +361,6 @@ func TestLiveFallbackCancel(t *testing.T) {
 				return nil
 			})
 			require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
-			require.Len(t, live.calls, 1) // no erase after taint
-			require.True(t, live.closed)
 		})
 	}
 }

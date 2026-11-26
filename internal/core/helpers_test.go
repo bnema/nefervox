@@ -8,61 +8,9 @@ import (
 
 	"github.com/stretchr/testify/mock"
 
-	"bnema.dev/nefervox/internal/domain"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 	"bnema.dev/nefervox/internal/ports"
 )
-
-// liveRecord is the state behind a MockLiveText: every Set call, the text the
-// successful Sets produced, and whether Close ran.
-type liveRecord struct {
-	t        *testing.T
-	typed    string
-	calls    []string
-	ctxErrs  []error
-	hook     func(context.Context, string) error
-	active   atomic.Bool
-	closed   bool
-	closeErr error
-}
-
-// set records the call, runs the optional hook, then honours ctx like a real
-// keyboard: a done ctx always fails the Set.
-func (r *liveRecord) set(ctx context.Context, text string) error {
-	if !r.active.CompareAndSwap(false, true) {
-		r.t.Error("concurrent Set")
-	}
-	defer r.active.Store(false)
-	r.calls = append(r.calls, text)
-	r.ctxErrs = append(r.ctxErrs, ctx.Err())
-	if r.hook != nil {
-		if err := r.hook(ctx, text); err != nil {
-			return err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	backspaces, insert := domain.Edit(r.typed, text)
-	runes := []rune(r.typed)
-	r.typed = string(runes[:len(runes)-backspaces]) + insert
-	return nil
-}
-
-func (r *liveRecord) close() error {
-	r.closed = true
-	return r.closeErr
-}
-
-// newLiveText returns a MockLiveText backed by r. Close must run exactly once.
-func newLiveText(t *testing.T, r *liveRecord) *portsmocks.MockLiveText {
-	r.t = t
-	m := portsmocks.NewMockLiveText(t)
-	m.EXPECT().Set(mock.Anything, mock.Anything).RunAndReturn(r.set).Maybe()
-	m.EXPECT().Typed().RunAndReturn(func() string { return r.typed }).Maybe()
-	m.EXPECT().Close().RunAndReturn(r.close).Once()
-	return m
-}
 
 // newLiveSink returns a MockLiveSink opened once, yielding text or err.
 func newLiveSink(t *testing.T, text ports.LiveText, err error) *portsmocks.MockLiveSink {
@@ -78,24 +26,40 @@ func newStreamer(t *testing.T, fn func(context.Context, io.Reader, string, func(
 	return m
 }
 
-// focusRecord is the state behind a MockFocusWatch: the channel the test
-// closes, the ctx Watch received, and whether Close ran.
-type focusRecord struct {
-	changed chan struct{}
-	ctx     context.Context
-	closed  bool
+// typingInto wires m.Typed to *typed and returns a Set body that behaves like
+// a keyboard: it fails on a done ctx, otherwise records text as typed.
+// It reports overlapping Sets, which the live typer must serialize.
+func typingInto(t *testing.T, m *portsmocks.MockLiveText, typed *string) func(context.Context, string) error {
+	var active atomic.Bool
+	m.EXPECT().Typed().RunAndReturn(func() string { return *typed }).Maybe()
+	return func(ctx context.Context, text string) error {
+		if !active.CompareAndSwap(false, true) {
+			t.Error("concurrent Set")
+		}
+		defer active.Store(false)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		*typed = text
+		return nil
+	}
 }
 
-// newFocus returns a MockFocusWatcher whose single Watch yields a
-// MockFocusWatch backed by r.
-func newFocus(t *testing.T, r *focusRecord) *portsmocks.MockFocusWatcher {
-	r.changed = make(chan struct{})
+// blockUntilDone is a Set that only returns once its ctx ends.
+func blockUntilDone(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// newFocus returns a MockFocusWatcher whose single Watch stores its ctx in
+// *watchCtx and yields a MockFocusWatch signalling on changed, closed once.
+func newFocus(t *testing.T, changed <-chan struct{}, watchCtx *context.Context) *portsmocks.MockFocusWatcher {
 	watch := portsmocks.NewMockFocusWatch(t)
-	watch.EXPECT().Changed().Return(r.changed).Maybe()
-	watch.EXPECT().Close().RunAndReturn(func() error { r.closed = true; return nil }).Once()
+	watch.EXPECT().Changed().Return(changed).Maybe() // constant accessor
+	watch.EXPECT().Close().Return(nil).Once()
 	m := portsmocks.NewMockFocusWatcher(t)
 	m.EXPECT().Watch(mock.Anything).RunAndReturn(func(ctx context.Context) (ports.FocusWatch, error) {
-		r.ctx = ctx
+		*watchCtx = ctx
 		return watch, nil
 	}).Once()
 	return m
