@@ -85,7 +85,8 @@ func newLiveTyper(parent context.Context, text ports.LiveText) *liveTyper {
 				l.mu.Lock()
 				target := domain.Normalize(l.latest)
 				l.mu.Unlock()
-				if n, _ := domain.Edit(text.Typed(), target); n <= 32 && taint == nil {
+				// set refuses after a taint; the cap keeps interim corrections short.
+				if n, _ := domain.Edit(text.Typed(), target); n <= 32 {
 					_ = set(ctx, target)
 				}
 			case r := <-l.requests:
