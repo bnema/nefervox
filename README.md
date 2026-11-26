@@ -43,10 +43,11 @@ Logins live in `~/.local/state/nefervox/auth.json` (mode 0600). Expired OAuth to
 
 With `anthropic`, audio streams while recording. With `live = true` and
 `output = type`, text appears live and is corrected as you speak (backspaces only
-over text nefervox typed). A window/focus change stops typing and sends the final
-text to the clipboard. Cancel erases live text best-effort, except after a focus
-change or typing failure, or on SIGINT/SIGTERM. Audio has already reached
-Anthropic before cancellation.
+over text nefervox typed). Live text uses `type-delay` between keys; `typing`
+and `typing.max-duration` apply only to text typed at the end. A window/focus
+change stops typing and sends the final text to the clipboard. Cancel erases
+live text best-effort, except after a focus change or typing failure, or on
+SIGINT/SIGTERM. Audio has already reached Anthropic before cancellation.
 
 ## Configuration
 
