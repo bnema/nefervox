@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"bnema.dev/nefervox/internal/domain"
 	"github.com/stretchr/testify/mock"
@@ -154,6 +155,39 @@ func TestLiveCancel(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestLiveEraseBoundScalesWithText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		typed := strings.Repeat("é", 4000) // 4000 runes (8000 bytes): 5s + 40s
+		var eraseFor time.Duration
+		live := &liveRecord{hook: func(ctx context.Context, text string) error {
+			if text == "" {
+				start := time.Now()
+				<-ctx.Done()
+				eraseFor = time.Since(start)
+			}
+			return nil
+		}}
+		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, u func(string)) (string, error) {
+			u(typed)
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Cancel().Return()
+		cmds := make(chan domain.Command, 1)
+		go func() {
+			synctest.Wait()
+			cmds <- domain.CommandCancel
+		}()
+		err := f.s.Run(context.Background(), cmds)
+		require.ErrorIs(t, err, domain.ErrCanceled)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 45*time.Second, eraseFor)
+	})
 }
 
 func TestLiveOpenFailureFinalOnly(t *testing.T) {

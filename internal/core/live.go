@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -91,9 +92,11 @@ func newLiveTyper(parent context.Context, text ports.LiveText) *liveTyper {
 				if r.finish {
 					var err error
 					if r.erase && taint == nil && !l.focusChanged.Load() {
-						if e := set(r.ctx, ""); e != nil {
+						ectx, cancel := context.WithTimeout(r.ctx, eraseTimeout(text.Typed()))
+						if e := set(ectx, ""); e != nil {
 							err = fmt.Errorf("erase dictated text: %w", e)
 						}
+						cancel()
 					}
 					r.reply <- errors.Join(err, text.Close())
 					return
@@ -127,7 +130,8 @@ func (l *liveTyper) final(ctx context.Context, text string) error {
 func (l *liveTyper) close(parent context.Context, erase bool) error {
 	defer l.loseFocus()
 	l.cancel() // interrupt and serialize behind any running Set
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	// Only the erase is bounded (eraseTimeout); Close itself is not.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	defer cancel()
 	stop := context.AfterFunc(parent, cancel)
 	defer stop()
@@ -139,6 +143,12 @@ func (l *liveTyper) close(parent context.Context, erase bool) error {
 	err := <-reply
 	<-l.done
 	return err
+}
+
+// eraseTimeout bounds a cancel's erase: 5s plus 10ms per typed rune, enough
+// for a long dictation at the keyboard's per-key delay and flush roundtrips.
+func eraseTimeout(typed string) time.Duration {
+	return 5*time.Second + time.Duration(utf8.RuneCountInString(typed))*10*time.Millisecond
 }
 
 var errFocusChanged = errors.New("focus changed")
