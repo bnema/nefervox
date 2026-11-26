@@ -64,9 +64,12 @@ func (w *watch) run(ctx context.Context, ready chan<- error) {
 		close(setupCanceled)
 	})
 	cleanup := newCleanupQueue()
+	finished := false
 	var next uint64
 	mgr, _, err := conn.Bind(wlr.ForeignToplevelManagerInterface, 3, func(c *wl.Context) *wlr.ForeignToplevelManager {
 		m := wlr.NewForeignToplevelManager(c)
+		// The compositor stops sending events: observation is lost.
+		m.OnFinished(func() { finished = true })
 		m.OnToplevel(func(h *wlr.ForeignToplevelHandle) {
 			next++
 			id := next
@@ -96,11 +99,17 @@ func (w *watch) run(ctx context.Context, ready chan<- error) {
 	defer func() {
 		// This protocol has no manager destroy request. Stop plus local unregister
 		// releases it; connection teardown releases the remaining handle proxies.
-		w.err = errors.Join(w.err, mgr.Stop())
+		if !finished {
+			w.err = errors.Join(w.err, mgr.Stop())
+		}
 		conn.Context().Unregister(mgr)
 	}()
 	if err := cleanup.drain(); err != nil {
 		ready <- fmt.Errorf("destroy closed toplevels: %w", err)
+		return
+	}
+	if finished {
+		ready <- errors.New("watch foreign toplevels: manager finished")
 		return
 	}
 	w.tracker.start()
@@ -116,6 +125,9 @@ func (w *watch) run(ctx context.Context, ready chan<- error) {
 			err = cleanup.drain()
 		case <-conn.Wake():
 			err = conn.Dispatch(nil)
+			if err == nil && finished {
+				err = errors.New("foreign toplevel manager finished")
+			}
 		}
 		if err != nil {
 			// Losing observation must not allow typing to continue unchecked.
