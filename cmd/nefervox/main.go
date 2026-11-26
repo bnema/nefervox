@@ -180,6 +180,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 	s.Streamer, _ = tr.(ports.StreamTranscriber)
 	if cfg.Live && cfg.Output == "type" && s.Streamer != nil {
 		s.Live = typer(cfg)
+		s.TypeDelay = cfg.TypeDelay
 		s.Focus = focus.Watcher{}
 	}
 	start := time.Now()

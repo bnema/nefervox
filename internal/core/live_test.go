@@ -33,7 +33,7 @@ func TestLiveMailboxAndCap(t *testing.T) {
 		text.EXPECT().Set(mock.Anything, x40).RunAndReturn(apply).Once()
 		text.EXPECT().Set(mock.Anything, "final ").RunAndReturn(apply).Once()
 		text.EXPECT().Close().Return(nil).Once()
-		l := newLiveTyper(context.Background(), text)
+		l := newLiveTyper(context.Background(), text, 0)
 		l.update("first")
 		synctest.Wait()
 		l.update("obsolete")
@@ -212,39 +212,53 @@ func TestLiveCancel(t *testing.T) {
 }
 
 func TestLiveEraseBoundScalesWithText(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		long := strings.Repeat("é", 4000) // 4000 runes (8000 bytes): 5s + 40s
-		var typed string
-		var eraseFor time.Duration
-		live := portsmocks.NewMockLiveText(t)
-		apply := typingInto(t, live, &typed)
-		live.EXPECT().Set(mock.Anything, long).RunAndReturn(apply).Once()
-		live.EXPECT().Set(mock.Anything, "").RunAndReturn(func(ctx context.Context, _ string) error {
-			start := time.Now()
-			<-ctx.Done()
-			eraseFor = time.Since(start)
-			return ctx.Err()
-		}).Once()
-		live.EXPECT().Close().Return(nil).Once()
-		f.s.Live = newLiveSink(t, live, nil)
-		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, u func(string)) (string, error) {
-			u(long)
-			<-ctx.Done()
-			return "", ctx.Err()
+	cases := []struct {
+		name  string
+		runes int
+		delay time.Duration
+		want  time.Duration
+	}{
+		{"no delay", 4000, 0, 45 * time.Second},                      // 5s + 4000*10ms
+		{"50ms delay", 400, 50 * time.Millisecond, 29 * time.Second}, // 5s + 400*60ms
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				long := strings.Repeat("é", tc.runes) // multi-byte: the bound counts runes
+				var typed string
+				var eraseFor time.Duration
+				live := portsmocks.NewMockLiveText(t)
+				apply := typingInto(t, live, &typed)
+				live.EXPECT().Set(mock.Anything, long).RunAndReturn(apply).Once()
+				live.EXPECT().Set(mock.Anything, "").RunAndReturn(func(ctx context.Context, _ string) error {
+					start := time.Now()
+					<-ctx.Done()
+					eraseFor = time.Since(start)
+					return ctx.Err()
+				}).Once()
+				live.EXPECT().Close().Return(nil).Once()
+				f.s.Live = newLiveSink(t, live, nil)
+				f.s.TypeDelay = tc.delay
+				f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, u func(string)) (string, error) {
+					u(long)
+					<-ctx.Done()
+					return "", ctx.Err()
+				})
+				f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+				f.rec.EXPECT().Cancel().Return()
+				cmds := make(chan domain.Command, 1)
+				go func() {
+					synctest.Wait()
+					cmds <- domain.CommandCancel
+				}()
+				err := f.s.Run(context.Background(), cmds)
+				require.Equal(t, tc.want, eraseFor, "erase bound for %d runes at %v delay", tc.runes, tc.delay)
+				require.ErrorIs(t, err, domain.ErrCanceled)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			})
 		})
-		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
-		f.rec.EXPECT().Cancel().Return()
-		cmds := make(chan domain.Command, 1)
-		go func() {
-			synctest.Wait()
-			cmds <- domain.CommandCancel
-		}()
-		err := f.s.Run(context.Background(), cmds)
-		require.Equal(t, 45*time.Second, eraseFor)
-		require.ErrorIs(t, err, domain.ErrCanceled)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-	})
+	}
 }
 
 func TestLiveOpenFailureFinalOnly(t *testing.T) {
@@ -272,7 +286,7 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		// Exactly 32 backspaces is still within the cap.
 		text.EXPECT().Set(mock.Anything, "replacement").RunAndReturn(apply).Once()
 		text.EXPECT().Close().Return(nil).Once()
-		l := newLiveTyper(context.Background(), text)
+		l := newLiveTyper(context.Background(), text, 0)
 		l.update(x32)
 		synctest.Wait()
 		l.update("replacement")
@@ -290,7 +304,7 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		// of "replacement" is unexpected and its capture shows the skip failed.
 		text.EXPECT().Set(mock.Anything, "replacement").RunAndReturn(apply).Maybe()
 		text.EXPECT().Close().Return(nil).Once()
-		l := newLiveTyper(context.Background(), text)
+		l := newLiveTyper(context.Background(), text, 0)
 		l.update(x33)
 		synctest.Wait()
 		l.update("replacement")
@@ -306,7 +320,7 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		text.EXPECT().Set(mock.Anything, "first").Return(errors.New("broken")).Once()
 		second, erased := forbidSet(text, "second"), forbidSet(text, "")
 		text.EXPECT().Close().Return(nil).Once()
-		l := newLiveTyper(context.Background(), text)
+		l := newLiveTyper(context.Background(), text, 0)
 		l.update("first")
 		synctest.Wait()
 		l.update("second")
@@ -331,7 +345,7 @@ func TestLiveEraseInterruptedByParent(t *testing.T) {
 			return blockUntilDone(ctx, s)
 		}).Once()
 		text.EXPECT().Close().Return(nil).Once()
-		l := newLiveTyper(parent, text)
+		l := newLiveTyper(parent, text, 0)
 		err := l.close(parent, true)
 		require.NoError(t, eraseCtxErr, "erase must start with a live context")
 		require.ErrorIs(t, err, context.Canceled)

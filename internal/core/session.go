@@ -21,9 +21,11 @@ type Session struct {
 	// Streamer optionally transcribes during recording.
 	Streamer ports.StreamTranscriber
 	// Live optionally types streaming updates; ignored without Streamer.
-	Live  ports.LiveSink
-	Focus ports.FocusWatcher
-	Sink  ports.TextSink
+	Live ports.LiveSink
+	// TypeDelay is the per-key delay of Live; it sizes the cancel erase bound.
+	TypeDelay time.Duration
+	Focus     ports.FocusWatcher
+	Sink      ports.TextSink
 	// Fallback receives the text when Sink fails, so it is never lost.
 	Fallback ports.TextSink
 	Overlay  ports.Overlay
@@ -54,7 +56,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	var live *liveTyper
 	if s.Live != nil && s.Streamer != nil {
 		if text, openErr := s.Live.Open(ctx); openErr == nil {
-			live = newLiveTyper(ctx, text)
+			live = newLiveTyper(ctx, text, s.TypeDelay)
 		}
 	}
 	if live != nil && s.Focus != nil {

@@ -36,7 +36,7 @@ type liveTyper struct {
 	changed      <-chan struct{}
 }
 
-func newLiveTyper(parent context.Context, text ports.LiveText) *liveTyper {
+func newLiveTyper(parent context.Context, text ports.LiveText, delay time.Duration) *liveTyper {
 	ctx, cancel := context.WithCancel(parent)
 	focused, loseFocus := context.WithCancel(parent)
 	l := &liveTyper{wake: make(chan struct{}, 1), requests: make(chan liveRequest), cancel: cancel, done: make(chan struct{}), focused: focused, loseFocus: loseFocus}
@@ -93,7 +93,7 @@ func newLiveTyper(parent context.Context, text ports.LiveText) *liveTyper {
 				if r.finish {
 					var err error
 					if r.erase && taint == nil && !l.focusChanged.Load() {
-						ectx, cancel := context.WithTimeout(r.ctx, eraseTimeout(text.Typed()))
+						ectx, cancel := context.WithTimeout(r.ctx, eraseTimeout(text.Typed(), delay))
 						if e := set(ectx, ""); e != nil {
 							err = fmt.Errorf("erase dictated text: %w", e)
 						}
@@ -146,11 +146,10 @@ func (l *liveTyper) close(parent context.Context, erase bool) error {
 	return err
 }
 
-// eraseTimeout bounds a cancel's erase: 5s plus 10ms per typed rune. That
-// covers the default 2ms type-delay plus flush roundtrips; a type-delay near
-// 10ms or more can cut a long erase short.
-func eraseTimeout(typed string) time.Duration {
-	return 5*time.Second + time.Duration(utf8.RuneCountInString(typed))*10*time.Millisecond
+// eraseTimeout bounds a cancel's erase: 5s plus, per typed rune, the per-key
+// delay and 10ms for flush roundtrips.
+func eraseTimeout(typed string, delay time.Duration) time.Duration {
+	return 5*time.Second + time.Duration(utf8.RuneCountInString(typed))*(delay+10*time.Millisecond)
 }
 
 var errFocusChanged = errors.New("focus changed")
