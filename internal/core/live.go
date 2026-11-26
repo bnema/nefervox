@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -22,25 +23,51 @@ type liveRequest struct {
 // liveTyper serializes every LiveText operation. Updates replace a one-slot
 // mailbox rather than queuing work behind a slow keyboard.
 type liveTyper struct {
-	mu       sync.Mutex
-	latest   string
-	wake     chan struct{}
-	requests chan liveRequest
-	cancel   context.CancelFunc
-	done     chan struct{}
+	mu           sync.Mutex
+	latest       string
+	wake         chan struct{}
+	requests     chan liveRequest
+	cancel       context.CancelFunc
+	done         chan struct{}
+	focused      context.Context
+	loseFocus    context.CancelFunc
+	focusChanged atomic.Bool
+	changed      <-chan struct{}
 }
 
 func newLiveTyper(parent context.Context, text ports.LiveText) *liveTyper {
 	ctx, cancel := context.WithCancel(parent)
-	l := &liveTyper{wake: make(chan struct{}, 1), requests: make(chan liveRequest), cancel: cancel, done: make(chan struct{})}
+	focused, loseFocus := context.WithCancel(parent)
+	l := &liveTyper{wake: make(chan struct{}, 1), requests: make(chan liveRequest), cancel: cancel, done: make(chan struct{}), focused: focused, loseFocus: loseFocus}
 	go func() {
 		defer close(l.done)
 		var taint error
 		set := func(ctx context.Context, target string) error {
+			l.mu.Lock()
+			changed := l.changed
+			l.mu.Unlock()
+			select {
+			case <-changed:
+				l.focusLost()
+			default:
+			}
+			if l.focusChanged.Load() {
+				return errFocusChanged
+			}
 			if taint != nil {
 				return taint
 			}
-			err := text.Set(ctx, target)
+			setCtx, stopSet := context.WithCancel(ctx)
+			stopFocus := context.AfterFunc(l.focused, stopSet)
+			if l.focused.Err() != nil {
+				stopSet()
+			}
+			err := text.Set(setCtx, target)
+			stopFocus()
+			stopSet()
+			if l.focusChanged.Load() {
+				return errFocusChanged
+			}
 			if err != nil && !(ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))) {
 				taint = err
 			}
@@ -63,7 +90,7 @@ func newLiveTyper(parent context.Context, text ports.LiveText) *liveTyper {
 			case r := <-l.requests:
 				if r.finish {
 					var err error
-					if r.erase && taint == nil {
+					if r.erase && taint == nil && !l.focusChanged.Load() {
 						if e := set(r.ctx, ""); e != nil {
 							err = fmt.Errorf("erase dictated text: %w", e)
 						}
@@ -98,6 +125,7 @@ func (l *liveTyper) final(ctx context.Context, text string) error {
 }
 
 func (l *liveTyper) close(parent context.Context, erase bool) error {
+	defer l.loseFocus()
 	l.cancel() // interrupt and serialize behind any running Set
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer cancel()
@@ -111,4 +139,12 @@ func (l *liveTyper) close(parent context.Context, erase bool) error {
 	err := <-reply
 	<-l.done
 	return err
+}
+
+var errFocusChanged = errors.New("focus changed")
+
+func (l *liveTyper) focusLost() {
+	l.focusChanged.Store(true)
+	l.loseFocus()
+	l.cancel()
 }

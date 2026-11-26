@@ -21,8 +21,9 @@ type Session struct {
 	// Streamer optionally transcribes during recording.
 	Streamer ports.StreamTranscriber
 	// Live optionally types streaming updates; ignored without Streamer.
-	Live ports.LiveSink
-	Sink ports.TextSink
+	Live  ports.LiveSink
+	Focus ports.FocusWatcher
+	Sink  ports.TextSink
 	// Fallback receives the text when Sink fails, so it is never lost.
 	Fallback ports.TextSink
 	Overlay  ports.Overlay
@@ -47,10 +48,36 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		err = errors.Join(err, s.Overlay.Close())
 	}()
 
+	sctx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
 	var live *liveTyper
 	if s.Live != nil && s.Streamer != nil {
 		if text, openErr := s.Live.Open(ctx); openErr == nil {
 			live = newLiveTyper(ctx, text)
+		}
+	}
+	if live != nil && s.Focus != nil {
+		watch, watchErr := s.Focus.Watch(sctx)
+		if watchErr != nil {
+			if closeErr := live.close(ctx, false); closeErr != nil {
+				return closeErr
+			}
+			live = nil
+		} else {
+			live.mu.Lock()
+			live.changed = watch.Changed()
+			live.mu.Unlock()
+			stopFocus := make(chan struct{})
+			focusDone := make(chan struct{})
+			go func() {
+				defer close(focusDone)
+				select {
+				case <-watch.Changed():
+					live.focusLost()
+				case <-stopFocus:
+				}
+			}()
+			defer func() { close(stopFocus); <-focusDone; err = errors.Join(err, watch.Close()) }()
 		}
 	}
 	if live != nil {
@@ -60,7 +87,6 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	if err != nil {
 		return fmt.Errorf("record: %w", err)
 	}
-	sctx, streamCancel := context.WithCancel(ctx)
 	type result struct {
 		text  string
 		err   error
@@ -252,6 +278,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			}
 			if ferr != nil {
 				return errors.Join(fmt.Errorf("insert: %w", lerr), fmt.Errorf("fallback: %w", ferr))
+			}
+			if errors.Is(lerr, errFocusChanged) {
+				return fmt.Errorf("focus changed, text copied to clipboard: %w", lerr)
 			}
 			return fmt.Errorf("typing failed, text copied to clipboard: %w", lerr)
 		}

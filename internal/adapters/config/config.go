@@ -11,6 +11,8 @@ import (
 
 // Config is the user configuration. Every key is optional.
 type Config struct {
+	// Live types streaming transcripts as they arrive.
+	Live bool `kv:"live"`
 	// Provider names the speech-to-text adapter (see stt.Providers).
 	Provider string `kv:"provider"`
 	// Language is an ISO-639-1 hint such as fr or en; empty detects it.
@@ -46,6 +48,7 @@ type OpenAI struct {
 
 // SetDefaults is called by kvconf before decoding.
 func (c *Config) SetDefaults() {
+	c.Live = true
 	c.Provider = "chatgpt"
 	c.Output = "type"
 	c.MaxDuration = 5 * time.Minute

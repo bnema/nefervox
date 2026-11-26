@@ -41,6 +41,11 @@ ChatGPT requires `nefervox login chatgpt`. OpenAI also accepts `$OPENAI_API_KEY`
 
 Logins live in `~/.local/state/nefervox/auth.json` (mode 0600). Expired OAuth tokens are refreshed and saved before use.
 
+With `anthropic`, audio streams while recording and text appears live, corrected as
+you speak (backspaces only over text nefervox typed). A window/focus change stops
+typing and sends the final text to the clipboard. Cancel erases live text; audio
+has already reached Anthropic before cancellation.
+
 ## Configuration
 
 `~/.config/nefervox/config`, every key optional:
@@ -49,6 +54,7 @@ Logins live in `~/.local/state/nefervox/auth.json` (mode 0600). Expired OAuth to
 provider = chatgpt
 language = fr                 # empty: auto-detect
 output = type                 # or clipboard
+live = true   # anthropic: type while you speak, corrected as it goes; false types once at the end
 max-duration = 5m
 timeout = 60s                 # bounds the entire transcription request; increase for long Anthropic dictations
 typing = natural              # phrases flow, random pauses only after , ; : . ! ? …; or instant
