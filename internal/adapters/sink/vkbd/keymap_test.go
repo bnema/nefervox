@@ -38,9 +38,10 @@ func (f *fakeEmitter) keymap(km string) error {
 	}
 	return nil
 }
-func (f *fakeEmitter) modifiers() error { f.modifiersCount++; return nil }
-func (f *fakeEmitter) roundtrip() error { f.trips++; return nil }
-func (f *fakeEmitter) close() error     { f.closes++; return nil }
+func (f *fakeEmitter) finish(context.Context) error { return f.roundtrip() }
+func (f *fakeEmitter) modifiers() error             { f.modifiersCount++; return nil }
+func (f *fakeEmitter) roundtrip() error             { f.trips++; return nil }
+func (f *fakeEmitter) close() error                 { f.closes++; return nil }
 
 func TestSessionSequence(t *testing.T) {
 	for _, text := range []string{"hello, world!", "élan l'é\n€\u009b"} {

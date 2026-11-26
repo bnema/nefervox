@@ -94,6 +94,17 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 		return err
 	}
 	sent := 0
+	defer func() {
+		if ctx.Err() != nil && sent > 0 && !emitterFailed {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			defer cancel()
+			if flushErr := out.finish(flushCtx); flushErr != nil {
+				emitterFailed = true
+				err = errors.Join(err, flushErr)
+				l.failed = err
+			}
+		}
+	}()
 	for _, c := range chunks {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -103,6 +114,7 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 				emitterFailed = true
 				return err
 			}
+			planned.uploaded = true
 		}
 		for i, code := range c.keys {
 			if err := ctx.Err(); err != nil {
@@ -120,7 +132,7 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 				l.typed = append(l.typed, c.text[i])
 			}
 			// Always release an accepted press, even if cancellation arrived during it.
-			if err := out.key(stamp(), code, keyReleased); err != nil {
+			if err := l.session.release(stamp(), code); err != nil {
 				emitterFailed = true
 				return err
 			}

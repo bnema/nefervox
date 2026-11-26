@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"bnema.dev/nefervox/internal/domain"
 	"github.com/stretchr/testify/assert"
@@ -34,6 +35,12 @@ func (f *liveEmitter) key(stamp, code, state uint32) error {
 		f.cancel()
 	}
 	return err
+}
+func (f *liveEmitter) finish(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return f.roundtrip()
 }
 func (f *liveEmitter) roundtrip() error {
 	f.tripAt = append(f.tripAt, len(f.output))
@@ -137,17 +144,6 @@ func TestLivePartialOutput(t *testing.T) {
 							}
 							return
 						}
-						if cancel {
-							start := len(f.output)
-							n := len([]rune(l.Typed()))
-							require.NoError(t, l.Set(context.Background(), ""))
-							assert.Equal(t, "", l.Typed())
-							assert.Equal(t, n, len(f.output)-start)
-							for _, sym := range f.output[start:] {
-								assert.Equal(t, uint32(0xff08), sym)
-							}
-							return
-						}
 						calls := f.calls
 						require.Error(t, l.Set(context.Background(), "again"))
 						assert.Equal(t, calls, f.calls)
@@ -214,4 +210,51 @@ func TestLiveNormalizedInput(t *testing.T) {
 	// spaces, preserving repeated and trailing spaces supplied by its caller.
 	require.NoError(t, l.Set(context.Background(), raw))
 	assert.Equal(t, "a  b c ", l.Typed())
+}
+
+func TestReleaseFailureClosesKeyboard(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		f := &liveEmitter{failAt: 2}
+		s := newSession(f)
+		l := &liveText{session: s}
+		var err error
+		if live {
+			err = l.Set(context.Background(), "abc")
+		} else {
+			err = s.typeRunes(context.Background(), []rune("abc"), Sink{})
+		}
+		require.ErrorIs(t, err, errOutput)
+		assert.Equal(t, 3, f.calls, "press, failed release, retry")
+		assert.Equal(t, 1, f.closes)
+		if live {
+			require.Error(t, l.Set(context.Background(), "later"))
+			assert.Equal(t, 3, f.calls)
+			require.NoError(t, l.Close())
+		}
+		require.NoError(t, s.close())
+		assert.Equal(t, 1, f.closes)
+	}
+}
+
+func TestCanceledBurstFinishes(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		f := &liveEmitter{cancelAt: 2, cancel: cancel, failTrip: fail}
+		l := &liveText{session: newSession(f), delay: time.Millisecond}
+		err := l.Set(ctx, "abc")
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, []int{1}, f.tripAt)
+		assert.Equal(t, "a", l.Typed())
+		if fail {
+			require.ErrorIs(t, err, errOutput)
+			require.Error(t, l.Set(context.Background(), ""))
+		} else {
+			require.NoError(t, l.Set(context.Background(), ""))
+			assert.True(t, l.session.mapping.uploaded)
+			maps := len(f.maps)
+			require.NoError(t, l.Set(context.Background(), "b"))
+			assert.Len(t, f.maps, maps)
+		}
+		cancel()
+	}
 }

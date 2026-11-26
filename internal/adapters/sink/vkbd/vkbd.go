@@ -44,6 +44,7 @@ type emitter interface {
 	keymap(string) error
 	modifiers() error
 	roundtrip() error
+	finish(context.Context) error
 	close() error
 }
 
@@ -56,19 +57,30 @@ func (e *waylandEmitter) key(t, code, state uint32) error { return e.kb.Key(t, c
 func (e *waylandEmitter) keymap(km string) error          { return upload(e.conn, e.kb, km) }
 func (e *waylandEmitter) modifiers() error                { return e.kb.Modifiers(0, 0, 0, 0) }
 func (e *waylandEmitter) roundtrip() error                { return e.conn.Roundtrip() }
+
+// finish bounds the sync without racing Conn's single-owner state. Display.Close
+// is concurrency-safe and interrupts the transport; Conn cleanup stays on owner.
+func (e *waylandEmitter) finish(ctx context.Context) error {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = e.conn.Display().Close(); close(done) })
+	err := e.conn.Roundtrip()
+	if !stop() {
+		<-done
+	}
+	return errors.Join(err, ctx.Err())
+}
 func (e *waylandEmitter) close() error {
-	// Preserve Insert's cleanup contract: only connection-close errors surface.
-	_ = e.kb.Destroy()
-	_ = e.conn.Roundtrip()
-	return e.conn.Close()
+	return errors.Join(e.kb.Destroy(), e.conn.Close())
 }
 
 // session is single-owner: bursts and close must not run concurrently.
 // A failed burst invalidates the session; callers must close it.
 type session struct {
-	out     emitter
-	mapping *keymapState
-	start   time.Time
+	out      emitter
+	mapping  *keymapState
+	start    time.Time
+	closed   bool
+	closeErr error
 }
 
 func newSession(out emitter) *session {
@@ -98,7 +110,22 @@ func openSession(ctx context.Context) (_ *session, err error) {
 	}
 	return newSession(&waylandEmitter{conn: conn, kb: kb}), nil
 }
-func (s *session) close() error { return s.out.close() }
+func (s *session) close() error {
+	if !s.closed {
+		s.closed = true
+		s.closeErr = s.out.close()
+	}
+	return s.closeErr
+}
+
+// release retries once, then disconnects immediately on any release failure.
+func (s *session) release(stamp, code uint32) error {
+	if err := s.out.key(stamp, code, keyReleased); err != nil {
+		retry := s.out.key(stamp, code, keyReleased)
+		return errors.Join(err, retry, s.close())
+	}
+	return nil
+}
 
 // Insert retains its one-shot lifetime on top of the reusable session.
 func (s Sink) Insert(ctx context.Context, text string) (err error) {
@@ -154,7 +181,7 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 			if err := s.out.key(stamp(), code, keyPressed); err != nil {
 				return err
 			}
-			if err := s.out.key(stamp(), code, keyReleased); err != nil {
+			if err := s.release(stamp(), code); err != nil {
 				return err
 			}
 			if pacing.Natural || (i+1)%flushEvery == 0 {
