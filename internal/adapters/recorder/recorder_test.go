@@ -3,6 +3,7 @@ package recorder
 import (
 	"context"
 	"encoding/binary"
+	"io"
 	"testing"
 	"time"
 
@@ -70,4 +71,97 @@ func TestTooShort(t *testing.T) {
 	<-rec.Done()
 	_, err = rec.Stop()
 	assert.ErrorIs(t, err, ErrTooShort)
+}
+
+// This fake emits known PCM, then stays alive until stopped.
+func streamingFake() PWRecord {
+	return PWRecord{Command: []string{"sh", "-c", "trap 'exit 0' INT; head -c 32000 /dev/zero; while :; do sleep 0.05; done"}}
+}
+
+func TestPCMLiveIndependentReaders(t *testing.T) {
+	rec, err := streamingFake().Start(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(rec.Cancel)
+	_ = rec.PCM() // An unread reader must not apply backpressure.
+	first := rec.PCM()
+	prefix := make([]byte, 32000)
+	n, err := io.ReadFull(first, prefix)
+	require.NoError(t, err)
+	require.Equal(t, len(prefix), n) // Received while capture is still running.
+	select {
+	case <-rec.Done():
+		t.Fatal("capture ended before Stop")
+	default:
+	}
+	late := rec.PCM()
+	type result struct {
+		data []byte
+		err  error
+	}
+	results := make(chan result, 2)
+	for _, reader := range []io.Reader{first, late} {
+		go func(reader io.Reader) { b, err := io.ReadAll(reader); results <- result{b, err} }(reader)
+	}
+	audio, err := rec.Stop()
+	require.NoError(t, err)
+	for range 2 {
+		select {
+		case got := <-results:
+			require.NoError(t, got.err)
+			if len(got.data) == 0 {
+				assert.Equal(t, audio.Data[44:], prefix)
+			} else {
+				assert.Equal(t, audio.Data[44:], got.data)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("PCM reader did not reach EOF")
+		}
+	}
+	b, err := io.ReadAll(rec.PCM())
+	require.NoError(t, err)
+	assert.Equal(t, audio.Data[44:], b)
+}
+
+func TestPCMEnd(t *testing.T) {
+	for _, end := range []string{"cancel", "limit", "error"} {
+		t.Run(end, func(t *testing.T) {
+			p := fake()
+			if end == "limit" {
+				p.MaxDuration = 50 * time.Millisecond
+			}
+			if end == "error" {
+				p.Command = []string{"sh", "-c", "exit 1"}
+			}
+			rec, err := p.Start(context.Background())
+			require.NoError(t, err)
+			t.Cleanup(rec.Cancel)
+			reader := rec.PCM()
+			result := make(chan error, 1)
+			go func() { _, err := reader.Read(make([]byte, 1)); result <- err }()
+			if end == "cancel" {
+				rec.Cancel()
+			}
+			select {
+			case err := <-result:
+				require.ErrorIs(t, err, io.EOF)
+			case <-time.After(3 * time.Second):
+				t.Fatal("reader did not wake at end")
+			}
+			<-rec.Done()
+		})
+	}
+}
+
+func TestPCMCancelDiscardsBufferedAudio(t *testing.T) {
+	rec, err := streamingFake().Start(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(rec.Cancel)
+	_, err = io.ReadFull(rec.PCM(), make([]byte, 32000))
+	require.NoError(t, err)
+	unread := rec.PCM()
+	rec.Cancel()
+	n, err := unread.Read(make([]byte, 1))
+	assert.Zero(t, n)
+	assert.ErrorIs(t, err, io.EOF)
+	<-rec.Done()
 }

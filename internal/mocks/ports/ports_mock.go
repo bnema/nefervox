@@ -6,6 +6,7 @@ package portsmocks
 
 import (
 	"context"
+	"io"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -265,6 +266,52 @@ func (_c *MockRecording_Level_Call) Return(f float64) *MockRecording_Level_Call 
 }
 
 func (_c *MockRecording_Level_Call) RunAndReturn(run func() float64) *MockRecording_Level_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// PCM provides a mock function for the type MockRecording
+func (_mock *MockRecording) PCM() io.Reader {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for PCM")
+	}
+
+	var r0 io.Reader
+	if returnFunc, ok := ret.Get(0).(func() io.Reader); ok {
+		r0 = returnFunc()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(io.Reader)
+		}
+	}
+	return r0
+}
+
+// MockRecording_PCM_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PCM'
+type MockRecording_PCM_Call struct {
+	*mock.Call
+}
+
+// PCM is a helper method to define mock.On call
+func (_e *MockRecording_Expecter) PCM() *MockRecording_PCM_Call {
+	return &MockRecording_PCM_Call{Call: _e.mock.On("PCM")}
+}
+
+func (_c *MockRecording_PCM_Call) Run(run func()) *MockRecording_PCM_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockRecording_PCM_Call) Return(reader io.Reader) *MockRecording_PCM_Call {
+	_c.Call.Return(reader)
+	return _c
+}
+
+func (_c *MockRecording_PCM_Call) RunAndReturn(run func() io.Reader) *MockRecording_PCM_Call {
 	_c.Call.Return(run)
 	return _c
 }

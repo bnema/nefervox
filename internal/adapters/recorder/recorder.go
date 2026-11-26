@@ -79,6 +79,8 @@ type recording struct {
 
 	mu       sync.Mutex
 	pcm      []byte
+	changed  *sync.Cond
+	ended    bool
 	readErr  error
 	waitErr  error
 	canceled bool
@@ -94,6 +96,9 @@ func (r *recording) read(out io.Reader) {
 			r.level.Store(math.Float64bits(Level(buf[:n])))
 			r.mu.Lock()
 			r.pcm = append(r.pcm, buf[:n]...)
+			if r.changed != nil {
+				r.changed.Broadcast()
+			}
 			r.mu.Unlock()
 		}
 		if err != nil {
@@ -108,6 +113,10 @@ func (r *recording) read(out io.Reader) {
 	err := r.cmd.Wait()
 	r.mu.Lock()
 	r.waitErr = err
+	r.ended = true
+	if r.changed != nil {
+		r.changed.Broadcast()
+	}
 	r.mu.Unlock()
 	r.level.Store(0)
 	close(r.done)
@@ -158,9 +167,50 @@ func (r *recording) signal(sig syscall.Signal) {
 func (r *recording) Level() float64        { return math.Float64frombits(r.level.Load()) }
 func (r *recording) Done() <-chan struct{} { return r.done }
 
+// PCM returns an independent reader starting at the first captured sample.
+func (r *recording) PCM() io.Reader {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.changed == nil {
+		r.changed = sync.NewCond(&r.mu)
+	}
+	return &pcmReader{recording: r}
+}
+
+type pcmReader struct {
+	recording *recording
+	offset    int // protected by recording.mu
+}
+
+func (p *pcmReader) Read(b []byte) (int, error) {
+	r := p.recording
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(b) == 0 {
+		return 0, nil
+	}
+	for {
+		if r.canceled {
+			return 0, io.EOF
+		}
+		if p.offset < len(r.pcm) {
+			n := copy(b, r.pcm[p.offset:])
+			p.offset += n
+			return n, nil
+		}
+		if r.ended {
+			return 0, io.EOF
+		}
+		r.changed.Wait()
+	}
+}
+
 func (r *recording) Cancel() {
 	r.mu.Lock()
 	r.canceled = true
+	if r.changed != nil {
+		r.changed.Broadcast()
+	}
 	r.mu.Unlock()
 	r.signal(syscall.SIGKILL)
 }
