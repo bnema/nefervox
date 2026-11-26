@@ -32,6 +32,7 @@ func TestLiveMailboxAndCap(t *testing.T) {
 		// "obsolete" is replaced in the mailbox; "skip" exceeds the cap.
 		text.EXPECT().Set(mock.Anything, x40).RunAndReturn(apply).Once()
 		text.EXPECT().Set(mock.Anything, "final ").RunAndReturn(apply).Once()
+		skipped := forbidSet(text, "skip")
 		text.EXPECT().Close().Return(nil).Once()
 		l := newLiveTyper(context.Background(), text, 0)
 		l.update("first")
@@ -47,7 +48,8 @@ func TestLiveMailboxAndCap(t *testing.T) {
 		finalErr := l.final(context.Background(), "final ")
 		require.NoError(t, l.close(context.Background(), false))
 		require.Equal(t, x40, afterRelease, "the newest interim replaces the queued one")
-		require.Equal(t, x40, afterSkip, "an interim over the backspace cap is skipped")
+		require.False(t, *skipped, "an interim over the backspace cap is skipped")
+		require.Equal(t, x40, afterSkip)
 		require.NoError(t, finalErr)
 		require.Equal(t, "final ", typed)
 	})
@@ -300,9 +302,8 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		text := portsmocks.NewMockLiveText(t)
 		apply := typingInto(t, text, &typed)
 		text.EXPECT().Set(mock.Anything, x33).RunAndReturn(apply).Once()
-		// 33 backspaces exceeds the cap: the interim is skipped, so any Set
-		// of "replacement" is unexpected and its capture shows the skip failed.
-		text.EXPECT().Set(mock.Anything, "replacement").RunAndReturn(apply).Maybe()
+		// 33 backspaces exceeds the cap: the interim is skipped.
+		replaced := forbidSet(text, "replacement")
 		text.EXPECT().Close().Return(nil).Once()
 		l := newLiveTyper(context.Background(), text, 0)
 		l.update(x33)
@@ -310,7 +311,8 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		l.update("replacement")
 		synctest.Wait()
 		require.NoError(t, l.close(context.Background(), false))
-		require.Equal(t, x33, typed, "an interim over the backspace cap must be skipped")
+		require.False(t, *replaced, "an interim over the backspace cap must be skipped")
+		require.Equal(t, x33, typed)
 	})
 	synctest.Test(t, func(t *testing.T) {
 		var typed string

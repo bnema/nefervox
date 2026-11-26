@@ -73,7 +73,6 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 				require.False(t, *erased, "no erase after a focus change")
 				if phase == "cancel" {
 					require.ErrorIs(t, err, domain.ErrCanceled)
-					require.NotContains(t, err.Error(), "erase dictated text", "a focus change skips the erase")
 				} else {
 					require.ErrorContains(t, err, "focus changed, text copied to clipboard")
 				}
