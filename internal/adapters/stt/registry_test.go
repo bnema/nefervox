@@ -45,7 +45,7 @@ func TestOpenAIWithoutKey(t *testing.T) {
 
 func TestUnknownProvider(t *testing.T) {
 	_, err := Lookup("nope")
-	assert.ErrorContains(t, err, "chatgpt, openai")
+	assert.ErrorContains(t, err, "anthropic, chatgpt, openai")
 }
 
 func TestChatGPTRequiresOwnLogin(t *testing.T) {
@@ -71,4 +71,20 @@ func TestChatGPTStoredLoginIsCheckedOffline(t *testing.T) {
 	transcriber, err := Providers["chatgpt"].New(Deps{Store: store})
 	require.NoError(t, err)
 	assert.NotNil(t, transcriber)
+}
+
+func TestAnthropicLoginCheckedOffline(t *testing.T) {
+	for _, c := range []domain.StoredCredential{{}, {APIKey: "wrong"}, {OAuth: &domain.OAuthToken{AccessToken: "token"}}} {
+		store := portsmocks.NewMockCredentialStore(t)
+		store.EXPECT().Get("anthropic").Return(c, nil).Once()
+		tr, err := Providers["anthropic"].New(Deps{Store: store})
+		if c.OAuth != nil {
+			require.NoError(t, err)
+			assert.NotNil(t, tr)
+		} else {
+			assert.Nil(t, tr)
+			assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
+			assert.ErrorContains(t, err, "nefervox login anthropic")
+		}
+	}
 }

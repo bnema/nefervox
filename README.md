@@ -34,6 +34,7 @@ Logs: `~/.local/state/nefervox/nefervox.log` (never the transcript).
 | Name | `nefervox login` | Notes |
 |---|---|---|
 | `chatgpt` (default) | ChatGPT account in the browser (Codex OAuth, callback on `localhost:1455`) | ChatGPT's private dictation endpoint; OpenAI keeps audio 30 days. |
+| `anthropic` | Claude Pro/Max account in the browser (callback on `localhost:53692`) | Claude Code's private dictation endpoint; requires a Pro/Max plan. |
 | `openai` | API key, typed without echo | `/audio/transcriptions`; any compatible endpoint through `openai.base-url`. |
 
 ChatGPT requires `nefervox login chatgpt`. OpenAI also accepts `$OPENAI_API_KEY` (name set by `openai.api-key-env`), which takes precedence over the stored key.

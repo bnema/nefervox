@@ -12,8 +12,10 @@ import (
 	"strings"
 
 	"bnema.dev/nefervox/internal/adapters/config"
+	"bnema.dev/nefervox/internal/adapters/credentials/anthropicoauth"
 	"bnema.dev/nefervox/internal/adapters/credentials/apikey"
 	"bnema.dev/nefervox/internal/adapters/credentials/chatgptoauth"
+	"bnema.dev/nefervox/internal/adapters/stt/anthropic"
 	"bnema.dev/nefervox/internal/adapters/stt/chatgpt"
 	"bnema.dev/nefervox/internal/adapters/stt/openai"
 	"bnema.dev/nefervox/internal/domain"
@@ -40,6 +42,19 @@ type Provider struct {
 // Providers maps a config name (provider = <name>) to its provider. The
 // name is also the key of its credentials in the store.
 var Providers = map[string]Provider{
+	"anthropic": {
+		LoginKind: "Claude Pro/Max account (browser)",
+		New: func(d Deps) (ports.Transcriber, error) {
+			src := &anthropicoauth.Source{Store: d.Store}
+			if err := src.LoggedIn(); err != nil {
+				return nil, err
+			}
+			return &anthropic.Transcriber{Credentials: src}, nil
+		},
+		Login: func(d Deps) ports.Authenticator {
+			return &anthropicoauth.Login{Store: d.Store, OpenBrowser: d.OpenBrowser, Out: d.Out}
+		},
+	},
 	"chatgpt": {
 		LoginKind: "ChatGPT account (browser)",
 		New: func(d Deps) (ports.Transcriber, error) {
