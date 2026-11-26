@@ -39,8 +39,7 @@ func TestTranscribe(t *testing.T) {
 						return
 					}
 					defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
-					ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-					defer cancel()
+					ctx := r.Context()
 					typ, b, err := c.Read(ctx)
 					if !assert.NoError(t, err) {
 						return
@@ -72,9 +71,7 @@ func TestTranscribe(t *testing.T) {
 				wav := recorder.WAV(pcm)
 				wav = append(append(append([]byte{}, wav[:12]...), []byte{'J', 'U', 'N', 'K', 1, 0, 0, 0, 42, 0}...), wav[12:]...)
 				binary.LittleEndian.PutUint32(wav[4:8], uint32(len(wav)-8))
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				text, err := (&Transcriber{Credentials: credentials(t), URL: url, Client: client, Quiet: time.Millisecond * 20}).Transcribe(ctx, domain.Audio{Data: wav}, lang)
+				text, err := (&Transcriber{Credentials: credentials(t), URL: url, Client: client, Quiet: time.Millisecond * 20}).Transcribe(context.Background(), domain.Audio{Data: wav}, lang)
 				require.NoError(t, err)
 				assert.Equal(t, "Bonjour monde.", text)
 			})

@@ -55,77 +55,91 @@ func toggled() chan domain.Command {
 }
 
 func TestToggleTranscribesAndInserts(t *testing.T) {
-	f := newFixture(t)
-	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "fr").Return("  bonjour\nle monde\t! ", nil)
-	f.sink.EXPECT().Insert(mock.Anything, "bonjour le monde !").Return(nil)
-	f.s.Language = "fr"
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "fr").Return("  bonjour\nle monde\t! ", nil)
+		f.sink.EXPECT().Insert(mock.Anything, "bonjour le monde !").Return(nil)
+		f.s.Language = "fr"
 
-	require.NoError(t, f.s.Run(context.Background(), toggled()))
-	assert.Equal(t, []domain.Phase{domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseDone}, f.phases)
+		require.NoError(t, f.s.Run(context.Background(), toggled()))
+		assert.Equal(t, []domain.Phase{domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseDone}, f.phases)
+	})
 }
 
 func TestTrailingSpace(t *testing.T) {
-	f := newFixture(t)
-	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("bonjour ", nil)
-	f.sink.EXPECT().Insert(mock.Anything, "bonjour ").Return(nil)
-	f.s.TrailingSpace = true
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("bonjour ", nil)
+		f.sink.EXPECT().Insert(mock.Anything, "bonjour ").Return(nil)
+		f.s.TrailingSpace = true
 
-	require.NoError(t, f.s.Run(context.Background(), toggled()))
+		require.NoError(t, f.s.Run(context.Background(), toggled()))
+	})
 }
 
 func TestCancelDiscards(t *testing.T) {
-	f := newFixture(t)
-	f.rec.EXPECT().Cancel().Return()
-	cmds := make(chan domain.Command, 1)
-	cmds <- domain.CommandCancel
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().Cancel().Return()
+		cmds := make(chan domain.Command, 1)
+		cmds <- domain.CommandCancel
 
-	require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
-	assert.Equal(t, []domain.Phase{domain.PhaseRecording}, f.phases)
+		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+		assert.Equal(t, []domain.Phase{domain.PhaseRecording}, f.phases)
+	})
 }
 
 func TestRecorderEndStillTranscribes(t *testing.T) {
-	f := newFixture(t)
-	close(f.done)
-	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("limite", nil)
-	f.sink.EXPECT().Insert(mock.Anything, "limite").Return(nil)
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		close(f.done)
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("limite", nil)
+		f.sink.EXPECT().Insert(mock.Anything, "limite").Return(nil)
 
-	require.NoError(t, f.s.Run(context.Background(), make(chan domain.Command)))
+		require.NoError(t, f.s.Run(context.Background(), make(chan domain.Command)))
+	})
 }
 
 func TestSinkFailureUsesFallback(t *testing.T) {
-	f := newFixture(t)
-	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("texte", nil)
-	f.sink.EXPECT().Insert(mock.Anything, "texte").Return(errors.New("no keyboard"))
-	f.fb.EXPECT().Insert(mock.Anything, "texte").Return(nil)
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("texte", nil)
+		f.sink.EXPECT().Insert(mock.Anything, "texte").Return(errors.New("no keyboard"))
+		f.fb.EXPECT().Insert(mock.Anything, "texte").Return(nil)
 
-	require.Error(t, f.s.Run(context.Background(), toggled()))
-	assert.Equal(t, domain.PhaseError, f.phases[len(f.phases)-1])
+		require.Error(t, f.s.Run(context.Background(), toggled()))
+		assert.Equal(t, domain.PhaseError, f.phases[len(f.phases)-1])
+	})
 }
 
 func TestEmptyTranscriptIsError(t *testing.T) {
-	f := newFixture(t)
-	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return(" \n ", nil)
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return(" \n ", nil)
 
-	require.ErrorIs(t, f.s.Run(context.Background(), toggled()), domain.ErrNoSpeech)
+		require.ErrorIs(t, f.s.Run(context.Background(), toggled()), domain.ErrNoSpeech)
+	})
 }
 
 func TestCancelStopsTyping(t *testing.T) {
-	f := newFixture(t)
-	cmds := toggled()
-	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("long texte", nil)
-	f.sink.EXPECT().Insert(mock.Anything, "long texte").RunAndReturn(func(ctx context.Context, _ string) error {
-		cmds <- domain.CommandCancel
-		<-ctx.Done()
-		return ctx.Err()
-	})
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		cmds := toggled()
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("long texte", nil)
+		f.sink.EXPECT().Insert(mock.Anything, "long texte").RunAndReturn(func(ctx context.Context, _ string) error {
+			cmds <- domain.CommandCancel
+			<-ctx.Done()
+			return ctx.Err()
+		})
 
-	require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+	})
 }
 
 func TestCommandEndsErrorLinger(t *testing.T) {

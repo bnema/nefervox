@@ -191,16 +191,18 @@ func TestLiveEraseBoundScalesWithText(t *testing.T) {
 }
 
 func TestLiveOpenFailureFinalOnly(t *testing.T) {
-	f := newFixture(t)
-	f.s.Live = newLiveSink(t, nil, errors.New("no keyboard"))
-	f.rec.EXPECT().PCM().Return(strings.NewReader(""))
-	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
-		_, _ = io.ReadAll(r)
-		return "final", nil
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.s.Live = newLiveSink(t, nil, errors.New("no keyboard"))
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+			_, _ = io.ReadAll(r)
+			return "final", nil
+		})
+		f.sink.EXPECT().Insert(mock.Anything, "final").Return(nil)
+		require.NoError(t, f.s.Run(context.Background(), toggled()))
 	})
-	f.sink.EXPECT().Insert(mock.Anything, "final").Return(nil)
-	require.NoError(t, f.s.Run(context.Background(), toggled()))
 }
 
 func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {

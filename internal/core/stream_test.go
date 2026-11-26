@@ -18,37 +18,39 @@ import (
 func TestStreamFinal(t *testing.T) {
 	for _, text := range []string{"  bonjour\n monde ", " \n "} {
 		t.Run(text, func(t *testing.T) {
-			f := newFixture(t)
-			f.rec.EXPECT().PCM().Return(strings.NewReader("pcm"))
-			stopped := make(chan struct{})
-			f.rec.EXPECT().Stop().Run(func() { close(stopped) }).Return(f.audio(), nil)
-			joined := make(chan struct{})
-			var gotLang string
-			f.s.Streamer = newStreamer(t, func(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
-				defer close(joined)
-				<-stopped
-				_, _ = io.ReadAll(r)
-				gotLang = lang
-				update("not inserted")
-				return text, nil
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				f.rec.EXPECT().PCM().Return(strings.NewReader("pcm"))
+				stopped := make(chan struct{})
+				f.rec.EXPECT().Stop().Run(func() { close(stopped) }).Return(f.audio(), nil)
+				joined := make(chan struct{})
+				var gotLang string
+				f.s.Streamer = newStreamer(t, func(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
+					defer close(joined)
+					<-stopped
+					_, _ = io.ReadAll(r)
+					gotLang = lang
+					update("not inserted")
+					return text, nil
+				})
+				f.s.Language = "fr"
+				f.s.TrailingSpace = true
+				if domain.Normalize(text) != "" {
+					f.sink.EXPECT().Insert(mock.Anything, "bonjour monde ").Return(nil).Once()
+				}
+				err := f.s.Run(context.Background(), toggled())
+				if domain.Normalize(text) == "" {
+					require.ErrorIs(t, err, domain.ErrNoSpeech)
+				} else {
+					require.NoError(t, err)
+				}
+				select {
+				case <-joined:
+				default:
+					t.Fatal("stream not joined")
+				}
+				require.Equal(t, "fr", gotLang)
 			})
-			f.s.Language = "fr"
-			f.s.TrailingSpace = true
-			if domain.Normalize(text) != "" {
-				f.sink.EXPECT().Insert(mock.Anything, "bonjour monde ").Return(nil).Once()
-			}
-			err := f.s.Run(context.Background(), toggled())
-			if domain.Normalize(text) == "" {
-				require.ErrorIs(t, err, domain.ErrNoSpeech)
-			} else {
-				require.NoError(t, err)
-			}
-			select {
-			case <-joined:
-			default:
-				t.Fatal("stream not joined")
-			}
-			require.Equal(t, "fr", gotLang)
 		})
 	}
 }
@@ -164,24 +166,26 @@ func TestStreamContextCancelJoined(t *testing.T) {
 }
 
 func TestStreamStopErrorJoined(t *testing.T) {
-	f := newFixture(t)
-	f.rec.EXPECT().PCM().Return(strings.NewReader(""))
-	tooShort := errors.New("too short")
-	f.rec.EXPECT().Stop().Return(domain.Audio{}, tooShort)
-	joined := make(chan struct{})
-	f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
-		defer close(joined)
-		<-ctx.Done()
-		return "discard", nil
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		tooShort := errors.New("too short")
+		f.rec.EXPECT().Stop().Return(domain.Audio{}, tooShort)
+		joined := make(chan struct{})
+		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+			defer close(joined)
+			<-ctx.Done()
+			return "discard", nil
+		})
+		err := f.s.Run(context.Background(), toggled())
+		require.ErrorIs(t, err, tooShort)
+		require.ErrorContains(t, err, "record:")
+		select {
+		case <-joined:
+		default:
+			t.Fatal("stream not joined")
+		}
 	})
-	err := f.s.Run(context.Background(), toggled())
-	require.ErrorIs(t, err, tooShort)
-	require.ErrorContains(t, err, "record:")
-	select {
-	case <-joined:
-	default:
-		t.Fatal("stream not joined")
-	}
 }
 
 func TestStreamInsertNotBoundByTranscriptionTimeout(t *testing.T) {
@@ -267,16 +271,18 @@ func TestBlockParentCancellationMapping(t *testing.T) {
 // A sink that reports success still owns that outcome, even if it observed
 // cancellation. This preserves the pre-streaming delivery contract.
 func TestInsertSuccessAfterCancelUnchanged(t *testing.T) {
-	f := newFixture(t)
-	cmds := toggled()
-	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("text", nil)
-	f.sink.EXPECT().Insert(mock.Anything, "text").RunAndReturn(func(ctx context.Context, _ string) error {
-		cmds <- domain.CommandCancel
-		<-ctx.Done()
-		return nil
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		cmds := toggled()
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("text", nil)
+		f.sink.EXPECT().Insert(mock.Anything, "text").RunAndReturn(func(ctx context.Context, _ string) error {
+			cmds <- domain.CommandCancel
+			<-ctx.Done()
+			return nil
+		})
+		require.NoError(t, f.s.Run(context.Background(), cmds))
 	})
-	require.NoError(t, f.s.Run(context.Background(), cmds))
 }
 
 func TestStreamCloseDuringStopDrainUsesFullWAV(t *testing.T) {

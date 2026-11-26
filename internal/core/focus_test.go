@@ -81,46 +81,50 @@ func TestFocusWatchFailureFinalOnly(t *testing.T) {
 }
 
 func focusWatchFailureFinalOnly(t *testing.T, closeErr error) {
-	f := newFixture(t)
-	live := &liveRecord{closeErr: closeErr}
-	f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
-	watcher := portsmocks.NewMockFocusWatcher(t)
-	watcher.EXPECT().Watch(mock.Anything).Return(nil, errors.New("unsupported")).Once()
-	f.s.Focus = watcher
-	f.rec.EXPECT().PCM().Return(strings.NewReader(""))
-	f.rec.EXPECT().Stop().Return(f.audio(), nil)
-	f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
-		u("ignored")
-		_, _ = io.ReadAll(r)
-		return "final", nil
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		live := &liveRecord{closeErr: closeErr}
+		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+		watcher := portsmocks.NewMockFocusWatcher(t)
+		watcher.EXPECT().Watch(mock.Anything).Return(nil, errors.New("unsupported")).Once()
+		f.s.Focus = watcher
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
+			u("ignored")
+			_, _ = io.ReadAll(r)
+			return "final", nil
+		})
+		f.sink.EXPECT().Insert(mock.Anything, "final").Return(nil)
+		err := f.s.Run(context.Background(), toggled())
+		if closeErr == nil {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, closeErr)
+		}
+		require.Empty(t, live.calls)
+		require.True(t, live.closed)
 	})
-	f.sink.EXPECT().Insert(mock.Anything, "final").Return(nil)
-	err := f.s.Run(context.Background(), toggled())
-	if closeErr == nil {
-		require.NoError(t, err)
-	} else {
-		require.ErrorIs(t, err, closeErr)
-	}
-	require.Empty(t, live.calls)
-	require.True(t, live.closed)
 }
 
 func TestFocusWatchClosedOnStopError(t *testing.T) {
-	f := newFixture(t)
-	live := &liveRecord{}
-	watch := &focusRecord{}
-	f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
-	f.s.Focus = newFocus(t, watch)
-	f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
-		<-ctx.Done()
-		return "", ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		live := &liveRecord{}
+		watch := &focusRecord{}
+		f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
+		f.s.Focus = newFocus(t, watch)
+		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		sentinel := errors.New("stop failed")
+		f.rec.EXPECT().Stop().Return(domain.Audio{}, sentinel)
+		require.ErrorIs(t, f.s.Run(context.Background(), toggled()), sentinel)
+		require.True(t, watch.closed)
+		require.True(t, live.closed)
 	})
-	f.rec.EXPECT().PCM().Return(strings.NewReader(""))
-	sentinel := errors.New("stop failed")
-	f.rec.EXPECT().Stop().Return(domain.Audio{}, sentinel)
-	require.ErrorIs(t, f.s.Run(context.Background(), toggled()), sentinel)
-	require.True(t, watch.closed)
-	require.True(t, live.closed)
 }
 
 func TestFocusSurvivesStreamFallback(t *testing.T) {
