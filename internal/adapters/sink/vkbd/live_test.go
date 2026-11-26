@@ -10,7 +10,10 @@ import (
 
 	"bnema.dev/nefervox/internal/domain"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	vkbdmocks "bnema.dev/nefervox/internal/mocks/vkbd"
 )
 
 func symbol(t *testing.T, r rune) uint32 {
@@ -21,9 +24,23 @@ func symbol(t *testing.T, r rune) uint32 {
 	return sym
 }
 
+// liveEmitter returns an emitter capturing every keymap upload into maps.
+func liveEmitter(t *testing.T, maps *[]string) *vkbdmocks.MockEmitter {
+	em := vkbdmocks.NewMockEmitter(t)
+	captureKeymaps(em, maps)
+	return em
+}
+
 func TestLiveEdits(t *testing.T) {
-	f := &emitterRecord{}
-	l := &liveText{session: newSession(newEmitter(t, f))}
+	var maps []string
+	var codes, states []uint32
+	var active []int
+	em := liveEmitter(t, &maps)
+	em.EXPECT().Modifiers().Return(nil).Times(9)
+	captureKeys(em, captureKey(&maps, &codes, &states, &active))
+	em.EXPECT().Finish(mock.Anything).Return(nil).Times(9)
+	em.EXPECT().Close().Return(nil).Once()
+	l := &liveText{session: newSession(em)}
 	var field []rune
 	for _, target := range []string{"bon", "bonjour", "bonsoir", "bon", "", "é界🙂", "é語", "é\n\u009b", "", ""} {
 		before := l.Typed()
@@ -36,10 +53,11 @@ func TestLiveEdits(t *testing.T) {
 		for _, r := range insert {
 			want = append(want, symbol(t, r))
 		}
-		start := len(f.output)
+		start := len(pressedSymbols(t, maps, codes, states, active))
 		require.NoError(t, l.Set(context.Background(), target))
-		assert.Equal(t, want, append([]uint32(nil), f.output[start:]...))
-		for _, sym := range f.output[start:] {
+		output := pressedSymbols(t, maps, codes, states, active)[start:]
+		assert.Equal(t, want, append([]uint32(nil), output...))
+		for _, sym := range output {
 			if sym == 0xff08 {
 				require.NotEmpty(t, field, "must never backspace beyond owned text")
 				field = field[:len(field)-1]
@@ -55,31 +73,54 @@ func TestLiveEdits(t *testing.T) {
 	}
 	require.NoError(t, l.Close())
 	require.NoError(t, l.Close())
-	assert.Equal(t, 1, f.closes)
+	em.AssertNumberOfCalls(t, "Close", 1)
 	require.Error(t, l.Set(context.Background(), "no"))
 }
 
 func TestLivePartialOutput(t *testing.T) {
+	// Key calls made by Set(target) from "aé界": a press and a release per key.
+	total := map[string]int{"aé界xyz": 6, "q": 8}
 	// Exercise failure on both presses and releases, during insertion and deletion.
 	for _, target := range []string{"aé界xyz", "q"} {
 		for at := 1; at <= 8; at++ {
 			for _, cancel := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%d/cancel=%v", target, at, cancel), func(t *testing.T) {
-					f := &emitterRecord{}
-					l := &liveText{session: newSession(newEmitter(t, f))}
-					require.NoError(t, l.Set(context.Background(), "aé界"))
-					start := len(f.output)
+					var maps []string
+					var codes, states []uint32
+					var active []int
 					ctx, stop := context.WithCancel(context.Background())
 					defer stop()
-					if cancel {
-						f.cancelAt, f.cancel = f.calls+at, stop
-					} else {
-						f.failAt = f.calls + at
+					em := liveEmitter(t, &maps)
+					em.EXPECT().Modifiers().Return(nil)
+					em.EXPECT().Finish(mock.Anything).Return(nil)
+					capture := captureKey(&maps, &codes, &states, &active)
+					injected := at <= total[target]
+					if injected {
+						// The first Set makes 6 Key calls.
+						em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Run(capture).Return(nil).Times(6 + at - 1)
+						if cancel {
+							em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Run(func(stamp, code, state uint32) {
+								capture(stamp, code, state)
+								stop()
+							}).Return(nil).Once()
+						} else {
+							em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Return(errOutput).Once()
+							if at%2 == 0 { // a failed release closes the keyboard
+								em.EXPECT().Close().Return(nil).Once()
+							}
+						}
 					}
+					if !injected || cancel || at%2 == 0 {
+						captureKeys(em, capture)
+					}
+					l := &liveText{session: newSession(em)}
+					require.NoError(t, l.Set(context.Background(), "aé界"))
+					start := len(pressedSymbols(t, maps, codes, states, active))
 					err := l.Set(ctx, target)
 					// Derive the actual field from accepted presses, not completed pairs.
 					field := []rune("aé界")
-					for _, sym := range f.output[start:] {
+					output := pressedSymbols(t, maps, codes, states, active)
+					for _, sym := range output[start:] {
 						if sym == 0xff08 {
 							require.NotEmpty(t, field)
 							field = field[:len(field)-1]
@@ -98,19 +139,20 @@ func TestLivePartialOutput(t *testing.T) {
 							require.ErrorIs(t, err, errOutput)
 						}
 						if cancel {
-							start := len(f.output)
+							start := len(output)
 							n := len([]rune(l.Typed()))
 							require.NoError(t, l.Set(context.Background(), ""))
 							assert.Equal(t, "", l.Typed())
-							assert.Equal(t, n, len(f.output)-start)
-							for _, sym := range f.output[start:] {
+							output := pressedSymbols(t, maps, codes, states, active)
+							assert.Equal(t, n, len(output)-start)
+							for _, sym := range output[start:] {
 								assert.Equal(t, uint32(0xff08), sym)
 							}
 							return
 						}
-						calls := f.calls
+						calls := keyCalls(em)
 						require.Error(t, l.Set(context.Background(), "again"))
-						assert.Equal(t, calls, f.calls)
+						assert.Equal(t, calls, keyCalls(em))
 					}
 				})
 			}
@@ -119,61 +161,94 @@ func TestLivePartialOutput(t *testing.T) {
 }
 
 func TestLiveCadenceAndGrowth(t *testing.T) {
-	f := &emitterRecord{}
-	l := &liveText{session: newSession(newEmitter(t, f))}
+	var maps []string
+	var codes, states []uint32
+	var active []int
+	var trips []int
+	em := liveEmitter(t, &maps)
+	em.EXPECT().Modifiers().Return(nil)
+	captureKeys(em, captureKey(&maps, &codes, &states, &active))
+	captureFinish(em, &trips, &codes, nil)
+	l := &liveText{session: newSession(em)}
 	ctx := context.Background()
 	require.NoError(t, l.Set(ctx, strings.Repeat("a", 130)))
-	assert.Equal(t, []int{64, 128, 130}, f.tripAt)
+	assert.Equal(t, []int{64, 128, 130}, trips)
 	a := l.session.mapping.codes['a']
 	require.NoError(t, l.Set(ctx, l.Typed()+"界"))
 	dynamic := l.session.mapping.codes['界']
 	require.NoError(t, l.Set(ctx, l.Typed()+"語"))
 	assert.Equal(t, dynamic, l.session.mapping.codes['界'])
 	assert.Equal(t, a, l.session.mapping.codes['a'])
-	assert.Len(t, f.maps, 3)
+	assert.Len(t, maps, 3)
 	require.NoError(t, l.Set(ctx, l.Typed()+"a界"))
-	assert.Len(t, f.maps, 3)
+	assert.Len(t, maps, 3)
 	// The counter spans deletion and insertion within a Set.
-	f.tripAt = nil
-	start := len(f.output)
+	trips = nil
+	start := len(codes) / 2
 	require.NoError(t, l.Set(ctx, "b"))
-	assert.Equal(t, []int{start + 64, start + 128, len(f.output)}, f.tripAt)
+	assert.Equal(t, []int{start + 64, start + 128, len(codes) / 2}, trips)
 }
 
 func TestLiveRoundtripFailure(t *testing.T) {
-	f := &emitterRecord{failTrip: true}
-	l := &liveText{session: newSession(newEmitter(t, f))}
+	var maps []string
+	var codes, states []uint32
+	var active []int
+	em := vkbdmocks.NewMockEmitter(t)
+	em.EXPECT().Modifiers().Return(nil).Once()
+	em.EXPECT().Keymap(mock.Anything, mock.Anything).Run(func(_ context.Context, km string) { maps = append(maps, km) }).Return(nil).Once()
+	captureKeys(em, captureKey(&maps, &codes, &states, &active))
+	em.EXPECT().Finish(mock.Anything).Return(errOutput).Once()
+	l := &liveText{session: newSession(em)}
 	require.ErrorIs(t, l.Set(context.Background(), strings.Repeat("é", 70)), errOutput)
 	assert.Equal(t, strings.Repeat("é", 64), l.Typed())
 }
 
 func TestLiveCancelBeforeUpload(t *testing.T) {
-	f := &emitterRecord{}
-	l := &liveText{session: newSession(newEmitter(t, f))}
+	var maps []string
+	var codes, states []uint32
+	var active []int
+	em := vkbdmocks.NewMockEmitter(t)
+	em.EXPECT().Modifiers().Return(nil).Once()
+	em.EXPECT().Keymap(mock.Anything, mock.Anything).Run(func(_ context.Context, km string) { maps = append(maps, km) }).Return(nil).Once()
+	captureKeys(em, captureKey(&maps, &codes, &states, &active))
+	em.EXPECT().Finish(mock.Anything).Return(nil).Once()
+	l := &liveText{session: newSession(em)}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	require.ErrorIs(t, l.Set(ctx, "界"), context.Canceled)
-	assert.Empty(t, f.maps)
+	assert.Empty(t, maps)
 	assert.False(t, l.session.mapping.uploaded)
 	require.NoError(t, l.Set(context.Background(), "語界"))
-	require.Len(t, f.maps, 1)
-	assert.Equal(t, []uint32{symbol(t, '語'), symbol(t, '界')}, f.output)
+	require.Len(t, maps, 1)
+	assert.Equal(t, []uint32{symbol(t, '語'), symbol(t, '界')}, pressedSymbols(t, maps, codes, states, active))
 	assert.Equal(t, "語界", l.Typed())
 }
 
 func TestLiveReuploadOnceAfterCancel(t *testing.T) {
-	f := &emitterRecord{}
-	l := &liveText{session: newSession(newEmitter(t, f))}
+	var maps []string
+	var codes, states []uint32
+	var active []int
+	em := liveEmitter(t, &maps)
+	em.EXPECT().Modifiers().Return(nil).Times(2)
+	captureKeys(em, captureKey(&maps, &codes, &states, &active))
+	em.EXPECT().Finish(mock.Anything).Return(nil).Times(2)
+	l := &liveText{session: newSession(em)}
 	require.NoError(t, l.Set(context.Background(), "ab"))
 	l.session.mapping.uploaded = false // as left by an interrupted Set
 	require.NoError(t, l.Set(context.Background(), "aa"))
-	assert.Equal(t, 2, len(f.maps), "backspace and insert share one re-upload")
+	assert.Equal(t, 2, len(maps), "backspace and insert share one re-upload")
 	assert.Equal(t, "aa", l.Typed())
 }
 
 func TestLiveNormalizedInput(t *testing.T) {
-	f := &emitterRecord{}
-	l := &liveText{session: newSession(newEmitter(t, f))}
+	var maps []string
+	var codes, states []uint32
+	var active []int
+	em := liveEmitter(t, &maps)
+	em.EXPECT().Modifiers().Return(nil).Times(3)
+	captureKeys(em, captureKey(&maps, &codes, &states, &active))
+	em.EXPECT().Finish(mock.Anything).Return(nil).Times(3)
+	l := &liveText{session: newSession(em)}
 	raw := "a  b\nc "
 	normalized := domain.Normalize(raw)
 	require.NoError(t, l.Set(context.Background(), normalized))
@@ -188,8 +263,14 @@ func TestLiveNormalizedInput(t *testing.T) {
 
 func TestReleaseFailureClosesKeyboard(t *testing.T) {
 	for _, live := range []bool{false, true} {
-		f := &emitterRecord{failAt: 2}
-		s := newSession(newEmitter(t, f))
+		em := vkbdmocks.NewMockEmitter(t)
+		em.EXPECT().Modifiers().Return(nil).Once()
+		em.EXPECT().Keymap(mock.Anything, mock.Anything).Return(nil).Once()
+		em.EXPECT().Key(mock.Anything, mock.Anything, uint32(keyPressed)).Return(nil).Once()
+		em.EXPECT().Key(mock.Anything, mock.Anything, uint32(keyReleased)).Return(errOutput).Once()
+		em.EXPECT().Key(mock.Anything, mock.Anything, uint32(keyReleased)).Return(nil).Once()
+		em.EXPECT().Close().Return(nil).Once()
+		s := newSession(em)
 		l := &liveText{session: s}
 		var err error
 		if live {
@@ -198,15 +279,15 @@ func TestReleaseFailureClosesKeyboard(t *testing.T) {
 			err = s.typeRunes(context.Background(), []rune("abc"), Sink{})
 		}
 		require.ErrorIs(t, err, errOutput)
-		assert.Equal(t, 3, f.calls, "press, failed release, retry")
-		assert.Equal(t, 1, f.closes)
+		assert.Equal(t, 3, keyCalls(em), "press, failed release, retry")
+		em.AssertNumberOfCalls(t, "Close", 1)
 		if live {
 			require.Error(t, l.Set(context.Background(), "later"))
-			assert.Equal(t, 3, f.calls)
+			assert.Equal(t, 3, keyCalls(em))
 			require.NoError(t, l.Close())
 		}
 		require.NoError(t, s.close())
-		assert.Equal(t, 1, f.closes)
+		em.AssertNumberOfCalls(t, "Close", 1)
 	}
 }
 
@@ -214,11 +295,28 @@ func TestCanceledBurstFinishes(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
-			f := &emitterRecord{cancelAt: 2, cancel: cancel, failTrip: fail}
-			l := &liveText{session: newSession(newEmitter(t, f)), delay: time.Millisecond}
+			var maps []string
+			var codes, states []uint32
+			var active []int
+			var trips []int
+			em := liveEmitter(t, &maps)
+			em.EXPECT().Modifiers().Return(nil)
+			capture := captureKey(&maps, &codes, &states, &active)
+			em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Run(capture).Return(nil).Once()
+			em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Run(func(stamp, code, state uint32) {
+				capture(stamp, code, state)
+				cancel()
+			}).Return(nil).Once()
+			if fail {
+				em.EXPECT().Finish(mock.Anything).Run(func(context.Context) { trips = append(trips, len(codes)/2) }).Return(errOutput).Once()
+			} else {
+				captureKeys(em, capture)
+				captureFinish(em, &trips, &codes, nil)
+			}
+			l := &liveText{session: newSession(em), delay: time.Millisecond}
 			err := l.Set(ctx, "abc")
 			require.ErrorIs(t, err, context.Canceled)
-			assert.Equal(t, []int{1}, f.tripAt)
+			assert.Equal(t, []int{1}, trips)
 			assert.Equal(t, "a", l.Typed())
 			if fail {
 				require.ErrorIs(t, err, errOutput)
@@ -226,9 +324,9 @@ func TestCanceledBurstFinishes(t *testing.T) {
 			} else {
 				require.NoError(t, l.Set(context.Background(), ""))
 				assert.True(t, l.session.mapping.uploaded)
-				maps := len(f.maps)
+				n := len(maps)
 				require.NoError(t, l.Set(context.Background(), "b"))
-				assert.Len(t, f.maps, maps)
+				assert.Len(t, maps, n)
 			}
 			cancel()
 		})
@@ -239,16 +337,26 @@ func TestCancelBlockedRoundtrip(t *testing.T) {
 	for _, n := range []int{0, 1, 64} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				f := &emitterRecord{}
-				f.stall(n == 0)
-				l := &liveText{session: newSession(newEmitter(t, f))}
+				var codes []uint32
+				entered, disconnected := make(chan struct{}), make(chan struct{})
+				em := vkbdmocks.NewMockEmitter(t)
+				em.EXPECT().Modifiers().Return(nil).Once()
+				if n == 0 {
+					em.EXPECT().Keymap(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ string) error { return stall(entered, disconnected)(ctx) }).Once()
+				} else {
+					em.EXPECT().Keymap(mock.Anything, mock.Anything).Return(nil).Once()
+					em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Run(func(_, code, _ uint32) { codes = append(codes, code) }).Return(nil)
+					em.EXPECT().Finish(mock.Anything).RunAndReturn(stall(entered, disconnected)).Once()
+				}
+				em.EXPECT().Close().Return(nil).Once()
+				l := &liveText{session: newSession(em)}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				result := make(chan error, 1)
 				go func() { result <- l.Set(ctx, strings.Repeat("a", max(1, n))) }()
 				synctest.Wait()
 				select {
-				case <-f.entered:
+				case <-entered:
 				default:
 					t.Fatal("sync not entered")
 				}
@@ -272,6 +380,7 @@ func TestCancelBlockedRoundtrip(t *testing.T) {
 				default:
 					t.Fatal("Set did not stop")
 				}
+				assert.Len(t, codes, 2*n)
 				assert.Equal(t, strings.Repeat("a", n), l.Typed())
 				require.Error(t, l.Set(context.Background(), ""))
 				require.NoError(t, l.Close())
