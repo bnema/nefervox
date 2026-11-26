@@ -31,7 +31,7 @@ type Config struct {
 	TypingMax time.Duration `kv:"typing.max-duration" max:"30s"`
 	// TypeDelay is the pause between typed characters (the shortest one
 	// when typing is natural).
-	TypeDelay time.Duration `kv:"type-delay" max:"100ms"`
+	TypeDelay time.Duration `kv:"type-delay" min:"0" max:"100ms"`
 	// TrailingSpace appends a space after each dictation.
 	TrailingSpace bool `kv:"trailing-space"`
 	// Position is the overlay edge: bottom or top.
