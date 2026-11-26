@@ -126,6 +126,28 @@ func TestLivePartialOutput(t *testing.T) {
 						} else {
 							require.ErrorIs(t, err, errOutput)
 						}
+						if cancel {
+							start := len(f.output)
+							n := len([]rune(l.Typed()))
+							require.NoError(t, l.Set(context.Background(), ""))
+							assert.Equal(t, "", l.Typed())
+							assert.Equal(t, n, len(f.output)-start)
+							for _, sym := range f.output[start:] {
+								assert.Equal(t, uint32(0xff08), sym)
+							}
+							return
+						}
+						if cancel {
+							start := len(f.output)
+							n := len([]rune(l.Typed()))
+							require.NoError(t, l.Set(context.Background(), ""))
+							assert.Equal(t, "", l.Typed())
+							assert.Equal(t, n, len(f.output)-start)
+							for _, sym := range f.output[start:] {
+								assert.Equal(t, uint32(0xff08), sym)
+							}
+							return
+						}
 						calls := f.calls
 						require.Error(t, l.Set(context.Background(), "again"))
 						assert.Equal(t, calls, f.calls)
@@ -163,4 +185,33 @@ func TestLiveRoundtripFailure(t *testing.T) {
 	l := &liveText{session: newSession(f)}
 	require.ErrorIs(t, l.Set(context.Background(), strings.Repeat("é", 70)), errOutput)
 	assert.Equal(t, strings.Repeat("é", 64), l.Typed())
+}
+
+func TestLiveCancelBeforeUpload(t *testing.T) {
+	f := &liveEmitter{}
+	l := &liveText{session: newSession(f)}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, l.Set(ctx, "界"), context.Canceled)
+	assert.Empty(t, f.maps)
+	assert.False(t, l.session.mapping.uploaded)
+	require.NoError(t, l.Set(context.Background(), "語界"))
+	require.Len(t, f.maps, 1)
+	assert.Equal(t, []uint32{symbol(t, '語'), symbol(t, '界')}, f.output)
+	assert.Equal(t, "語界", l.Typed())
+}
+
+func TestLiveNormalizedInput(t *testing.T) {
+	f := &liveEmitter{}
+	l := &liveText{session: newSession(f)}
+	raw := "a  b\nc "
+	normalized := domain.Normalize(raw)
+	require.NoError(t, l.Set(context.Background(), normalized))
+	assert.Equal(t, normalized, l.Typed())
+	require.NoError(t, l.Set(context.Background(), normalized+" "))
+	assert.Equal(t, normalized+" ", l.Typed())
+	// Raw input is not domain-normalized by this adapter: only controls become
+	// spaces, preserving repeated and trailing spaces supplied by its caller.
+	require.NoError(t, l.Set(context.Background(), raw))
+	assert.Equal(t, "a  b c ", l.Typed())
 }

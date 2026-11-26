@@ -12,8 +12,8 @@ import (
 var _ ports.LiveSink = Sink{}
 
 // Open starts a single-owner dictation. Set, Typed and Close must not overlap;
-// Typed may be called after Set returns, including after an error. A failed Set
-// invalidates this dictation: only Typed and Close may be used afterward.
+// Typed may be called after Set returns, including after an error. Cancellation
+// leaves it usable; after an emitter error only Typed and Close may be used.
 func (s Sink) Open(ctx context.Context) (ports.LiveText, error) {
 	session, err := openSession(ctx)
 	if err != nil {
@@ -47,10 +47,10 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 	if l.failed != nil {
 		return l.failed
 	}
-	// Planning advances the session's keymap state. As with session bursts,
-	// any failure requires Close rather than retrying a partially sent map.
+	// Only output failures invalidate the session, even if they wrap ctx.Err().
+	emitterFailed := false
 	defer func() {
-		if err != nil {
+		if emitterFailed {
 			l.failed = err
 		}
 	}()
@@ -58,29 +58,49 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 	if backspaces == 0 && insert == "" {
 		return ctx.Err()
 	}
-	chunks := l.session.mapping.plan([]rune(insert))
+	// Plan against a private map: cancellation must not commit maps that were
+	// never uploaded. Interrupted plans require a fresh upload before reuse.
+	original := l.session.mapping
+	planned := &keymapState{codes: make(map[rune]uint32), order: append([]rune(nil), original.order...), seeded: original.seeded, uploaded: original.uploaded}
+	for r, code := range original.codes {
+		planned.codes[r] = code
+	}
+	chunks := planned.plan([]rune(insert))
 	if backspaces > 0 {
 		c := chunk{keys: make([]uint32, backspaces)}
 		for i := range c.keys {
 			c.keys[i] = backspaceCode
 		}
-		if len(chunks) == 0 && !l.session.mapping.uploaded {
-			c.keymap = keymap(l.session.mapping.order)
-			l.session.mapping.uploaded = true
+		if !original.uploaded {
+			c.keymap = keymap(original.order)
 		}
 		chunks = append([]chunk{c}, chunks...)
 	}
+	// If canceled before all planned maps are sent, retain assignments but mark
+	// the map for re-upload, including when only backspaces follow.
+	complete := false
+	defer func() {
+		if !complete && !emitterFailed {
+			planned.uploaded = false
+			l.session.mapping = planned
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	out := l.session.out
 	if err := out.modifiers(); err != nil {
+		emitterFailed = true
 		return err
 	}
 	sent := 0
 	for _, c := range chunks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if c.keymap != "" {
 			if err := out.keymap(c.keymap); err != nil {
+				emitterFailed = true
 				return err
 			}
 		}
@@ -90,6 +110,7 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 			}
 			stamp := func() uint32 { return uint32(time.Since(l.session.start).Milliseconds()) }
 			if err := out.key(stamp(), code, keyPressed); err != nil {
+				emitterFailed = true
 				return err
 			}
 			// A successful press changes the field even if its release fails.
@@ -100,11 +121,13 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 			}
 			// Always release an accepted press, even if cancellation arrived during it.
 			if err := out.key(stamp(), code, keyReleased); err != nil {
+				emitterFailed = true
 				return err
 			}
 			sent++
 			if sent%flushEvery == 0 {
 				if err := out.roundtrip(); err != nil {
+					emitterFailed = true
 					return err
 				}
 			}
@@ -114,7 +137,10 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 		}
 	}
 	if err := out.roundtrip(); err != nil {
+		emitterFailed = true
 		return err
 	}
+	l.session.mapping = planned
+	complete = true
 	return ctx.Err()
 }

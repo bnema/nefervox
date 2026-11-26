@@ -59,6 +59,8 @@ type LiveSink interface {
 
 // LiveText is the text typed so far by one dictation. It only ever deletes
 // what it typed itself.
+// A Set stopped by ctx leaves the text usable; after any other Set error only
+// Typed and Close may be used.
 type LiveText interface {
 	// Set backspaces to the common prefix with text and types the rest.
 	Set(ctx context.Context, text string) error
