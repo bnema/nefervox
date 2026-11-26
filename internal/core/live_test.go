@@ -110,9 +110,6 @@ func TestLiveCancel(t *testing.T) {
 						<-ctx.Done()
 						return ctx.Err()
 					}
-					if text == "" {
-						require.NoError(t, ctx.Err())
-					}
 					return nil
 				}
 				f.s.Live = newLiveSink(t, newLiveText(t, live), nil)
@@ -143,12 +140,15 @@ func TestLiveCancel(t *testing.T) {
 						cmds <- domain.CommandCancel
 					}
 				}()
-				require.ErrorIs(t, f.s.Run(ctx, cmds), domain.ErrCanceled)
+				err := f.s.Run(ctx, cmds)
+				require.ErrorIs(t, err, domain.ErrCanceled)
 				if phase == "parent" {
 					require.Equal(t, []string{"partial"}, live.calls)
 				} else {
 					require.Equal(t, "", live.typed)
 					require.Equal(t, "", live.calls[len(live.calls)-1])
+					require.NoError(t, live.ctxErrs[len(live.ctxErrs)-1], "erase must get a live context")
+					require.NotContains(t, err.Error(), "erase dictated text")
 				}
 				require.True(t, live.closed)
 			})
@@ -195,9 +195,7 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 func TestLiveEraseInterruptedByParent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		parent, cancel := context.WithCancel(context.Background())
-		f := &liveRecord{hook: func(ctx context.Context, text string) error {
-			require.Equal(t, "", text)
-			require.NoError(t, ctx.Err())
+		f := &liveRecord{hook: func(ctx context.Context, _ string) error {
 			cancel()
 			<-ctx.Done()
 			return ctx.Err()
@@ -207,6 +205,7 @@ func TestLiveEraseInterruptedByParent(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorContains(t, err, "erase dictated text:")
 		require.Equal(t, []string{""}, f.calls)
+		require.NoError(t, f.ctxErrs[0], "erase must start with a live context")
 		require.True(t, f.closed)
 	})
 }

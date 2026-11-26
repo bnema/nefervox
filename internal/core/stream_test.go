@@ -29,11 +29,12 @@ func TestStreamFinal(t *testing.T) {
 			stopped := make(chan struct{})
 			f.rec.EXPECT().Stop().Run(func() { close(stopped) }).Return(f.audio(), nil)
 			joined := make(chan struct{})
+			var gotLang string
 			f.s.Streamer = streamFunc(func(ctx context.Context, r io.Reader, lang string, update func(string)) (string, error) {
 				defer close(joined)
 				<-stopped
 				_, _ = io.ReadAll(r)
-				require.Equal(t, "fr", lang)
+				gotLang = lang
 				update("not inserted")
 				return text, nil
 			})
@@ -53,6 +54,7 @@ func TestStreamFinal(t *testing.T) {
 			default:
 				t.Fatal("stream not joined")
 			}
+			require.Equal(t, "fr", gotLang)
 		})
 	}
 }
@@ -112,15 +114,19 @@ func TestStreamFallback(t *testing.T) {
 					return "", errors.New("stream failed")
 				})
 				f.s.Timeout = 60 * time.Second
+				var remaining time.Duration
+				var hasDeadline bool
 				f.stt.EXPECT().Transcribe(mock.Anything, audio, "").RunAndReturn(func(ctx context.Context, _ domain.Audio, _ string) (string, error) {
-					deadline, ok := ctx.Deadline()
-					require.True(t, ok)
-					require.Equal(t, 233*time.Second, time.Until(deadline))
+					var deadline time.Time
+					deadline, hasDeadline = ctx.Deadline()
+					remaining = time.Until(deadline)
 					return "fallback", nil
 				})
 				f.sink.EXPECT().Insert(mock.Anything, "fallback").Return(nil)
 				start := time.Now()
 				require.NoError(t, f.s.Run(context.Background(), toggled()))
+				require.True(t, hasDeadline)
+				require.Equal(t, 233*time.Second, remaining)
 				if timeout {
 					require.Equal(t, 60*time.Second, time.Since(start))
 				}

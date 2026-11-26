@@ -124,8 +124,9 @@ func TestFocusSurvivesStreamFallback(t *testing.T) {
 			return "", errors.New("stream failed")
 		})
 		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("full final", nil)
-		live.hook = func(ctx context.Context, text string) error {
-			require.NoError(t, watch.ctx.Err())
+		var watchErrs []error
+		live.hook = func(ctx context.Context, _ string) error {
+			watchErrs = append(watchErrs, watch.ctx.Err())
 			close(watch.changed)
 			<-ctx.Done()
 			return ctx.Err()
@@ -133,6 +134,7 @@ func TestFocusSurvivesStreamFallback(t *testing.T) {
 		f.fb.EXPECT().Insert(mock.Anything, "full final").Return(nil)
 		require.ErrorContains(t, f.s.Run(context.Background(), toggled()), "focus changed, text copied to clipboard")
 		require.Equal(t, []string{"full final"}, live.calls)
+		require.Equal(t, []error{nil}, watchErrs, "focus watch must outlive the stream fallback")
 		require.True(t, watch.closed)
 		require.ErrorIs(t, watch.ctx.Err(), context.Canceled)
 	})
@@ -151,10 +153,9 @@ func TestFocusChangeInterruptsCleanupErase(t *testing.T) {
 			<-ctx.Done()
 			return "", ctx.Err()
 		})
-		live.hook = func(ctx context.Context, text string) error {
-			require.Equal(t, "", text)
-			require.NoError(t, watch.ctx.Err())
-			require.NoError(t, ctx.Err())
+		var watchErrs []error
+		live.hook = func(ctx context.Context, _ string) error {
+			watchErrs = append(watchErrs, watch.ctx.Err())
 			close(watch.changed)
 			<-ctx.Done()
 			return ctx.Err()
@@ -165,6 +166,8 @@ func TestFocusChangeInterruptsCleanupErase(t *testing.T) {
 		require.ErrorIs(t, err, domain.ErrCanceled)
 		require.ErrorContains(t, err, "erase dictated text:")
 		require.Equal(t, []string{""}, live.calls)
+		require.Equal(t, []error{nil}, watchErrs, "focus watch must outlive the erase start")
+		require.NoError(t, live.ctxErrs[0], "erase must start with a live context")
 		require.True(t, watch.closed)
 		require.True(t, live.closed)
 	})
