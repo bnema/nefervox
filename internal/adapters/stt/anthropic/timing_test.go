@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -129,6 +130,55 @@ func TestTranscribeQuietDurationGate(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A transcript that never settles still reaches CloseStream at the drain
+// bound: max(30s, audio duration) after the upload.
+func TestDrainBoundFinalizesChangingTranscript(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var closedAt time.Time
+		url, client := pipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, nil)
+			if !assert.NoError(t, err) {
+				return
+			}
+			defer func() { _ = c.CloseNow() }() // best-effort teardown; the peer may have closed first
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			go func() {
+				// A new interim every 5s keeps the 8s quiet wait from ending.
+				tick := time.NewTicker(5 * time.Second)
+				defer tick.Stop()
+				for i := 0; ; i++ {
+					select {
+					case <-ctx.Done():
+						return
+					case <-tick.C:
+					}
+					if c.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"type":"TranscriptText","data":"t%d"}`, i))) != nil {
+						return
+					}
+				}
+			}()
+			for {
+				_, b, err := c.Read(r.Context())
+				if err != nil {
+					return
+				}
+				if bytes.Contains(b, []byte("CloseStream")) {
+					closedAt = time.Now()
+					cancel()
+					_ = c.Close(websocket.StatusNormalClosure, "")
+					return
+				}
+			}
+		}))
+		start := time.Now()
+		_, err := (&Transcriber{Credentials: credentials(t), URL: url, Client: client}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV(make([]byte, 121*32000))}, "")
+		require.NoError(t, err)
+		require.False(t, closedAt.IsZero(), "CloseStream missing")
+		assert.Equal(t, 121*time.Second, closedAt.Sub(start))
+	})
 }
 
 func TestNormalCloseBeforeEndOfAudioFails(t *testing.T) {
