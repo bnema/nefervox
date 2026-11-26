@@ -132,6 +132,18 @@ func writeKind(w connWrite) string {
 	}
 }
 
+// offsets lists when each write of kind happened, relative to the first
+// write. Call it after run returns.
+func offsets(writes []connWrite, kind string) []time.Duration {
+	var out []time.Duration
+	for _, w := range writes {
+		if writeKind(w) == kind {
+			out = append(out, w.at.Sub(writes[0].at))
+		}
+	}
+	return out
+}
+
 // firstSent returns when kind was first written, or ok false.
 func firstSent(mu *sync.Mutex, writes *[]connWrite, kind string) (at time.Time, ok bool) {
 	mu.Lock()

@@ -76,19 +76,15 @@ func TestQuietBeforeCloseStream(t *testing.T) {
 		at, sent := firstSent(&mu, &writes, "CloseStream")
 		require.True(t, sent, "CloseStream missing after 8s of quiet")
 		assert.Equal(t, 8*time.Second, at.Sub(last))
-		// The 8s keepalive ticker keeps running while waiting for quiet.
-		mu.Lock()
-		var alive []time.Duration
-		for _, w := range writes {
-			if writeKind(w) == "KeepAlive" {
-				alive = append(alive, w.at.Sub(writes[0].at))
-			}
-		}
-		mu.Unlock()
-		assert.Equal(t, []time.Duration{0, 8 * time.Second, 16 * time.Second}, alive, "keepalives during the quiet wait")
 		close(input)
 		res := <-done
 		require.NoError(t, res.err)
+		// The 8s keepalive proves the ticker runs during the quiet wait; at 16s
+		// the ticker and the quiet timer fire together, so either loop sends it.
+		alive := offsets(writes, "KeepAlive")
+		require.GreaterOrEqual(t, len(alive), 2, "keepalives at start and during the quiet wait")
+		assert.Equal(t, []time.Duration{0, 8 * time.Second}, alive[:2], "keepalive during the quiet wait")
+		assert.Len(t, offsets(writes, "CloseStream"), 1, "CloseStream sent once")
 		assert.Equal(t, "one two three", res.text)
 	})
 }
@@ -267,8 +263,11 @@ func TestWriteFailureStopsBlockedReader(t *testing.T) {
 		c := newConn(t)
 		readsBlock(c)
 		c.EXPECT().Write(mock.Anything, websocket.MessageText, []byte(keepAliveMsg)).Return(errors.New("broken pipe")).Once()
-		c.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		var mu sync.Mutex
+		var writes []connWrite
+		c.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).Run(capture(&mu, &writes)).Return(nil)
 		_, err := (&Transcriber{}).run(context.Background(), c, bytes.NewReader(nil), nil, 0)
+		assert.Empty(t, writes, "no write after the failed one")
 		require.Error(t, err)
 		assert.NotErrorIs(t, err, context.Canceled)
 		assert.ErrorContains(t, err, "broken pipe")
