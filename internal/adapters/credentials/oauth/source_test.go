@@ -3,7 +3,6 @@ package oauth
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -62,30 +61,10 @@ func TestSourceSaveFailureIsReported(t *testing.T) {
 	assert.ErrorContains(t, err, "disk full")
 }
 
-func TestSourceFallsBack(t *testing.T) {
-	store := portsmocks.NewMockCredentialStore(t)
-	store.EXPECT().Get("chatgpt").Return(domain.StoredCredential{}, domain.ErrNotLoggedIn)
-	fb := portsmocks.NewMockCredentialSource(t)
-	fb.EXPECT().Credential(mock.Anything).Return(domain.Credential{AccessToken: "zut"}, nil)
-	c, err := (&Source{Store: store, Provider: "chatgpt", Fallback: fb}).Credential(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, "zut", c.AccessToken)
-}
-
 func TestSourceWithoutLogin(t *testing.T) {
 	store := portsmocks.NewMockCredentialStore(t)
 	store.EXPECT().Get("chatgpt").Return(domain.StoredCredential{}, domain.ErrNotLoggedIn)
 	_, err := (&Source{Store: store, Provider: "chatgpt"}).Credential(context.Background())
-	assert.ErrorIs(t, err, domain.ErrUnauthorized)
-	assert.ErrorContains(t, err, "nefervox login chatgpt")
-}
-
-func TestSourceWithoutAnyLoginPointsToNefervox(t *testing.T) {
-	store := portsmocks.NewMockCredentialStore(t)
-	store.EXPECT().Get("chatgpt").Return(domain.StoredCredential{}, domain.ErrNotLoggedIn)
-	fallback := portsmocks.NewMockCredentialSource(t)
-	fallback.EXPECT().Credential(mock.Anything).Return(domain.Credential{}, fmt.Errorf("%w: no zut login", domain.ErrUnauthorized))
-	_, err := (&Source{Store: store, Provider: "chatgpt", Fallback: fallback}).Credential(context.Background())
 	assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
 	assert.ErrorContains(t, err, "nefervox login chatgpt")
 }

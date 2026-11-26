@@ -47,3 +47,28 @@ func TestUnknownProvider(t *testing.T) {
 	_, err := Lookup("nope")
 	assert.ErrorContains(t, err, "chatgpt, openai")
 }
+
+func TestChatGPTRequiresOwnLogin(t *testing.T) {
+	for _, credential := range []domain.StoredCredential{{}, {APIKey: "not-oauth"}} {
+		store := portsmocks.NewMockCredentialStore(t)
+		store.EXPECT().Get("chatgpt").Return(credential, nil).Once()
+		transcriber, err := Providers["chatgpt"].New(Deps{Store: store})
+		assert.Nil(t, transcriber)
+		assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
+		assert.ErrorContains(t, err, "nefervox login chatgpt")
+	}
+	store := portsmocks.NewMockCredentialStore(t)
+	store.EXPECT().Get("chatgpt").Return(domain.StoredCredential{}, domain.ErrNotLoggedIn).Once()
+	transcriber, err := Providers["chatgpt"].New(Deps{Store: store})
+	assert.Nil(t, transcriber)
+	assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
+	assert.ErrorContains(t, err, "nefervox login chatgpt")
+}
+
+func TestChatGPTStoredLoginIsCheckedOffline(t *testing.T) {
+	store := portsmocks.NewMockCredentialStore(t)
+	store.EXPECT().Get("chatgpt").Return(domain.StoredCredential{OAuth: &domain.OAuthToken{AccessToken: "token"}}, nil).Once()
+	transcriber, err := Providers["chatgpt"].New(Deps{Store: store})
+	require.NoError(t, err)
+	assert.NotNil(t, transcriber)
+}

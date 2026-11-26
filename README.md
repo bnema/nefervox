@@ -31,10 +31,12 @@ Logs: `~/.local/state/nefervox/nefervox.log` (never the transcript).
 
 ## Providers
 
-| Name | `nefervox login` | Without a login | Notes |
-|---|---|---|---|
-| `chatgpt` (default) | ChatGPT account in the browser (Codex OAuth, callback on `localhost:1455`) | zut's ChatGPT login (`~/.local/state/zut/auth.json`) | ChatGPT's private dictation endpoint; OpenAI keeps audio 30 days. |
-| `openai` | API key, typed without echo | `$OPENAI_API_KEY` (name set by `openai.api-key-env`), which wins over the stored key | `/audio/transcriptions`; any compatible endpoint through `openai.base-url`. |
+| Name | `nefervox login` | Notes |
+|---|---|---|
+| `chatgpt` (default) | ChatGPT account in the browser (Codex OAuth, callback on `localhost:1455`) | ChatGPT's private dictation endpoint; OpenAI keeps audio 30 days. |
+| `openai` | API key, typed without echo | `/audio/transcriptions`; any compatible endpoint through `openai.base-url`. |
+
+ChatGPT requires `nefervox login chatgpt`. OpenAI also accepts `$OPENAI_API_KEY` (name set by `openai.api-key-env`), which takes precedence over the stored key.
 
 Logins live in `~/.local/state/nefervox/auth.json` (mode 0600). Expired OAuth tokens are refreshed and saved before use.
 

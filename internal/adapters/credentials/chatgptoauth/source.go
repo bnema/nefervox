@@ -15,13 +15,11 @@ type Source struct {
 	Store    ports.CredentialStore
 	Provider string
 	Client   Client
-	// Fallback serves when no login is stored (zut's login, for example).
-	Fallback ports.CredentialSource
 	mu       sync.Mutex
 }
 
 func (s *Source) generic() *oauth.Source {
-	return &oauth.Source{Store: s.Store, Provider: s.Provider, Client: s.Client.generic(), Fallback: s.Fallback}
+	return &oauth.Source{Store: s.Store, Provider: s.Provider, Client: s.Client.generic()}
 }
 func (s *Source) LoggedIn() error { return s.generic().LoggedIn() }
 func (s *Source) Credential(ctx context.Context) (domain.Credential, error) {

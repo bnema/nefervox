@@ -221,9 +221,6 @@ func listProviders(cfg *config.Config) error {
 	store := filestore.New()
 	for _, n := range stt.Names() {
 		state := "not logged in"
-		if fb := stt.Providers[n].Fallback; fb != "" {
-			state += ", uses " + fb
-		}
 		if _, err := store.Get(n); err == nil {
 			state = "logged in"
 		} else if !errors.Is(err, domain.ErrNotLoggedIn) {

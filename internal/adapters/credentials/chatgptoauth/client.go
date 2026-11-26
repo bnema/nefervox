@@ -20,7 +20,7 @@ var Provider = oauth.Provider{
 	AuthURL: "https://auth.openai.com/oauth/authorize", TokenURL: "https://auth.openai.com/oauth/token",
 	ClientID: clientID, Scopes: "openid profile email offline_access",
 	RedirectHost: "localhost", RedirectPort: "1455", RedirectPath: "/auth/callback",
-	DisplayName: "ChatGPT", ListenerHint: " (is another Codex/zut login running?)",
+	DisplayName: "ChatGPT", ListenerHint: " (is another Codex login running?)",
 	ExtraAuthorizeArgs: map[string]string{"id_token_add_organizations": "true", "codex_cli_simplified_flow": "true", "originator": "zot"},
 	ProcessToken:       func(t *domain.OAuthToken) { t.AccountID = AccountID(t.IDToken) },
 }

@@ -14,7 +14,6 @@ import (
 	"bnema.dev/nefervox/internal/adapters/config"
 	"bnema.dev/nefervox/internal/adapters/credentials/apikey"
 	"bnema.dev/nefervox/internal/adapters/credentials/chatgptoauth"
-	"bnema.dev/nefervox/internal/adapters/credentials/zutauth"
 	"bnema.dev/nefervox/internal/adapters/stt/chatgpt"
 	"bnema.dev/nefervox/internal/adapters/stt/openai"
 	"bnema.dev/nefervox/internal/domain"
@@ -34,10 +33,8 @@ type Deps struct {
 type Provider struct {
 	// LoginKind describes how `nefervox login <name>` authenticates.
 	LoginKind string
-	// Fallback describes credentials used without a nefervox login.
-	Fallback string
-	New      func(d Deps) (ports.Transcriber, error)
-	Login    func(d Deps) ports.Authenticator
+	New       func(d Deps) (ports.Transcriber, error)
+	Login     func(d Deps) ports.Authenticator
 }
 
 // Providers maps a config name (provider = <name>) to its provider. The
@@ -45,14 +42,11 @@ type Provider struct {
 var Providers = map[string]Provider{
 	"chatgpt": {
 		LoginKind: "ChatGPT account (browser)",
-		Fallback:  "zut's login",
 		New: func(d Deps) (ports.Transcriber, error) {
-			// A zut login works until nefervox has its own.
-			zut := zutauth.New()
-			src := &chatgptoauth.Source{Store: d.Store, Provider: "chatgpt", Fallback: zut}
+			src := &chatgptoauth.Source{Store: d.Store, Provider: "chatgpt"}
 			// Report a missing login before the user dictates. Offline: a
 			// refresh would delay the recording.
-			if err := src.LoggedIn(); err != nil && zut.LoggedIn() != nil {
+			if err := src.LoggedIn(); err != nil {
 				return nil, err
 			}
 			return &chatgpt.Transcriber{Credentials: src}, nil
@@ -63,7 +57,6 @@ var Providers = map[string]Provider{
 	},
 	"openai": {
 		LoginKind: "API key",
-		Fallback:  "$OPENAI_API_KEY",
 		New: func(d Deps) (ports.Transcriber, error) {
 			key, err := apiKey(d, "openai")
 			if err != nil {
