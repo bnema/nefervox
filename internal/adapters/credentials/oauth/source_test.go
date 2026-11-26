@@ -19,7 +19,9 @@ import (
 
 func tokenServer(t *testing.T, form *url.Values, body string, status int) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, r.ParseForm())
+		if !assert.NoError(t, r.ParseForm()) {
+			return
+		}
 		*form = r.PostForm
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)

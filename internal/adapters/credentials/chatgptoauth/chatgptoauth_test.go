@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/nefervox/internal/adapters/credentials/oauth"
 	"bnema.dev/nefervox/internal/domain"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 	"github.com/stretchr/testify/assert"
@@ -72,7 +73,7 @@ func TestLoginStoresToken(t *testing.T) {
 		return c.OAuth.AccessToken == "a" && c.OAuth.RefreshToken == "r" && c.OAuth.AccountID == "acc" && !c.OAuth.Expiry.IsZero()
 	})).Return(nil)
 
-	l := &Login{Store: store, Provider: "chatgpt", Client: Client{TokenURL: srv.URL}, Addr: "127.0.0.1:0",
+	l := &oauth.Login{Store: store, Provider: "chatgpt", Client: oauth.Client{Provider: Provider, TokenURL: srv.URL}, Addr: "127.0.0.1:0",
 		OpenBrowser: browser(t, false), Out: io.Discard, Timeout: 5 * time.Second}
 	require.NoError(t, l.Login(context.Background()))
 	assert.Equal(t, "authorization_code", form.Get("grant_type"))
@@ -86,14 +87,14 @@ func TestLoginIgnoresForgedState(t *testing.T) {
 	srv := tokenServer(t, &form, `{"access_token":"a","expires_in":3600}`, 200)
 	store := portsmocks.NewMockCredentialStore(t)
 	store.EXPECT().Put("chatgpt", mock.Anything).Return(nil)
-	l := &Login{Store: store, Provider: "chatgpt", Client: Client{TokenURL: srv.URL}, Addr: "127.0.0.1:0",
+	l := &oauth.Login{Store: store, Provider: "chatgpt", Client: oauth.Client{Provider: Provider, TokenURL: srv.URL}, Addr: "127.0.0.1:0",
 		OpenBrowser: browser(t, true), Out: io.Discard, Timeout: 5 * time.Second}
 	require.NoError(t, l.Login(context.Background()))
 	assert.Equal(t, "the-code", form.Get("code"))
 }
 
 func TestWireCompatibility(t *testing.T) {
-	c := Client{}
+	c := oauth.Client{Provider: Provider}
 	expected := url.Values{
 		"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {"http://localhost:1455/auth/callback"},
 		"scope": {"openid profile email offline_access"}, "code_challenge": {"challenge"}, "code_challenge_method": {"S256"}, "state": {"state"},
@@ -104,7 +105,9 @@ func TestWireCompatibility(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
+		if !assert.NoError(t, err) {
+			return
+		}
 		assert.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"))
 		fields := url.Values{"client_id": {clientID}}
 		if calls == 0 {
@@ -122,7 +125,7 @@ func TestWireCompatibility(t *testing.T) {
 	}))
 	defer srv.Close()
 	c.TokenURL = srv.URL
-	_, err := c.Exchange(context.Background(), "code", "verifier", "http://localhost:1455/auth/callback")
+	_, err := c.Exchange(context.Background(), "code", "verifier", "http://localhost:1455/auth/callback", "state")
 	require.NoError(t, err)
 	_, err = c.Refresh(context.Background(), domain.OAuthToken{RefreshToken: "refresh"})
 	require.NoError(t, err)

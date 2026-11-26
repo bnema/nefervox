@@ -62,19 +62,15 @@ func (c Client) AuthorizeURL(redirect, challenge, state string) string {
 	return base + "?" + q.Encode()
 }
 
-// Exchange swaps an authorization code for a token. Optional state overrides
-// the verifier when StateInTokenRequest is enabled.
-func (c Client) Exchange(ctx context.Context, code, verifier, redirect string, state ...string) (domain.OAuthToken, error) {
+// Exchange swaps an authorization code for a token. state is sent with it
+// when StateInTokenRequest is enabled.
+func (c Client) Exchange(ctx context.Context, code, verifier, redirect, state string) (domain.OAuthToken, error) {
 	form := url.Values{
 		"grant_type": {"authorization_code"}, "client_id": {c.Provider.ClientID},
 		"code": {code}, "redirect_uri": {redirect}, "code_verifier": {verifier},
 	}
 	if c.Provider.StateInTokenRequest {
-		value := verifier
-		if len(state) > 0 {
-			value = state[0]
-		}
-		form.Set("state", value)
+		form.Set("state", state)
 	}
 	return c.token(ctx, form)
 }

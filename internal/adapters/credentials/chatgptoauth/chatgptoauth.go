@@ -2,12 +2,9 @@
 package chatgptoauth
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
-	"net/http"
 	"strings"
-	"time"
 
 	"bnema.dev/nefervox/internal/adapters/credentials/oauth"
 	"bnema.dev/nefervox/internal/domain"
@@ -21,28 +18,12 @@ var Provider = oauth.Provider{
 	ClientID: clientID, Scopes: "openid profile email offline_access",
 	RedirectHost: "localhost", RedirectPort: "1455", RedirectPath: "/auth/callback",
 	DisplayName: "ChatGPT", ListenerHint: " (is another Codex login running?)",
-	ExtraAuthorizeArgs: map[string]string{"id_token_add_organizations": "true", "codex_cli_simplified_flow": "true", "originator": "zot"},
-	ProcessToken:       func(t *domain.OAuthToken) { t.AccountID = AccountID(t.IDToken) },
-}
-
-// Client preserves the ChatGPT client configuration API; zero uses production.
-type Client struct {
-	AuthURL, TokenURL string
-	HTTP              *http.Client
-	Now               func() time.Time
-}
-
-func (c Client) generic() oauth.Client {
-	return oauth.Client{Provider: Provider, AuthURL: c.AuthURL, TokenURL: c.TokenURL, HTTP: c.HTTP, Now: c.Now}
-}
-func (c Client) AuthorizeURL(redirect, challenge, state string) string {
-	return c.generic().AuthorizeURL(redirect, challenge, state)
-}
-func (c Client) Exchange(ctx context.Context, code, verifier, redirect string) (domain.OAuthToken, error) {
-	return c.generic().Exchange(ctx, code, verifier, redirect)
-}
-func (c Client) Refresh(ctx context.Context, old domain.OAuthToken) (domain.OAuthToken, error) {
-	return c.generic().Refresh(ctx, old)
+	ExtraAuthorizeArgs: map[string]string{
+		"id_token_add_organizations": "true", "codex_cli_simplified_flow": "true",
+		// The registered Codex flow expects this legacy originator value.
+		"originator": "zot",
+	},
+	ProcessToken: func(t *domain.OAuthToken) { t.AccountID = AccountID(t.IDToken) },
 }
 
 // AccountID reads the chatgpt_account_id claim of an id_token JWT. It does

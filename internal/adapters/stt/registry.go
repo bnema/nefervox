@@ -15,6 +15,7 @@ import (
 	"bnema.dev/nefervox/internal/adapters/credentials/anthropicoauth"
 	"bnema.dev/nefervox/internal/adapters/credentials/apikey"
 	"bnema.dev/nefervox/internal/adapters/credentials/chatgptoauth"
+	"bnema.dev/nefervox/internal/adapters/credentials/oauth"
 	"bnema.dev/nefervox/internal/adapters/stt/anthropic"
 	"bnema.dev/nefervox/internal/adapters/stt/chatgpt"
 	"bnema.dev/nefervox/internal/adapters/stt/openai"
@@ -45,20 +46,20 @@ var Providers = map[string]Provider{
 	"anthropic": {
 		LoginKind: "Claude Pro/Max account (browser)",
 		New: func(d Deps) (ports.Transcriber, error) {
-			src := &anthropicoauth.Source{Store: d.Store}
+			src := &oauth.Source{Store: d.Store, Provider: "anthropic", Client: oauth.Client{Provider: anthropicoauth.Provider}}
 			if err := src.LoggedIn(); err != nil {
 				return nil, err
 			}
 			return &anthropic.Transcriber{Credentials: src}, nil
 		},
 		Login: func(d Deps) ports.Authenticator {
-			return &anthropicoauth.Login{Store: d.Store, OpenBrowser: d.OpenBrowser, Out: d.Out}
+			return &oauth.Login{Store: d.Store, Provider: "anthropic", Client: oauth.Client{Provider: anthropicoauth.Provider}, OpenBrowser: d.OpenBrowser, Out: d.Out}
 		},
 	},
 	"chatgpt": {
 		LoginKind: "ChatGPT account (browser)",
 		New: func(d Deps) (ports.Transcriber, error) {
-			src := &chatgptoauth.Source{Store: d.Store, Provider: "chatgpt"}
+			src := &oauth.Source{Store: d.Store, Provider: "chatgpt", Client: oauth.Client{Provider: chatgptoauth.Provider}}
 			// Report a missing login before the user dictates. Offline: a
 			// refresh would delay the recording.
 			if err := src.LoggedIn(); err != nil {
@@ -67,7 +68,7 @@ var Providers = map[string]Provider{
 			return &chatgpt.Transcriber{Credentials: src}, nil
 		},
 		Login: func(d Deps) ports.Authenticator {
-			return &chatgptoauth.Login{Store: d.Store, Provider: "chatgpt", OpenBrowser: d.OpenBrowser, Out: d.Out}
+			return &oauth.Login{Store: d.Store, Provider: "chatgpt", Client: oauth.Client{Provider: chatgptoauth.Provider}, OpenBrowser: d.OpenBrowser, Out: d.Out}
 		},
 	},
 	"openai": {

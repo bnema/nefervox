@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"bnema.dev/nefervox/internal/adapters/credentials/oauth"
 	"bnema.dev/nefervox/internal/domain"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 	"github.com/stretchr/testify/assert"
@@ -21,8 +22,7 @@ import (
 
 func TestProviderAndAuthorizeURL(t *testing.T) {
 	assert.Equal(t, "https://platform.claude.com/v1/oauth/token", Provider.TokenURL)
-	assert.Equal(t, "localhost:53692", DefaultAddr)
-	link := (Client{}).AuthorizeURL("http://localhost:53692/callback", "challenge", "verifier")
+	link := (oauth.Client{Provider: Provider}).AuthorizeURL("http://localhost:53692/callback", "challenge", "verifier")
 	expected := url.Values{"response_type": {"code"}, "client_id": {clientID}, "redirect_uri": {"http://localhost:53692/callback"}, "scope": {"org:create_api_key user:profile user:inference"}, "code_challenge": {"challenge"}, "code_challenge_method": {"S256"}, "state": {"verifier"}, "code": {"true"}}
 	assert.Equal(t, "https://claude.ai/oauth/authorize?"+expected.Encode(), link)
 }
@@ -34,7 +34,9 @@ func TestLoginAndRefreshWire(t *testing.T) {
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		assert.Equal(t, "application/json", r.Header.Get("Accept"))
 		fields := map[string]string{}
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&fields))
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields)) {
+			return
+		}
 		if calls == 0 {
 			assert.Equal(t, map[string]string{"grant_type": "authorization_code", "client_id": clientID, "code": "code#unchanged", "redirect_uri": redirect, "code_verifier": state, "state": state}, fields)
 			_, _ = io.WriteString(w, `{"access_token":"access","refresh_token":"refresh","expires_in":3600}`)
@@ -49,7 +51,7 @@ func TestLoginAndRefreshWire(t *testing.T) {
 	store.EXPECT().Put("anthropic", mock.MatchedBy(func(c domain.StoredCredential) bool {
 		return c.OAuth != nil && c.OAuth.AccessToken == "access" && c.OAuth.AccountID == "" && !c.OAuth.Expiry.IsZero()
 	})).Return(nil).Once()
-	login := &Login{Store: store, Client: Client{TokenURL: srv.URL}, Addr: "127.0.0.1:0", Out: io.Discard, Timeout: 5 * time.Second}
+	login := &oauth.Login{Store: store, Provider: "anthropic", Client: oauth.Client{Provider: Provider, TokenURL: srv.URL}, Addr: "127.0.0.1:0", Out: io.Discard, Timeout: 5 * time.Second}
 	login.OpenBrowser = func(link string) error {
 		u, err := url.Parse(link)
 		require.NoError(t, err)
@@ -78,7 +80,7 @@ func TestLoginAndRefreshWire(t *testing.T) {
 	store.EXPECT().Put("anthropic", mock.MatchedBy(func(c domain.StoredCredential) bool {
 		return c.OAuth.AccessToken == "new" && c.OAuth.RefreshToken == "rotated" && c.OAuth.AccountID == ""
 	})).Return(nil).Once()
-	credential, err := (&Source{Store: store, Client: Client{TokenURL: srv.URL}}).Credential(context.Background())
+	credential, err := (&oauth.Source{Store: store, Provider: "anthropic", Client: oauth.Client{Provider: Provider, TokenURL: srv.URL}}).Credential(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, domain.Credential{AccessToken: "new"}, credential)
 	assert.Equal(t, 2, calls)
@@ -87,7 +89,7 @@ func TestLoginAndRefreshWire(t *testing.T) {
 func TestSourceRequiresOwnLogin(t *testing.T) {
 	store := portsmocks.NewMockCredentialStore(t)
 	store.EXPECT().Get("anthropic").Return(domain.StoredCredential{}, domain.ErrNotLoggedIn).Twice()
-	src := &Source{Store: store}
+	src := &oauth.Source{Store: store, Provider: "anthropic", Client: oauth.Client{Provider: Provider}}
 	assert.ErrorIs(t, src.LoggedIn(), domain.ErrNotLoggedIn)
 	_, err := src.Credential(context.Background())
 	assert.ErrorIs(t, err, domain.ErrNotLoggedIn)

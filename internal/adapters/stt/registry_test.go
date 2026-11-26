@@ -7,6 +7,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"bnema.dev/nefervox/internal/adapters/config"
+	"bnema.dev/nefervox/internal/adapters/credentials/anthropicoauth"
+	"bnema.dev/nefervox/internal/adapters/credentials/chatgptoauth"
+	"bnema.dev/nefervox/internal/adapters/credentials/oauth"
+	"bnema.dev/nefervox/internal/adapters/stt/anthropic"
+	"bnema.dev/nefervox/internal/adapters/stt/chatgpt"
 	"bnema.dev/nefervox/internal/domain"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 )
@@ -85,6 +90,34 @@ func TestAnthropicLoginCheckedOffline(t *testing.T) {
 			assert.Nil(t, tr)
 			assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
 			assert.ErrorContains(t, err, "nefervox login anthropic")
+		}
+	}
+}
+
+func TestOAuthProvidersUseGenericLoginAndSource(t *testing.T) {
+	providers := map[string]oauth.Provider{"anthropic": anthropicoauth.Provider, "chatgpt": chatgptoauth.Provider}
+	for name, provider := range providers {
+		store := portsmocks.NewMockCredentialStore(t)
+		login, ok := Providers[name].Login(Deps{Store: store}).(*oauth.Login)
+		if assert.True(t, ok, name) {
+			assert.Equal(t, name, login.Provider)
+			assert.Equal(t, provider.ClientID, login.Client.Provider.ClientID)
+			assert.Same(t, store, login.Store)
+		}
+		store.EXPECT().Get(name).Return(domain.StoredCredential{OAuth: &domain.OAuthToken{AccessToken: "a"}}, nil).Once()
+		transcriber, err := Providers[name].New(Deps{Store: store})
+		require.NoError(t, err, name)
+		var src any
+		switch tr := transcriber.(type) {
+		case *anthropic.Transcriber:
+			src = tr.Credentials
+		case *chatgpt.Transcriber:
+			src = tr.Credentials
+		}
+		source, ok := src.(*oauth.Source)
+		if assert.True(t, ok, name) {
+			assert.Equal(t, name, source.Provider)
+			assert.Equal(t, provider.ClientID, source.Client.Provider.ClientID)
 		}
 	}
 }

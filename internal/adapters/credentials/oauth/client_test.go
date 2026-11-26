@@ -24,10 +24,14 @@ func TestTokenEncodingAndState(t *testing.T) {
 					fields := map[string]string{}
 					if jsonBody {
 						assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
-						require.NoError(t, json.NewDecoder(r.Body).Decode(&fields))
+						if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&fields)) {
+							return
+						}
 					} else {
 						assert.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"))
-						require.NoError(t, r.ParseForm())
+						if !assert.NoError(t, r.ParseForm()) {
+							return
+						}
 						for k := range r.PostForm {
 							fields[k] = r.PostForm.Get(k)
 						}
