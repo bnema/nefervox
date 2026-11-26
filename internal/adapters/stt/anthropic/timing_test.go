@@ -3,6 +3,8 @@ package anthropic
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"testing"
 	"testing/synctest"
@@ -126,4 +128,27 @@ func TestTranscribeQuietDurationGate(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestNormalCloseBeforeEndOfAudioFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &connRecord{input: make(chan string, 1)}
+		r.input <- `{"type":"TranscriptText","data":"partial"}`
+		close(r.input)
+		pr, pw := io.Pipe() // audio never ends: the upload is still running
+		defer func() { _ = pw.Close() }()
+		_, err := (&Transcriber{}).run(context.Background(), newConn(t, r), pr, nil, 0)
+		assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	})
+}
+
+func TestWriteFailureStopsBlockedReader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &connRecord{input: make(chan string)} // Read blocks until ctx is done
+		r.hook = func(context.Context, string, int) error { return errors.New("broken pipe") }
+		_, err := (&Transcriber{}).run(context.Background(), newConn(t, r), bytes.NewReader(nil), nil, 0)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, context.Canceled)
+		assert.ErrorContains(t, err, "broken pipe")
+	})
 }

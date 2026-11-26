@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -91,7 +92,7 @@ func (t *Transcriber) stream(ctx context.Context, pcm io.Reader, language string
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("anthropic: WebSocket connection failed")
+		return "", fmt.Errorf("anthropic: WebSocket connection failed: %w", err)
 	}
 	return t.run(ctx, c, pcm, update, quiet)
 }
@@ -112,6 +113,9 @@ func (t *Transcriber) run(parent context.Context, c VoiceConn, pcm io.Reader, ca
 	done := make(chan struct{})
 	exited := make(chan struct{})
 	var finalCtx context.Context
+	// closeSent is set just before the CloseStream write: a normal close racing
+	// that write is a legitimate end, one before it truncates the transcript.
+	var closeSent atomic.Bool
 	var mu sync.Mutex
 	lastChange := time.Now()
 	changed := make(chan struct{}, 1)
@@ -144,14 +148,32 @@ func (t *Transcriber) run(parent context.Context, c VoiceConn, pcm io.Reader, ca
 		if finalCtx != nil && finalCtx.Err() == context.DeadlineExceeded {
 			return "", fmt.Errorf("anthropic: timed out waiting for final transcript")
 		}
+		if readErr == nil && !closeSent.Load() {
+			return "", fmt.Errorf("anthropic: WebSocket closed before the end of audio: %w", io.ErrUnexpectedEOF)
+		}
 		return text, readErr
 	}
 	write := func(wctx context.Context, typ websocket.MessageType, b []byte) error {
 		return c.Write(wctx, typ, b)
 	}
-	failWrite := func() (string, error) {
-		// coder/websocket closes the connection on write failure, waking Read.
-		// Do not cancel first: a normal close already being read owns its transcript.
+	failWrite := func(writeErr error) (string, error) {
+		// coder/websocket does not close the connection on every write failure,
+		// so Read may never wake. Give a normal close already being read a short
+		// grace to deliver its transcript, then stop the reader.
+		grace := time.NewTimer(2 * time.Second)
+		defer grace.Stop()
+		select {
+		case <-done:
+		case <-grace.C:
+			cancel()
+			_ = c.CloseNow()
+			<-done
+			// The reader saw our cancel, not the user's: report the write failure.
+			if parent.Err() != nil {
+				return "", parent.Err()
+			}
+			return "", fmt.Errorf("anthropic: send failed: %w", writeErr)
+		}
 		return terminal()
 	}
 	ticker := time.NewTicker(8 * time.Second)
@@ -160,7 +182,7 @@ func (t *Transcriber) run(parent context.Context, c VoiceConn, pcm io.Reader, ca
 		return write(wctx, websocket.MessageText, []byte(`{"type":"KeepAlive"}`))
 	}
 	if err := keepAlive(ctx); err != nil {
-		return failWrite()
+		return failWrite(err)
 	}
 	// A single producer bounds buffering to one chunk and never sends after
 	// cancellation. io.Reader itself has no cancellation contract.
@@ -198,13 +220,13 @@ upload:
 			return terminal()
 		case <-ticker.C:
 			if err := keepAlive(ctx); err != nil {
-				return failWrite()
+				return failWrite(err)
 			}
 		case part := <-chunks:
 			if len(part.data) > 0 {
 				total += len(part.data)
 				if err := write(ctx, websocket.MessageBinary, part.data); err != nil {
-					return failWrite()
+					return failWrite(err)
 				}
 			}
 			if part.err != nil {
@@ -248,7 +270,7 @@ waitQuiet:
 			quietTimer.Reset(remaining)
 		case <-ticker.C:
 			if err := keepAlive(drainCtx); err != nil {
-				return failWrite()
+				return failWrite(err)
 			}
 		}
 	}
@@ -263,8 +285,9 @@ waitQuiet:
 	defer finalCancel()
 	stopFinal := context.AfterFunc(finalCtx, cancel)
 	defer stopFinal()
+	closeSent.Store(true)
 	if err := write(finalCtx, websocket.MessageText, []byte(`{"type":"CloseStream"}`)); err != nil {
-		return failWrite()
+		return failWrite(err)
 	}
 	for {
 		select {
@@ -278,7 +301,7 @@ waitQuiet:
 			return terminal()
 		case <-ticker.C:
 			if err := keepAlive(finalCtx); err != nil {
-				return failWrite()
+				return failWrite(err)
 			}
 		}
 	}
