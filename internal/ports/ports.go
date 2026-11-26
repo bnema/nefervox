@@ -52,6 +52,21 @@ type TextSink interface {
 	Insert(ctx context.Context, text string) error
 }
 
+// LiveSink types a dictation while it is transcribed.
+type LiveSink interface {
+	Open(ctx context.Context) (LiveText, error)
+}
+
+// LiveText is the text typed so far by one dictation. It only ever deletes
+// what it typed itself.
+type LiveText interface {
+	// Set backspaces to the common prefix with text and types the rest.
+	Set(ctx context.Context, text string) error
+	// Typed is what was typed and not deleted, exact after a failed Set.
+	Typed() string
+	Close() error
+}
+
 // Overlay shows the dictation state on screen.
 type Overlay interface {
 	Show(v domain.View)

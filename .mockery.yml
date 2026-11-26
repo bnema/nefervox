@@ -17,6 +17,8 @@ packages:
       Transcriber:
       StreamTranscriber:
       TextSink:
+      LiveSink:
+      LiveText:
       Overlay:
       CredentialSource:
       CredentialStore:
