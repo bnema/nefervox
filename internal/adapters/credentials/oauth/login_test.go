@@ -11,6 +11,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCallbackResults(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, code, err string
+		status                 int
+	}{
+		{"code", "state=s&code=c", "c", "", http.StatusOK},
+		{"denied", "state=s&error=access_denied", "", `authorization denied: "access_denied"`, http.StatusBadRequest},
+		{"missing code", "state=s", "", "missing authorization code", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := make(chan result, 1)
+			w := httptest.NewRecorder()
+			callback("/cb", "s", out).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cb?"+tc.query, nil))
+			assert.Equal(t, tc.status, w.Code)
+			res := <-out
+			assert.Equal(t, tc.code, res.code)
+			if tc.err == "" {
+				assert.NoError(t, res.err)
+			} else {
+				assert.EqualError(t, res.err, tc.err)
+			}
+		})
+	}
+	t.Run("wrong state is ignored", func(t *testing.T) {
+		out := make(chan result, 1)
+		w := httptest.NewRecorder()
+		callback("/cb", "s", out).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cb?state=x&code=c", nil))
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Empty(t, out)
+	})
+}
+
 func TestCallbackAddressValidation(t *testing.T) {
 	valid := Provider{RedirectHost: "localhost", RedirectPort: "53692", RedirectPath: "/callback"}
 	for _, host := range []string{"", "0.0.0.0", "::", "192.168.1.2", "example.com", "localhost.example.com"} {

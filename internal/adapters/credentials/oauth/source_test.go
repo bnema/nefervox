@@ -53,6 +53,16 @@ func TestSourceRefreshesAndSaves(t *testing.T) {
 	assert.Equal(t, "refresh_token", form.Get("grant_type"))
 }
 
+func TestSourceRefreshFailureKeepsStaleToken(t *testing.T) {
+	var form url.Values
+	srv := tokenServer(t, &form, `{"error":"server_error"}`, 500)
+	store := portsmocks.NewMockCredentialStore(t)
+	store.EXPECT().Get("chatgpt").Return(domain.StoredCredential{OAuth: &domain.OAuthToken{AccessToken: "old", RefreshToken: "r", AccountID: "acc", Expiry: time.Now().Add(-time.Hour)}}, nil)
+	c, err := (&Source{Store: store, Provider: "chatgpt", Client: Client{TokenURL: srv.URL}}).Credential(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, domain.Credential{AccessToken: "old", AccountID: "acc"}, c)
+}
+
 func TestSourceSaveFailureIsReported(t *testing.T) {
 	var form url.Values
 	srv := tokenServer(t, &form, `{"access_token":"new"}`, 200)
