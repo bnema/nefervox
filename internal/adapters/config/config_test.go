@@ -14,8 +14,8 @@ func TestTypeDelayBounds(t *testing.T) {
 	for _, tc := range []struct {
 		value string
 		want  time.Duration
-		warns bool
-	}{{"0", 0, false}, {"2ms", 2 * time.Millisecond, false}, {"-1s", 2 * time.Millisecond, true}, {"200ms", 2 * time.Millisecond, true}} {
+		warn  string
+	}{{"0", 0, ""}, {"2ms", 2 * time.Millisecond, ""}, {"-1s", 2 * time.Millisecond, "at least 0"}, {"200ms", 2 * time.Millisecond, "at most 100ms"}} {
 		t.Run(tc.value, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("XDG_CONFIG_HOME", dir)
@@ -24,7 +24,13 @@ func TestTypeDelayBounds(t *testing.T) {
 			cfg, warns, err := Load()
 			require.NoError(t, err)
 			require.Equal(t, tc.want, cfg.TypeDelay, "type-delay %s", tc.value)
-			require.Equal(t, tc.warns, len(warns) > 0, "warning for type-delay %s", tc.value)
+			if tc.warn == "" {
+				require.Empty(t, warns)
+				return
+			}
+			require.Len(t, warns, 1)
+			require.Equal(t, "type-delay", warns[0].Key)
+			require.Contains(t, warns[0].Msg, tc.warn)
 		})
 	}
 }
