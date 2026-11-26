@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +34,7 @@ func TestTranscribe(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
 				assert.Equal(t, "cli", r.Header.Get("x-app"))
-				expected := url.Values{"encoding": {"linear16"}, "sample_rate": {"16000"}, "channels": {"1"}, "endpointing_ms": {"300"}, "utterance_end_ms": {"1000"}, "use_conversation_engine": {"true"}}
+				expected := url.Values{"encoding": {"linear16"}, "sample_rate": {"16000"}, "channels": {"1"}, "endpointing_ms": {"300"}, "utterance_end_ms": {"1000"}, "use_conversation_engine": {"true"}, "forward_interims": {"typed"}}
 				if lang != "" {
 					expected.Set("language", lang)
 				}
@@ -330,9 +332,149 @@ func TestNormalCloseWinsWriteFailure(t *testing.T) {
 	for _, target := range []string{"CloseStream", "KeepAlive"} {
 		t.Run(target, func(t *testing.T) {
 			c := &racingConn{target: target, trigger: make(chan struct{})}
-			text, err := (&Transcriber{Quiet: time.Millisecond}).stream(context.Background(), c, nil)
+			text, err := (&Transcriber{}).run(context.Background(), c, bytes.NewReader(nil), nil, time.Millisecond)
 			require.NoError(t, err)
 			assert.Equal(t, "complete", text)
 		})
+	}
+}
+
+func TestStreamUpdates(t *testing.T) {
+	for _, kinds := range [][]string{{"TranscriptInterim", "TranscriptInterim"}, {"TranscriptText", "TranscriptText"}, {"TranscriptInterim", "TranscriptText"}} {
+		t.Run(strings.Join(kinds, "/"), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "typed", r.URL.Query().Get("forward_interims"))
+				c, err := websocket.Accept(w, r, nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				defer c.CloseNow()
+				for {
+					_, b, err := c.Read(r.Context())
+					if err != nil {
+						return
+					}
+					if strings.Contains(string(b), "CloseStream") {
+						break
+					}
+				}
+				for _, msg := range []string{
+					`{"type":"` + kinds[0] + `","data":"one"}`,
+					`{"type":"` + kinds[1] + `","data":"one"}`,
+					`{"type":"TranscriptEndpoint"}`,
+					`{"type":"` + kinds[0] + `","data":"two"}`,
+					`{"type":"` + kinds[1] + `","data":"two three"}`,
+				} {
+					if !assert.NoError(t, c.Write(r.Context(), websocket.MessageText, []byte(msg))) {
+						return
+					}
+				}
+				_ = c.Close(websocket.StatusNormalClosure, "")
+			}))
+			defer srv.Close()
+			var updates []string
+			text, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL}).Stream(context.Background(), bytes.NewReader([]byte{0, 0}), "", func(s string) { updates = append(updates, s) })
+			require.NoError(t, err)
+			assert.Equal(t, []string{"one", "one two", "one two three"}, updates)
+			assert.Equal(t, "one two three", text)
+			for _, s := range updates[1:] {
+				assert.True(t, strings.HasPrefix(s, updates[0]))
+			}
+		})
+	}
+}
+
+func TestLivePCM(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	received := make(chan []byte, 2)
+	closed := make(chan time.Time, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer c.CloseNow()
+		for {
+			typ, b, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			if typ == websocket.MessageBinary {
+				received <- b
+			}
+			if strings.Contains(string(b), "CloseStream") {
+				closed <- time.Now()
+				_ = c.Close(websocket.StatusNormalClosure, "")
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL}).Stream(context.Background(), reader, "", nil)
+		done <- err
+	}()
+	for _, part := range [][]byte{{1, 2}, {3, 4, 5, 6}} {
+		_, err := writer.Write(part)
+		require.NoError(t, err)
+		select {
+		case got := <-received:
+			assert.Equal(t, part, got)
+		case <-time.After(time.Second):
+			t.Fatal("audio not sent")
+		}
+		select {
+		case <-closed:
+			t.Fatal("CloseStream before EOF")
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+	eof := time.Now()
+	require.NoError(t, writer.Close())
+	select {
+	case at := <-closed:
+		assert.Less(t, at.Sub(eof), time.Second)
+	case <-time.After(time.Second):
+		t.Fatal("CloseStream delayed after EOF")
+	}
+	require.NoError(t, <-done)
+}
+
+func TestStreamCancelBlockedPCM(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	ready := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer c.CloseNow()
+		close(ready)
+		for {
+			if _, _, err := c.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL}).Stream(ctx, reader, "", nil)
+		done <- err
+	}()
+	<-ready
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("cancel blocked on PCM")
 	}
 }

@@ -2,10 +2,12 @@
 package anthropic
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -24,17 +26,33 @@ type Transcriber struct {
 	Credentials ports.CredentialSource
 	URL         string
 	Client      *http.Client
-	// Quiet is the unchanged-transcript interval before CloseStream; zero uses 3s.
+	// Quiet is the unchanged-transcript interval before CloseStream; zero uses 8s.
 	Quiet time.Duration
 }
 
 var _ ports.Transcriber = (*Transcriber)(nil)
+var _ ports.StreamTranscriber = (*Transcriber)(nil)
 
 func (t *Transcriber) Transcribe(ctx context.Context, audio domain.Audio, language string) (string, error) {
 	pcm, err := wavPCM(audio.Data)
 	if err != nil {
 		return "", fmt.Errorf("anthropic: %w", err)
 	}
+	quiet := t.Quiet
+	if quiet <= 0 {
+		quiet = 8 * time.Second
+	}
+	return t.stream(ctx, bytes.NewReader(pcm), language, nil, quiet)
+}
+
+// Stream sends live PCM. EOF finalizes immediately. Cancellation stops network
+// operations; a non-interruptible pcm.Read may remain blocked until its source
+// ends. Recorder readers end on Stop/Cancel. Callbacks run only on the reader.
+func (t *Transcriber) Stream(ctx context.Context, pcm io.Reader, language string, update func(string)) (string, error) {
+	return t.stream(ctx, pcm, language, update, 0)
+}
+
+func (t *Transcriber) stream(ctx context.Context, pcm io.Reader, language string, update func(string), quiet time.Duration) (string, error) {
 	cred, err := t.Credentials.Credential(ctx)
 	if err != nil {
 		return "", err
@@ -48,7 +66,7 @@ func (t *Transcriber) Transcribe(ctx context.Context, audio domain.Audio, langua
 		return "", fmt.Errorf("anthropic: invalid endpoint")
 	}
 	q := u.Query()
-	for k, v := range map[string]string{"encoding": "linear16", "sample_rate": "16000", "channels": "1", "endpointing_ms": "300", "utterance_end_ms": "1000", "use_conversation_engine": "true"} {
+	for k, v := range map[string]string{"encoding": "linear16", "sample_rate": "16000", "channels": "1", "endpointing_ms": "300", "utterance_end_ms": "1000", "use_conversation_engine": "true", "forward_interims": "typed"} {
 		q.Set(k, v)
 	}
 	q.Del("language")
@@ -72,7 +90,7 @@ func (t *Transcriber) Transcribe(ctx context.Context, audio domain.Audio, langua
 		}
 		return "", fmt.Errorf("anthropic: WebSocket connection failed")
 	}
-	return t.stream(ctx, c, pcm)
+	return t.run(ctx, c, pcm, update, quiet)
 }
 
 // voiceConn permits deterministic tests of writes racing reader completion.
@@ -82,7 +100,7 @@ type voiceConn interface {
 	CloseNow() error
 }
 
-func (t *Transcriber) stream(parent context.Context, c voiceConn, pcm []byte) (string, error) {
+func (t *Transcriber) run(parent context.Context, c voiceConn, pcm io.Reader, callback func(string), quiet time.Duration) (string, error) {
 	ctx, cancel := context.WithCancel(parent)
 	var text string
 	var readErr error
@@ -92,7 +110,10 @@ func (t *Transcriber) stream(parent context.Context, c voiceConn, pcm []byte) (s
 	var mu sync.Mutex
 	lastChange := time.Now()
 	changed := make(chan struct{}, 1)
-	update := func() {
+	update := func(text string) {
+		if callback != nil {
+			callback(text)
+		}
 		mu.Lock()
 		lastChange = time.Now()
 		mu.Unlock()
@@ -136,23 +157,58 @@ func (t *Transcriber) stream(parent context.Context, c voiceConn, pcm []byte) (s
 	if err := keepAlive(ctx); err != nil {
 		return failWrite()
 	}
-	for start := 0; start < len(pcm); start += 3200 {
+	// A single producer bounds buffering to one chunk and never sends after
+	// cancellation. io.Reader itself has no cancellation contract.
+	type chunk struct {
+		data []byte
+		err  error
+	}
+	chunks := make(chan chunk)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+			b := make([]byte, 3200)
+			n, err := pcm.Read(b)
+			select {
+			case chunks <- chunk{b[:n], err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	total := 0
+upload:
+	for {
 		select {
 		case <-done:
+			return terminal()
+		case <-ctx.Done():
 			return terminal()
 		case <-ticker.C:
 			if err := keepAlive(ctx); err != nil {
 				return failWrite()
 			}
-		default:
+		case part := <-chunks:
+			if len(part.data) > 0 {
+				total += len(part.data)
+				if err := write(ctx, websocket.MessageBinary, part.data); err != nil {
+					return failWrite()
+				}
+			}
+			if part.err != nil {
+				if part.err != io.EOF {
+					return "", fmt.Errorf("anthropic: PCM read failed")
+				}
+				break upload
+			}
 		}
-		if err := write(ctx, websocket.MessageBinary, pcm[start:min(start+3200, len(pcm))]); err != nil {
-			return failWrite()
-		}
-	}
-	quiet := t.Quiet
-	if quiet <= 0 {
-		quiet = 3 * time.Second
 	}
 	// Start the silent-audio grace period after upload, not at connection time.
 	mu.Lock()
@@ -160,7 +216,7 @@ func (t *Transcriber) stream(parent context.Context, c voiceConn, pcm []byte) (s
 	mu.Unlock()
 	quietTimer := time.NewTimer(quiet)
 	defer quietTimer.Stop()
-	duration := time.Duration(len(pcm)) * time.Second / 32000
+	duration := time.Duration(total) * time.Second / 32000
 	drainCtx, drainCancel := context.WithTimeout(ctx, max(30*time.Second, duration))
 	defer drainCancel()
 	// Drain writes are bounded too; finalization also cancels the reader.
@@ -223,9 +279,24 @@ waitQuiet:
 	}
 }
 
-func readTranscript(ctx context.Context, c voiceConn, update func()) (string, error) {
+func readTranscript(ctx context.Context, c voiceConn, update func(string)) (string, error) {
 	var segments []string
 	pending := ""
+	lastSent := ""
+	whole := func() string {
+		parts := append([]string{}, segments...)
+		if p := strings.TrimSpace(pending); p != "" {
+			parts = append(parts, p)
+		}
+		return strings.Join(parts, " ")
+	}
+	notify := func() {
+		text := whole()
+		if text != lastSent {
+			lastSent = text
+			update(text)
+		}
+	}
 	commit := func() {
 		if s := strings.TrimSpace(pending); s != "" {
 			segments = append(segments, s)
@@ -242,7 +313,7 @@ func readTranscript(ctx context.Context, c voiceConn, update func()) (string, er
 				commit()
 				return strings.Join(segments, " "), nil
 			}
-			return "", fmt.Errorf("anthropic: WebSocket closed unexpectedly")
+			return "", fmt.Errorf("anthropic: WebSocket closed unexpectedly: %w", io.ErrUnexpectedEOF)
 		}
 		if typ != websocket.MessageText {
 			continue
@@ -258,7 +329,7 @@ func readTranscript(ctx context.Context, c voiceConn, update func()) (string, er
 		case "TranscriptText", "TranscriptInterim":
 			if pending != event.Data {
 				pending = event.Data
-				update()
+				notify()
 			}
 		case "TranscriptEndpoint":
 			commit()

@@ -39,6 +39,13 @@ type Transcriber interface {
 	Transcribe(ctx context.Context, audio domain.Audio, language string) (string, error)
 }
 
+// StreamTranscriber transcribes audio while it is captured. update gets the whole
+// text so far, called from one goroutine, in order; text before a server
+// endpoint never changes.
+type StreamTranscriber interface {
+	Stream(ctx context.Context, pcm io.Reader, language string, update func(text string)) (string, error)
+}
+
 // TextSink delivers the transcript, for example by typing it into the
 // focused text input.
 type TextSink interface {
