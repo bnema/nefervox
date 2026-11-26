@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 )
 
 func states(values ...uint32) []byte {
@@ -108,22 +109,24 @@ func TestStateParsing(t *testing.T) {
 }
 
 func TestTrackerConcurrentCallbacks(t *testing.T) {
-	tr := newTracker()
-	tr.start()
-	var wg sync.WaitGroup
-	for i := uint64(1); i <= 8; i++ {
-		wg.Add(1)
-		go func(id uint64) {
-			defer wg.Done()
-			for range 100 {
-				tr.state(id, states(2))
-				tr.done(id)
-				tr.closed(id)
-			}
-		}(i)
-	}
-	wg.Wait()
-	expectChanged(t, tr, true)
+	synctest.Test(t, func(t *testing.T) {
+		tr := newTracker()
+		tr.start()
+		var wg sync.WaitGroup
+		for i := uint64(1); i <= 8; i++ {
+			wg.Add(1)
+			go func(id uint64) {
+				defer wg.Done()
+				for range 100 {
+					tr.state(id, states(2))
+					tr.done(id)
+					tr.closed(id)
+				}
+			}(i)
+		}
+		wg.Wait()
+		expectChanged(t, tr, true)
+	})
 }
 
 // A canceled context is rejected before dialing, even with a real compositor
@@ -138,22 +141,24 @@ func TestWatchCanceledBeforeConnect(t *testing.T) {
 }
 
 func TestCloseConcurrentAndIdempotent(t *testing.T) {
-	w := &watch{tracker: newTracker(), stop: make(chan struct{}), done: make(chan struct{})}
-	sentinel := errors.New("cleanup error")
-	go func() {
-		<-w.stop
-		w.err = sentinel
-		close(w.done)
-	}()
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(1)
+	synctest.Test(t, func(t *testing.T) {
+		w := &watch{tracker: newTracker(), stop: make(chan struct{}), done: make(chan struct{})}
+		sentinel := errors.New("cleanup error")
 		go func() {
-			defer wg.Done()
-			if err := w.Close(); !errors.Is(err, sentinel) {
-				t.Errorf("Close = %v", err)
-			}
+			<-w.stop
+			w.err = sentinel
+			close(w.done)
 		}()
-	}
-	wg.Wait()
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := w.Close(); !errors.Is(err, sentinel) {
+					t.Errorf("Close = %v", err)
+				}
+			}()
+		}
+		wg.Wait()
+	})
 }
