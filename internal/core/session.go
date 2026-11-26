@@ -53,11 +53,14 @@ type Stats struct {
 	// Fallback is why a stream fell back to block: "timeout", "error" or "early".
 	Fallback string
 	// Skipped counts interims over the backspace cap; MaxBackspaces is the
-	// largest backspace count an interim requested.
-	Skipped, MaxBackspaces int
+	// largest backspace count an interim requested. InterimBackspaces sums
+	// the backspaces of the interims actually applied.
+	Skipped, MaxBackspaces, InterimBackspaces int
 	// The final live edit: runes typed before it, final runes, their common
-	// prefix, and the backspaces and runes it typed.
-	TypedRunes, FinalRunes, PrefixRunes, FinalBackspaces, FinalInsertRunes int
+	// prefix, their common suffix after that prefix, and the backspaces and
+	// runes it typed. The changed region is TypedRunes-PrefixRunes-SuffixRunes
+	// runes replaced by FinalRunes-PrefixRunes-SuffixRunes.
+	TypedRunes, FinalRunes, PrefixRunes, SuffixRunes, FinalBackspaces, FinalInsertRunes int
 }
 
 // Stats returns the stats of the last Run.
@@ -124,8 +127,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	if live != nil {
 		defer func() {
 			c, first := live.counts()
-			s.stats.Skipped, s.stats.MaxBackspaces = c.skipped, c.maxBackspaces
-			s.stats.TypedRunes, s.stats.FinalRunes, s.stats.PrefixRunes = c.typedRunes, c.finalRunes, c.prefixRunes
+			s.stats.Skipped, s.stats.MaxBackspaces, s.stats.InterimBackspaces = c.skipped, c.maxBackspaces, c.interimBackspaces
+			s.stats.TypedRunes, s.stats.FinalRunes = c.typedRunes, c.finalRunes
+			s.stats.PrefixRunes, s.stats.SuffixRunes = c.prefixRunes, c.suffixRunes
 			s.stats.FinalBackspaces, s.stats.FinalInsertRunes = c.finalBackspaces, c.inserted
 			if !first.IsZero() {
 				s.stats.FirstText = first.Sub(started)

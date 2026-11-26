@@ -189,8 +189,8 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 	log.Info("dictation", "provider", cfg.Provider, "took", time.Since(start).Round(time.Millisecond),
 		"source", st.Source, "fallback", st.Fallback,
 		"first_text", st.FirstText.Round(time.Millisecond), "stop_to_final", st.StopToFinal.Round(time.Millisecond),
-		"skipped", st.Skipped, "max_backspaces", st.MaxBackspaces,
-		"typed_runes", st.TypedRunes, "final_runes", st.FinalRunes, "prefix_runes", st.PrefixRunes,
+		"skipped", st.Skipped, "max_backspaces", st.MaxBackspaces, "interim_backspaces_total", st.InterimBackspaces,
+		"typed_runes", st.TypedRunes, "final_runes", st.FinalRunes, "prefix_runes", st.PrefixRunes, "suffix_runes", st.SuffixRunes,
 		"final_backspaces", st.FinalBackspaces, "final_insert_runes", st.FinalInsertRunes, "err", err)
 	return err
 }

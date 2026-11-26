@@ -20,7 +20,7 @@ func TestStatsLiveSkipAndDivergentFinal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
 		x40, y40 := strings.Repeat("x", 40), strings.Repeat("y", 40)
-		interim, final := strings.Repeat("x", 30)+"ab", strings.Repeat("x", 30)+"cd"
+		interim, final := strings.Repeat("x", 30)+"ab", strings.Repeat("x", 30)+"cb"
 		var typed string
 		live := portsmocks.NewMockLiveText(t)
 		apply := typingInto(t, live, &typed)
@@ -57,18 +57,63 @@ func TestStatsLiveSkipAndDivergentFinal(t *testing.T) {
 		require.False(t, *skipped)
 		require.Equal(t, final, typed)
 		require.Equal(t, Stats{
-			FirstText:        2 * time.Second,
-			StopToFinal:      500 * time.Millisecond,
-			Source:           "stream",
-			Skipped:          1,
-			MaxBackspaces:    40,
-			TypedRunes:       32,
-			FinalRunes:       32,
-			PrefixRunes:      30,
-			FinalBackspaces:  2,
-			FinalInsertRunes: 2,
+			FirstText:         2 * time.Second,
+			StopToFinal:       500 * time.Millisecond,
+			Source:            "stream",
+			Skipped:           1,
+			MaxBackspaces:     40,
+			InterimBackspaces: 10,
+			TypedRunes:        32,
+			FinalRunes:        32,
+			PrefixRunes:       30,
+			SuffixRunes:       1,
+			FinalBackspaces:   2,
+			FinalInsertRunes:  2,
 		}, f.s.Stats())
 	})
+}
+
+func TestStatsFinalChangedRegion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		interims []string
+		final    string
+		want     liveStats
+	}{
+		{"middle rune", []string{"help", "hello world"}, "hallo world", liveStats{
+			maxBackspaces: 1, interimBackspaces: 1,
+			typedRunes: 11, finalRunes: 11, prefixRunes: 1, suffixRunes: 9, finalBackspaces: 10, inserted: 10,
+		}},
+		{"middle insertion", []string{"ab"}, "axb", liveStats{
+			typedRunes: 2, finalRunes: 3, prefixRunes: 1, suffixRunes: 1, finalBackspaces: 1, inserted: 2,
+		}},
+		{"suffix bounded by prefix", []string{"aa"}, "aaa", liveStats{
+			typedRunes: 2, finalRunes: 3, prefixRunes: 2, suffixRunes: 0, finalBackspaces: 0, inserted: 1,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var typed string
+				text := portsmocks.NewMockLiveText(t)
+				apply := typingInto(t, text, &typed)
+				for _, s := range tc.interims {
+					text.EXPECT().Set(mock.Anything, s).RunAndReturn(apply).Once()
+				}
+				text.EXPECT().Set(mock.Anything, tc.final).RunAndReturn(apply).Once()
+				text.EXPECT().Close().Return(nil).Once()
+				l := newLiveTyper(context.Background(), text, 0)
+				for _, s := range tc.interims {
+					l.update(s)
+					synctest.Wait()
+				}
+				require.NoError(t, l.final(context.Background(), tc.final))
+				require.NoError(t, l.close(context.Background(), false))
+				got, _ := l.counts()
+				require.Equal(t, tc.want, got)
+				require.Equal(t, tc.final, typed)
+			})
+		})
+	}
 }
 
 func TestStatsBlockFallback(t *testing.T) {

@@ -41,8 +41,17 @@ type liveTyper struct {
 
 // liveStats counts the live edits of one dictation.
 type liveStats struct {
-	skipped, maxBackspaces                                         int
-	typedRunes, finalRunes, prefixRunes, finalBackspaces, inserted int
+	skipped, maxBackspaces, interimBackspaces                                   int
+	typedRunes, finalRunes, prefixRunes, suffixRunes, finalBackspaces, inserted int
+}
+
+// commonSuffix counts the runes a and b share at their end.
+func commonSuffix(a, b []rune) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[len(a)-1-n] == b[len(b)-1-n] {
+		n++
+	}
+	return n
 }
 
 func newLiveTyper(parent context.Context, text ports.LiveText, delay time.Duration) *liveTyper {
@@ -102,8 +111,10 @@ func newLiveTyper(parent context.Context, text ports.LiveText, delay time.Durati
 					l.stats.skipped++
 				}
 				l.mu.Unlock()
-				if n <= 32 {
-					_ = set(ctx, target)
+				if n <= 32 && set(ctx, target) == nil {
+					l.mu.Lock()
+					l.stats.interimBackspaces += n
+					l.mu.Unlock()
 				}
 			case r := <-l.requests:
 				if r.finish {
@@ -126,6 +137,8 @@ func newLiveTyper(parent context.Context, text ports.LiveText, delay time.Durati
 				l.stats.typedRunes = utf8.RuneCountInString(typed)
 				l.stats.finalRunes = utf8.RuneCountInString(r.text)
 				l.stats.prefixRunes = l.stats.typedRunes - n
+				// After the prefix, so prefix+suffix never exceeds either length.
+				l.stats.suffixRunes = commonSuffix([]rune(typed)[l.stats.prefixRunes:], []rune(insert))
 				l.stats.finalBackspaces = n
 				l.stats.inserted = utf8.RuneCountInString(insert)
 				l.mu.Unlock()
