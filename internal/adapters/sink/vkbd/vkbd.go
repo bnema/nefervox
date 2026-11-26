@@ -160,21 +160,6 @@ func (s *session) typeRunes(ctx context.Context, text []rune, pacing Sink) error
 	return s.send(ctx, chunks, pacing)
 }
 
-func (s *session) backspace(ctx context.Context, n int) error {
-	if n <= 0 {
-		return nil
-	}
-	c := chunk{keys: make([]uint32, n)}
-	for i := range c.keys {
-		c.keys[i] = backspaceCode
-	}
-	if !s.mapping.uploaded {
-		c.keymap = keymap(s.mapping.order)
-		s.mapping.uploaded = true
-	}
-	return s.send(ctx, []chunk{c}, Sink{})
-}
-
 func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 	pause := pacing.pauses(chunks)
 	n := 0

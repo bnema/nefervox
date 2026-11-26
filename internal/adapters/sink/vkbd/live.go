@@ -65,17 +65,20 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 	for r, code := range original.codes {
 		planned.codes[r] = code
 	}
-	chunks := planned.plan([]rune(insert))
+	var chunks []chunk
 	if backspaces > 0 {
 		c := chunk{keys: make([]uint32, backspaces)}
 		for i := range c.keys {
 			c.keys[i] = backspaceCode
 		}
-		if !original.uploaded {
-			c.keymap = keymap(original.order)
+		// The map sent with the backspaces also serves the insert's known runes.
+		if !planned.uploaded {
+			c.keymap = keymap(planned.order)
+			planned.uploaded = true
 		}
-		chunks = append([]chunk{c}, chunks...)
+		chunks = append(chunks, c)
 	}
+	chunks = append(chunks, planned.plan([]rune(insert))...)
 	// If canceled before all planned maps are sent, retain assignments but mark
 	// the map for re-upload, including when only backspaces follow.
 	complete := false

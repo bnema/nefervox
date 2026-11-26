@@ -54,7 +54,7 @@ func TestSessionStableGrowingMap(t *testing.T) {
 	assert.Len(t, f.maps, 3)
 	require.NoError(t, s.typeRunes(ctx, []rune("a界"), Sink{}))
 	assert.Len(t, f.maps, 3)
-	require.NoError(t, s.backspace(ctx, 2))
+	require.NoError(t, (&liveText{session: s, typed: []rune("ab")}).Set(ctx, ""))
 	assert.Equal(t, []uint32{0xff08, 0xff08}, f.output[len(f.output)-2:])
 	assert.Equal(t, 5, f.modifiersCount)
 	assert.Contains(t, f.maps[0], "key <K1> {[ 0xff08 ]};")
@@ -83,7 +83,7 @@ func TestSessionOverflow(t *testing.T) {
 func TestBackspaceFirst(t *testing.T) {
 	f := &emitterRecord{}
 	s := newSession(newEmitter(t, f))
-	require.NoError(t, s.backspace(context.Background(), 1))
+	require.NoError(t, (&liveText{session: s, typed: []rune("x")}).Set(context.Background(), ""))
 	require.NoError(t, s.typeRunes(context.Background(), []rune("é"), Sink{}))
 	assert.Len(t, f.maps, 1)
 	assert.Equal(t, []uint32{0xff08, 0xe9}, f.output)

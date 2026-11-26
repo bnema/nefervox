@@ -161,6 +161,16 @@ func TestLiveCancelBeforeUpload(t *testing.T) {
 	assert.Equal(t, "語界", l.Typed())
 }
 
+func TestLiveReuploadOnceAfterCancel(t *testing.T) {
+	f := &emitterRecord{}
+	l := &liveText{session: newSession(newEmitter(t, f))}
+	require.NoError(t, l.Set(context.Background(), "ab"))
+	l.session.mapping.uploaded = false // as left by an interrupted Set
+	require.NoError(t, l.Set(context.Background(), "aa"))
+	assert.Equal(t, 2, len(f.maps), "backspace and insert share one re-upload")
+	assert.Equal(t, "aa", l.Typed())
+}
+
 func TestLiveNormalizedInput(t *testing.T) {
 	f := &emitterRecord{}
 	l := &liveText{session: newSession(newEmitter(t, f))}
