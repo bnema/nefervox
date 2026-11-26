@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"bnema.dev/nefervox/internal/adapters/recorder"
@@ -29,35 +31,52 @@ type runResult struct {
 
 func TestQuietBeforeCloseStream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := &connRecord{input: make(chan string)}
+		c := newConn(t)
+		// The test goroutine feeds server messages; closing input ends normally.
+		input := make(chan string)
+		c.EXPECT().Read(mock.Anything).RunAndReturn(func(ctx context.Context) (websocket.MessageType, []byte, error) {
+			select {
+			case s, ok := <-input:
+				if !ok {
+					return 0, nil, websocket.CloseError{Code: websocket.StatusNormalClosure}
+				}
+				return websocket.MessageText, []byte(s), nil
+			case <-ctx.Done():
+				return 0, nil, ctx.Err()
+			}
+		})
+		var mu sync.Mutex
+		var writes []connWrite
+		c.EXPECT().Write(mock.Anything, websocket.MessageText, []byte(closeStreamMsg)).Run(capture(&mu, &writes)).Return(nil).Once()
+		c.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).Run(capture(&mu, &writes)).Return(nil)
 		done := make(chan runResult, 1)
 		go func() {
-			text, err := (&Transcriber{}).run(context.Background(), newConn(t, r), bytes.NewReader(nil), nil, 8*time.Second)
+			text, err := (&Transcriber{}).run(context.Background(), c, bytes.NewReader(nil), nil, 8*time.Second)
 			done <- runResult{text, err, time.Now()}
 		}()
 		synctest.Wait() // upload finished: the quiet wait has started
 		var last time.Time
 		for _, text := range []string{"one", "one two", "one two three"} {
-			r.input <- `{"type":"TranscriptText","data":"` + text + `"}`
+			input <- `{"type":"TranscriptText","data":"` + text + `"}`
 			synctest.Wait()
 			last = time.Now()
 			// Each change restarts the 8s quiet interval: 4s later the timer
 			// re-arms for the remaining 4s instead of finalizing.
 			time.Sleep(4 * time.Second)
 			synctest.Wait()
-			_, sent := r.sent("CloseStream")
+			_, sent := firstSent(&mu, &writes, "CloseStream")
 			require.False(t, sent, "CloseStream before the transcript was quiet")
 		}
 		time.Sleep(4*time.Second - time.Nanosecond)
 		synctest.Wait()
-		_, sent := r.sent("CloseStream")
+		_, sent := firstSent(&mu, &writes, "CloseStream")
 		require.False(t, sent, "CloseStream before 8s of quiet")
 		time.Sleep(time.Nanosecond)
 		synctest.Wait()
-		at, sent := r.sent("CloseStream")
+		at, sent := firstSent(&mu, &writes, "CloseStream")
 		require.True(t, sent, "CloseStream missing after 8s of quiet")
 		assert.Equal(t, 8*time.Second, at.Sub(last))
-		close(r.input)
+		close(input)
 		res := <-done
 		require.NoError(t, res.err)
 		assert.Equal(t, "one two three", res.text)
@@ -66,25 +85,27 @@ func TestQuietBeforeCloseStream(t *testing.T) {
 
 func TestFinalizeDeadlineInterruptsKeepAlive(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var entered time.Time
-		r := &connRecord{input: make(chan string)}
+		var entered time.Time // written by run, read after done
+		c := newConn(t)
+		readsBlock(c)
+		var mu sync.Mutex
+		var writes []connWrite
 		// The second KeepAlive, sent while waiting for the final transcript,
 		// stalls until its context ends.
-		r.hook = func(ctx context.Context, kind string, n int) error {
-			if kind == "KeepAlive" && n == 2 {
-				entered = time.Now()
-				<-ctx.Done()
-				return ctx.Err()
-			}
-			return nil
-		}
+		c.EXPECT().Write(mock.Anything, websocket.MessageText, []byte(keepAliveMsg)).Return(nil).Once()
+		c.EXPECT().Write(mock.Anything, websocket.MessageText, []byte(keepAliveMsg)).RunAndReturn(func(ctx context.Context, _ websocket.MessageType, _ []byte) error {
+			entered = time.Now()
+			<-ctx.Done()
+			return ctx.Err()
+		}).Once()
+		c.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).Run(capture(&mu, &writes)).Return(nil)
 		done := make(chan runResult, 1)
 		go func() {
-			_, err := (&Transcriber{}).run(context.Background(), newConn(t, r), bytes.NewReader(nil), nil, 0)
+			_, err := (&Transcriber{}).run(context.Background(), c, bytes.NewReader(nil), nil, 0)
 			done <- runResult{err: err, at: time.Now()}
 		}()
 		res := <-done
-		closeAt, sent := r.sent("CloseStream")
+		closeAt, sent := firstSent(&mu, &writes, "CloseStream")
 		require.True(t, sent)
 		require.False(t, entered.IsZero(), "KeepAlive not sent while finalizing")
 		assert.Less(t, entered.Sub(closeAt), 10*time.Second)
@@ -183,12 +204,13 @@ func TestDrainBoundFinalizesChangingTranscript(t *testing.T) {
 
 func TestNormalCloseBeforeEndOfAudioFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := &connRecord{input: make(chan string, 1)}
-		r.input <- `{"type":"TranscriptText","data":"partial"}`
-		close(r.input)
+		c := newConn(t)
+		scriptReads(c, `{"type":"TranscriptText","data":"partial"}`)
+		readsCloseNormally(c)
+		c.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		pr, pw := io.Pipe() // audio never ends: the upload is still running
 		defer func() { _ = pw.Close() }()
-		_, err := (&Transcriber{}).run(context.Background(), newConn(t, r), pr, nil, 0)
+		_, err := (&Transcriber{}).run(context.Background(), c, pr, nil, 0)
 		assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	})
 }
@@ -220,9 +242,11 @@ func TestAbnormalCloseAndPCMErrorFail(t *testing.T) {
 	})
 	t.Run("pcm read error", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			r := &connRecord{input: make(chan string)} // the server never closes
+			c := newConn(t)
+			readsBlock(c) // the server never closes
+			c.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).Return(nil)
 			readErr := errors.New("mic unplugged")
-			_, err := (&Transcriber{}).run(context.Background(), newConn(t, r), io.MultiReader(bytes.NewReader(make([]byte, 3200)), iotest.ErrReader(readErr)), nil, 0)
+			_, err := (&Transcriber{}).run(context.Background(), c, io.MultiReader(bytes.NewReader(make([]byte, 3200)), iotest.ErrReader(readErr)), nil, 0)
 			assert.EqualError(t, err, "anthropic: PCM read failed")
 		})
 	})
@@ -230,9 +254,11 @@ func TestAbnormalCloseAndPCMErrorFail(t *testing.T) {
 
 func TestWriteFailureStopsBlockedReader(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := &connRecord{input: make(chan string)} // Read blocks until ctx is done
-		r.hook = func(context.Context, string, int) error { return errors.New("broken pipe") }
-		_, err := (&Transcriber{}).run(context.Background(), newConn(t, r), bytes.NewReader(nil), nil, 0)
+		c := newConn(t)
+		readsBlock(c)
+		c.EXPECT().Write(mock.Anything, websocket.MessageText, []byte(keepAliveMsg)).Return(errors.New("broken pipe")).Once()
+		c.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		_, err := (&Transcriber{}).run(context.Background(), c, bytes.NewReader(nil), nil, 0)
 		require.Error(t, err)
 		assert.NotErrorIs(t, err, context.Canceled)
 		assert.ErrorContains(t, err, "broken pipe")

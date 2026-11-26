@@ -18,6 +18,7 @@ import (
 	"bnema.dev/nefervox/internal/domain"
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -203,20 +204,33 @@ func TestNormalCloseWinsWriteFailure(t *testing.T) {
 	for _, target := range []string{"CloseStream", "KeepAlive"} {
 		t.Run(target, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r := &connRecord{input: make(chan string, 1)}
-				r.input <- `{"type":"TranscriptText","data":"complete"}`
+				c := newConn(t)
+				scriptReads(c, `{"type":"TranscriptText","data":"complete"}`)
 				// The target write ends the stream normally, then blocks until the
 				// reader's completion cancels it. The second KeepAlive is the one
 				// the ticker sends while waiting for the final transcript.
-				r.hook = func(ctx context.Context, kind string, n int) error {
-					if kind == target && (kind != "KeepAlive" || n == 2) {
-						close(r.input)
-						<-ctx.Done()
-						return ctx.Err()
+				closed := make(chan struct{})
+				c.EXPECT().Read(mock.Anything).RunAndReturn(func(ctx context.Context) (websocket.MessageType, []byte, error) {
+					select {
+					case <-closed:
+						return 0, nil, websocket.CloseError{Code: websocket.StatusNormalClosure}
+					case <-ctx.Done():
+						return 0, nil, ctx.Err()
 					}
-					return nil
+				})
+				closeAndStall := func(ctx context.Context, _ websocket.MessageType, _ []byte) error {
+					close(closed)
+					<-ctx.Done()
+					return ctx.Err()
 				}
-				text, err := (&Transcriber{}).run(context.Background(), newConn(t, r), bytes.NewReader(nil), nil, 0)
+				msg := closeStreamMsg
+				if target == "KeepAlive" {
+					msg = keepAliveMsg
+					c.EXPECT().Write(mock.Anything, websocket.MessageText, []byte(keepAliveMsg)).Return(nil).Once()
+				}
+				c.EXPECT().Write(mock.Anything, websocket.MessageText, []byte(msg)).RunAndReturn(closeAndStall).Once()
+				c.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+				text, err := (&Transcriber{}).run(context.Background(), c, bytes.NewReader(nil), nil, 0)
 				require.NoError(t, err)
 				assert.Equal(t, "complete", text)
 			})

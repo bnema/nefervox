@@ -71,75 +71,75 @@ func pipeServer(t *testing.T, handler http.Handler) (string, *http.Client) {
 	return "http://voice.test/", &http.Client{Transport: tr}
 }
 
-// connWrite is one message sent through a VoiceConn mock.
+const (
+	keepAliveMsg   = `{"type":"KeepAlive"}`
+	closeStreamMsg = `{"type":"CloseStream"}`
+)
+
+// connWrite is one message captured from a MockVoiceConn Write.
 type connWrite struct {
-	kind string // KeepAlive, CloseStream or binary
+	typ  websocket.MessageType
+	data []byte
 	at   time.Time
 }
 
-// connRecord is the state behind a MockVoiceConn. Read returns input as text
-// messages and a normal close once input is closed. hook, when set, runs
-// before a text write with its kind and per-kind count; its error fails the
-// write.
-type connRecord struct {
-	input  chan string
-	hook   func(ctx context.Context, kind string, n int) error
-	mu     sync.Mutex
-	writes []connWrite
-	counts map[string]int
+// newConn returns a MockVoiceConn that expects CloseNow: run always closes
+// the connection, from the reader and on return.
+func newConn(t *testing.T) *anthropicmocks.MockVoiceConn {
+	m := anthropicmocks.NewMockVoiceConn(t)
+	m.EXPECT().CloseNow().Return(nil)
+	return m
 }
 
-func (r *connRecord) read(ctx context.Context) (websocket.MessageType, []byte, error) {
-	select {
-	case s, ok := <-r.input:
-		if !ok {
-			return 0, nil, websocket.CloseError{Code: websocket.StatusNormalClosure}
-		}
-		return websocket.MessageText, []byte(s), nil
-	case <-ctx.Done():
+// scriptReads queues server text messages, served in order once each.
+func scriptReads(m *anthropicmocks.MockVoiceConn, msgs ...string) {
+	for _, msg := range msgs {
+		m.EXPECT().Read(mock.Anything).Return(websocket.MessageText, []byte(msg), nil).Once()
+	}
+}
+
+// readsCloseNormally ends the read script with a normal close.
+func readsCloseNormally(m *anthropicmocks.MockVoiceConn) {
+	m.EXPECT().Read(mock.Anything).Return(0, nil, websocket.CloseError{Code: websocket.StatusNormalClosure})
+}
+
+// readsBlock ends the read script with a Read that waits for its context.
+func readsBlock(m *anthropicmocks.MockVoiceConn) {
+	m.EXPECT().Read(mock.Anything).RunAndReturn(func(ctx context.Context) (websocket.MessageType, []byte, error) {
+		<-ctx.Done()
 		return 0, nil, ctx.Err()
+	})
+}
+
+// capture returns a Write Run func appending to the caller-owned writes.
+func capture(mu *sync.Mutex, writes *[]connWrite) func(context.Context, websocket.MessageType, []byte) {
+	return func(_ context.Context, typ websocket.MessageType, b []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		*writes = append(*writes, connWrite{typ: typ, data: bytes.Clone(b), at: time.Now()})
 	}
 }
 
-func (r *connRecord) write(ctx context.Context, typ websocket.MessageType, b []byte) error {
-	kind := "binary"
-	if typ == websocket.MessageText {
-		kind = "KeepAlive"
-		if bytes.Contains(b, []byte("CloseStream")) {
-			kind = "CloseStream"
-		}
+// writeKind names a captured write: KeepAlive, CloseStream or binary.
+func writeKind(w connWrite) string {
+	switch {
+	case w.typ != websocket.MessageText:
+		return "binary"
+	case bytes.Contains(w.data, []byte("CloseStream")):
+		return "CloseStream"
+	default:
+		return "KeepAlive"
 	}
-	r.mu.Lock()
-	r.writes = append(r.writes, connWrite{kind: kind, at: time.Now()})
-	if r.counts == nil {
-		r.counts = map[string]int{}
-	}
-	r.counts[kind]++
-	n := r.counts[kind]
-	r.mu.Unlock()
-	if r.hook != nil && kind != "binary" {
-		return r.hook(ctx, kind, n)
-	}
-	return nil
 }
 
-// sent returns when kind was first written, or ok false.
-func (r *connRecord) sent(kind string) (at time.Time, ok bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, w := range r.writes {
-		if w.kind == kind {
+// firstSent returns when kind was first written, or ok false.
+func firstSent(mu *sync.Mutex, writes *[]connWrite, kind string) (at time.Time, ok bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	for _, w := range *writes {
+		if writeKind(w) == kind {
 			return w.at, true
 		}
 	}
 	return time.Time{}, false
-}
-
-// newConn returns a MockVoiceConn backed by r.
-func newConn(t *testing.T, r *connRecord) *anthropicmocks.MockVoiceConn {
-	m := anthropicmocks.NewMockVoiceConn(t)
-	m.EXPECT().Read(mock.Anything).RunAndReturn(r.read).Maybe()
-	m.EXPECT().Write(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(r.write).Maybe()
-	m.EXPECT().CloseNow().Return(nil).Maybe()
-	return m
 }
