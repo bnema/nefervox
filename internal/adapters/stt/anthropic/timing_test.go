@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -139,6 +140,41 @@ func TestNormalCloseBeforeEndOfAudioFails(t *testing.T) {
 		defer func() { _ = pw.Close() }()
 		_, err := (&Transcriber{}).run(context.Background(), newConn(t, r), pr, nil, 0)
 		assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	})
+}
+
+func TestAbnormalCloseAndPCMErrorFail(t *testing.T) {
+	t.Run("abnormal close", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			url, client := pipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				for {
+					_, b, err := c.Read(r.Context())
+					if err != nil {
+						return
+					}
+					if bytes.Contains(b, []byte("CloseStream")) {
+						break
+					}
+				}
+				// After CloseStream only the close code tells a final from a failure.
+				_ = c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"TranscriptText","data":"partial"}`))
+				_ = c.Close(websocket.StatusInternalError, "boom") // the client may already be gone
+			}))
+			_, err := (&Transcriber{Credentials: credentials(t), URL: url, Client: client}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV(make([]byte, 32000))}, "")
+			assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		})
+	})
+	t.Run("pcm read error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := &connRecord{input: make(chan string)} // the server never closes
+			readErr := errors.New("mic unplugged")
+			_, err := (&Transcriber{}).run(context.Background(), newConn(t, r), io.MultiReader(bytes.NewReader(make([]byte, 3200)), iotest.ErrReader(readErr)), nil, 0)
+			assert.EqualError(t, err, "anthropic: PCM read failed")
+		})
 	})
 }
 
