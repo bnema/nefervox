@@ -47,7 +47,8 @@ func (Watcher) Watch(ctx context.Context) (ports.FocusWatch, error) {
 	return w, nil
 }
 
-// run owns all connection operations. Protocol callbacks only touch the tracker.
+// run owns all connection operations. Protocol callbacks update the tracker
+// and queue destructor requests for the owner.
 func (w *watch) run(ctx context.Context, ready chan<- error) {
 	defer close(w.done)
 	conn, err := neferclient.Connect(ctx, "")
@@ -62,6 +63,7 @@ func (w *watch) run(ctx context.Context, ready chan<- error) {
 		_ = conn.Display().Close()
 		close(setupCanceled)
 	})
+	cleanup := newCleanupQueue()
 	var next uint64
 	mgr, _, err := conn.Bind(wlr.ForeignToplevelManagerInterface, 3, func(c *wl.Context) *wlr.ForeignToplevelManager {
 		m := wlr.NewForeignToplevelManager(c)
@@ -70,7 +72,10 @@ func (w *watch) run(ctx context.Context, ready chan<- error) {
 			id := next
 			h.OnState(func(state []byte) { w.tracker.state(id, state) })
 			h.OnDone(func() { w.tracker.done(id) })
-			h.OnClosed(func() { w.tracker.closed(id) })
+			h.OnClosed(func() {
+				w.tracker.closed(id)
+				cleanup.add(h.Destroy)
+			})
 		})
 		return m
 	})
@@ -94,23 +99,31 @@ func (w *watch) run(ctx context.Context, ready chan<- error) {
 		w.err = errors.Join(w.err, mgr.Stop())
 		conn.Context().Unregister(mgr)
 	}()
+	if err := cleanup.drain(); err != nil {
+		ready <- fmt.Errorf("destroy closed toplevels: %w", err)
+		return
+	}
 	w.tracker.start()
 	ready <- nil
 	for {
+		var err error
 		select {
 		case <-ctx.Done():
 			return
 		case <-w.stop:
 			return
+		case <-cleanup.wake:
+			err = cleanup.drain()
 		case <-conn.Wake():
-			if err := conn.Dispatch(nil); err != nil {
-				// Losing observation must not allow typing to continue unchecked.
-				w.tracker.mu.Lock()
-				w.tracker.signal()
-				w.tracker.mu.Unlock()
-				w.err = err
-				return
-			}
+			err = conn.Dispatch(nil)
+		}
+		if err != nil {
+			// Losing observation must not allow typing to continue unchecked.
+			w.tracker.mu.Lock()
+			w.tracker.signal()
+			w.tracker.mu.Unlock()
+			w.err = err
+			return
 		}
 	}
 }
