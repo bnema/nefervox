@@ -48,6 +48,8 @@ and `typing.max-duration` apply only to text typed at the end. A window/focus
 change stops typing and sends the final text to the clipboard. Cancel erases
 live text best-effort, except after a focus change or typing failure, or on
 SIGINT/SIGTERM. Audio has already reached Anthropic before cancellation.
+Live text needs the compositor's `wlr-foreign-toplevel-management` protocol to
+see focus changes; without it, text is typed once at the end.
 
 ## Configuration
 
