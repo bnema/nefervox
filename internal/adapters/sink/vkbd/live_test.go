@@ -2,10 +2,10 @@ package vkbd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -13,39 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type liveEmitter struct {
-	fakeEmitter
-	calls    int
-	failAt   int
-	cancelAt int
-	cancel   context.CancelFunc
-	tripAt   []int
-	failTrip bool
-}
-
-var errOutput = errors.New("fake output failure")
-
-func (f *liveEmitter) key(stamp, code, state uint32) error {
-	f.calls++
-	if f.calls == f.failAt {
-		return errOutput
-	}
-	err := f.fakeEmitter.key(stamp, code, state)
-	if f.calls == f.cancelAt {
-		f.cancel()
-	}
-	return err
-}
-func (f *liveEmitter) finish(ctx context.Context) error {
-	return canceledRoundtrip(ctx, f.roundtrip, func() error { return nil })
-}
-func (f *liveEmitter) roundtrip() error {
-	f.tripAt = append(f.tripAt, len(f.output))
-	if f.failTrip {
-		return errOutput
-	}
-	return f.fakeEmitter.roundtrip()
-}
 func symbol(t *testing.T, r rune) uint32 {
 	t.Helper()
 	var sym uint32
@@ -55,8 +22,8 @@ func symbol(t *testing.T, r rune) uint32 {
 }
 
 func TestLiveEdits(t *testing.T) {
-	f := &liveEmitter{}
-	l := &liveText{session: newSession(f)}
+	f := &emitterRecord{}
+	l := &liveText{session: newSession(newEmitter(t, f))}
 	var field []rune
 	for _, target := range []string{"bon", "bonjour", "bonsoir", "bon", "", "é界🙂", "é語", "é\n\u009b", "", ""} {
 		before := l.Typed()
@@ -98,8 +65,8 @@ func TestLivePartialOutput(t *testing.T) {
 		for at := 1; at <= 8; at++ {
 			for _, cancel := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%d/cancel=%v", target, at, cancel), func(t *testing.T) {
-					f := &liveEmitter{}
-					l := &liveText{session: newSession(f)}
+					f := &emitterRecord{}
+					l := &liveText{session: newSession(newEmitter(t, f))}
 					require.NoError(t, l.Set(context.Background(), "aé界"))
 					start := len(f.output)
 					ctx, stop := context.WithCancel(context.Background())
@@ -152,8 +119,8 @@ func TestLivePartialOutput(t *testing.T) {
 }
 
 func TestLiveCadenceAndGrowth(t *testing.T) {
-	f := &liveEmitter{}
-	l := &liveText{session: newSession(f)}
+	f := &emitterRecord{}
+	l := &liveText{session: newSession(newEmitter(t, f))}
 	ctx := context.Background()
 	require.NoError(t, l.Set(ctx, strings.Repeat("a", 130)))
 	assert.Equal(t, []int{64, 128, 130}, f.tripAt)
@@ -174,15 +141,15 @@ func TestLiveCadenceAndGrowth(t *testing.T) {
 }
 
 func TestLiveRoundtripFailure(t *testing.T) {
-	f := &liveEmitter{failTrip: true}
-	l := &liveText{session: newSession(f)}
+	f := &emitterRecord{failTrip: true}
+	l := &liveText{session: newSession(newEmitter(t, f))}
 	require.ErrorIs(t, l.Set(context.Background(), strings.Repeat("é", 70)), errOutput)
 	assert.Equal(t, strings.Repeat("é", 64), l.Typed())
 }
 
 func TestLiveCancelBeforeUpload(t *testing.T) {
-	f := &liveEmitter{}
-	l := &liveText{session: newSession(f)}
+	f := &emitterRecord{}
+	l := &liveText{session: newSession(newEmitter(t, f))}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	require.ErrorIs(t, l.Set(ctx, "界"), context.Canceled)
@@ -195,8 +162,8 @@ func TestLiveCancelBeforeUpload(t *testing.T) {
 }
 
 func TestLiveNormalizedInput(t *testing.T) {
-	f := &liveEmitter{}
-	l := &liveText{session: newSession(f)}
+	f := &emitterRecord{}
+	l := &liveText{session: newSession(newEmitter(t, f))}
 	raw := "a  b\nc "
 	normalized := domain.Normalize(raw)
 	require.NoError(t, l.Set(context.Background(), normalized))
@@ -211,8 +178,8 @@ func TestLiveNormalizedInput(t *testing.T) {
 
 func TestReleaseFailureClosesKeyboard(t *testing.T) {
 	for _, live := range []bool{false, true} {
-		f := &liveEmitter{failAt: 2}
-		s := newSession(f)
+		f := &emitterRecord{failAt: 2}
+		s := newSession(newEmitter(t, f))
 		l := &liveText{session: s}
 		var err error
 		if live {
@@ -235,90 +202,70 @@ func TestReleaseFailureClosesKeyboard(t *testing.T) {
 
 func TestCanceledBurstFinishes(t *testing.T) {
 	for _, fail := range []bool{false, true} {
-		ctx, cancel := context.WithCancel(context.Background())
-		f := &liveEmitter{cancelAt: 2, cancel: cancel, failTrip: fail}
-		l := &liveText{session: newSession(f), delay: time.Millisecond}
-		err := l.Set(ctx, "abc")
-		require.ErrorIs(t, err, context.Canceled)
-		assert.Equal(t, []int{1}, f.tripAt)
-		assert.Equal(t, "a", l.Typed())
-		if fail {
-			require.ErrorIs(t, err, errOutput)
-			require.Error(t, l.Set(context.Background(), ""))
-		} else {
-			require.NoError(t, l.Set(context.Background(), ""))
-			assert.True(t, l.session.mapping.uploaded)
-			maps := len(f.maps)
-			require.NoError(t, l.Set(context.Background(), "b"))
-			assert.Len(t, f.maps, maps)
-		}
-		cancel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			f := &emitterRecord{cancelAt: 2, cancel: cancel, failTrip: fail}
+			l := &liveText{session: newSession(newEmitter(t, f)), delay: time.Millisecond}
+			err := l.Set(ctx, "abc")
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, []int{1}, f.tripAt)
+			assert.Equal(t, "a", l.Typed())
+			if fail {
+				require.ErrorIs(t, err, errOutput)
+				require.Error(t, l.Set(context.Background(), ""))
+			} else {
+				require.NoError(t, l.Set(context.Background(), ""))
+				assert.True(t, l.session.mapping.uploaded)
+				maps := len(f.maps)
+				require.NoError(t, l.Set(context.Background(), "b"))
+				assert.Len(t, f.maps, maps)
+			}
+			cancel()
+		})
 	}
 }
 
-// blockingEmitter models a stalled compositor; transport close unblocks sync.
-type blockingEmitter struct {
-	fakeEmitter
-	entered      chan struct{}
-	disconnected chan struct{}
-	graceStarted chan struct{}
-	expire       chan time.Time
-	blockUpload  bool
-}
-
-func (f *blockingEmitter) finish(ctx context.Context) error {
-	return roundtripWithGrace(ctx, func() error {
-		close(f.entered)
-		<-f.disconnected
-		return errOutput
-	}, func() error { close(f.disconnected); return errOutput }, func() (<-chan time.Time, func()) {
-		close(f.graceStarted)
-		return f.expire, func() {}
-	})
-}
-func (f *blockingEmitter) keymap(ctx context.Context, km string) error {
-	if f.blockUpload {
-		return f.finish(ctx)
-	}
-	return f.fakeEmitter.keymap(ctx, km)
-}
 func TestCancelBlockedRoundtrip(t *testing.T) {
 	for _, n := range []int{0, 1, 64} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			f := &blockingEmitter{entered: make(chan struct{}), disconnected: make(chan struct{}), graceStarted: make(chan struct{}), expire: make(chan time.Time), blockUpload: n == 0}
-			l := &liveText{session: newSession(f)}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			result := make(chan error, 1)
-			go func() { result <- l.Set(ctx, strings.Repeat("a", max(1, n))) }()
-			select {
-			case <-f.entered:
-			case <-time.After(time.Second):
-				t.Fatal("sync not entered")
-			}
-			cancel()
-			select {
-			case <-f.graceStarted:
-			case <-time.After(5 * time.Second):
-				t.Fatal("grace not started")
-			}
-			select {
-			case <-result:
-				t.Fatal("returned before grace expired")
-			default:
-			}
-			f.expire <- time.Now()
-			select {
-			case err := <-result:
-				require.ErrorIs(t, err, context.Canceled)
-				require.ErrorIs(t, err, errOutput)
-				require.ErrorIs(t, err, context.DeadlineExceeded)
-			case <-time.After(5 * time.Second):
-				t.Fatal("Set did not stop")
-			}
-			assert.Equal(t, strings.Repeat("a", n), l.Typed())
-			require.Error(t, l.Set(context.Background(), ""))
-			require.NoError(t, l.Close())
+			synctest.Test(t, func(t *testing.T) {
+				f := &emitterRecord{}
+				f.stall(n == 0)
+				l := &liveText{session: newSession(newEmitter(t, f))}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { result <- l.Set(ctx, strings.Repeat("a", max(1, n))) }()
+				synctest.Wait()
+				select {
+				case <-f.entered:
+				default:
+					t.Fatal("sync not entered")
+				}
+				cancel()
+				// The grace timer runs on the bubble's fake clock: just before it
+				// expires, Set must still be blocked.
+				time.Sleep(250*time.Millisecond - time.Nanosecond)
+				synctest.Wait()
+				select {
+				case <-result:
+					t.Fatal("returned before grace expired")
+				default:
+				}
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				select {
+				case err := <-result:
+					require.ErrorIs(t, err, context.Canceled)
+					require.ErrorIs(t, err, errOutput)
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				default:
+					t.Fatal("Set did not stop")
+				}
+				assert.Equal(t, strings.Repeat("a", n), l.Typed())
+				require.Error(t, l.Set(context.Background(), ""))
+				require.NoError(t, l.Close())
+			})
 		})
 	}
 }

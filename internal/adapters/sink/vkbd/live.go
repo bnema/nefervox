@@ -89,14 +89,14 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 		return err
 	}
 	out := l.session.out
-	if err := out.modifiers(); err != nil {
+	if err := out.Modifiers(); err != nil {
 		emitterFailed = true
 		return err
 	}
 	sent := 0
 	defer func() {
 		if ctx.Err() != nil && sent > 0 && !emitterFailed {
-			if flushErr := out.finish(ctx); flushErr != nil {
+			if flushErr := out.Finish(ctx); flushErr != nil {
 				emitterFailed = true
 				err = errors.Join(err, flushErr)
 				l.failed = err
@@ -108,7 +108,7 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 			return err
 		}
 		if c.keymap != "" {
-			if err := out.keymap(ctx, c.keymap); err != nil {
+			if err := out.Keymap(ctx, c.keymap); err != nil {
 				emitterFailed = true
 				return err
 			}
@@ -119,7 +119,7 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 				return err
 			}
 			stamp := func() uint32 { return uint32(time.Since(l.session.start).Milliseconds()) }
-			if err := out.key(stamp(), code, keyPressed); err != nil {
+			if err := out.Key(stamp(), code, keyPressed); err != nil {
 				emitterFailed = true
 				return err
 			}
@@ -136,7 +136,7 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 			}
 			sent++
 			if sent%flushEvery == 0 {
-				if err := out.finish(ctx); err != nil {
+				if err := out.Finish(ctx); err != nil {
 					emitterFailed = true
 					return errors.Join(err, ctx.Err())
 				}
@@ -146,7 +146,7 @@ func (l *liveText) Set(ctx context.Context, text string) (err error) {
 			}
 		}
 	}
-	if err := out.finish(ctx); err != nil {
+	if err := out.Finish(ctx); err != nil {
 		emitterFailed = true
 		return errors.Join(err, ctx.Err())
 	}

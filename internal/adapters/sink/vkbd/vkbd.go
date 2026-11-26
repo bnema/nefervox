@@ -38,13 +38,14 @@ type Sink struct {
 
 var _ ports.TextSink = Sink{}
 
-// emitter isolates protocol output so sessions can be exercised without Wayland.
-type emitter interface {
-	key(uint32, uint32, uint32) error
-	keymap(context.Context, string) error
-	modifiers() error
-	finish(context.Context) error
-	close() error
+// Emitter is internal plumbing: it isolates protocol output so sessions can be
+// exercised without Wayland. It is exported only so its mock can be generated.
+type Emitter interface {
+	Key(uint32, uint32, uint32) error
+	Keymap(context.Context, string) error
+	Modifiers() error
+	Finish(context.Context) error
+	Close() error
 }
 
 type waylandEmitter struct {
@@ -52,32 +53,25 @@ type waylandEmitter struct {
 	kb   *virtualkeyboard.VirtualKeyboard
 }
 
-func (e *waylandEmitter) key(t, code, state uint32) error { return e.kb.Key(t, code, state) }
-func (e *waylandEmitter) keymap(ctx context.Context, km string) error {
+func (e *waylandEmitter) Key(t, code, state uint32) error { return e.kb.Key(t, code, state) }
+func (e *waylandEmitter) Keymap(ctx context.Context, km string) error {
 	return upload(ctx, e.conn, e.kb, km)
 }
-func (e *waylandEmitter) modifiers() error { return e.kb.Modifiers(0, 0, 0, 0) }
+func (e *waylandEmitter) Modifiers() error { return e.kb.Modifiers(0, 0, 0, 0) }
 
 // canceledRoundtrip keeps normal syncs unbounded until cancellation, then gives
 // the compositor one short independent grace period. interrupt must be safe
 // concurrently with sync; owner-only connection cleanup is not called here.
 func canceledRoundtrip(ctx context.Context, sync func() error, interrupt func() error) error {
-	return roundtripWithGrace(ctx, sync, interrupt, func() (<-chan time.Time, func()) {
-		timer := time.NewTimer(250 * time.Millisecond)
-		return timer.C, func() { timer.Stop() }
-	})
-}
-
-func roundtripWithGrace(ctx context.Context, sync func() error, interrupt func() error, grace func() (<-chan time.Time, func())) error {
 	done := make(chan struct{})
 	watched := make(chan struct{})
 	var interruptErr error
 	stop := context.AfterFunc(ctx, func() {
-		expired, stopTimer := grace()
-		defer stopTimer()
+		timer := time.NewTimer(250 * time.Millisecond)
+		defer timer.Stop()
 		select {
 		case <-done:
-		case <-expired:
+		case <-timer.C:
 			interruptErr = errors.Join(ctx.Err(), context.DeadlineExceeded, interrupt())
 		}
 		close(watched)
@@ -90,24 +84,24 @@ func roundtripWithGrace(ctx context.Context, sync func() error, interrupt func()
 	return errors.Join(err, interruptErr)
 }
 
-func (e *waylandEmitter) finish(ctx context.Context) error {
+func (e *waylandEmitter) Finish(ctx context.Context) error {
 	return canceledRoundtrip(ctx, e.conn.Roundtrip, e.conn.Display().Close)
 }
-func (e *waylandEmitter) close() error {
+func (e *waylandEmitter) Close() error {
 	return errors.Join(e.kb.Destroy(), e.conn.Close())
 }
 
 // session is single-owner: bursts and close must not run concurrently.
 // A failed burst invalidates the session; callers must close it.
 type session struct {
-	out      emitter
+	out      Emitter
 	mapping  *keymapState
 	start    time.Time
 	closed   bool
 	closeErr error
 }
 
-func newSession(out emitter) *session {
+func newSession(out Emitter) *session {
 	return &session{out: out, mapping: newKeymapState(), start: time.Now()}
 }
 func openSession(ctx context.Context) (_ *session, err error) {
@@ -137,15 +131,15 @@ func openSession(ctx context.Context) (_ *session, err error) {
 func (s *session) close() error {
 	if !s.closed {
 		s.closed = true
-		s.closeErr = s.out.close()
+		s.closeErr = s.out.Close()
 	}
 	return s.closeErr
 }
 
 // release retries once, then disconnects immediately on any release failure.
 func (s *session) release(stamp, code uint32) error {
-	if err := s.out.key(stamp, code, keyReleased); err != nil {
-		retry := s.out.key(stamp, code, keyReleased)
+	if err := s.out.Key(stamp, code, keyReleased); err != nil {
+		retry := s.out.Key(stamp, code, keyReleased)
 		return errors.Join(err, retry, s.close())
 	}
 	return nil
@@ -189,12 +183,12 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 			return err
 		}
 		if c.keymap != "" {
-			if err := s.out.keymap(ctx, c.keymap); err != nil {
+			if err := s.out.Keymap(ctx, c.keymap); err != nil {
 				return err
 			}
 		}
 		// Physical modifiers still held must not apply, even on reused maps.
-		if err := s.out.modifiers(); err != nil {
+		if err := s.out.Modifiers(); err != nil {
 			return err
 		}
 		for i, code := range c.keys {
@@ -202,14 +196,14 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 				return err
 			}
 			stamp := func() uint32 { return uint32(time.Since(s.start).Milliseconds()) }
-			if err := s.out.key(stamp(), code, keyPressed); err != nil {
+			if err := s.out.Key(stamp(), code, keyPressed); err != nil {
 				return err
 			}
 			if err := s.release(stamp(), code); err != nil {
 				return err
 			}
 			if pacing.Natural || (i+1)%flushEvery == 0 {
-				if err := s.out.finish(ctx); err != nil {
+				if err := s.out.Finish(ctx); err != nil {
 					return err
 				}
 			}
@@ -218,7 +212,7 @@ func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
 			}
 			n++
 		}
-		if err := s.out.finish(ctx); err != nil {
+		if err := s.out.Finish(ctx); err != nil {
 			return err
 		}
 	}

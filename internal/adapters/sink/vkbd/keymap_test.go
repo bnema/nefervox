@@ -3,51 +3,17 @@ package vkbd
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-type fakeEmitter struct {
-	maps                          []string
-	symbols                       map[uint32]uint32
-	output                        []uint32
-	states                        []uint32
-	codes                         []uint32
-	modifiersCount, trips, closes int
-}
-
-func (f *fakeEmitter) key(_ uint32, code, state uint32) error {
-	f.codes = append(f.codes, code)
-	f.states = append(f.states, state)
-	if state == keyPressed {
-		f.output = append(f.output, f.symbols[code])
-	}
-	return nil
-}
-func (f *fakeEmitter) keymap(_ context.Context, km string) error {
-	f.maps = append(f.maps, km)
-	f.symbols = map[uint32]uint32{}
-	for _, line := range strings.Split(km, "\n") {
-		var code, sym uint32
-		if n, _ := fmt.Sscanf(line, "key <K%d> {[ 0x%x ]};", &code, &sym); n == 2 {
-			f.symbols[code] = sym
-		}
-	}
-	return nil
-}
-func (f *fakeEmitter) finish(context.Context) error { return f.roundtrip() }
-func (f *fakeEmitter) modifiers() error             { f.modifiersCount++; return nil }
-func (f *fakeEmitter) roundtrip() error             { f.trips++; return nil }
-func (f *fakeEmitter) close() error                 { f.closes++; return nil }
-
 func TestSessionSequence(t *testing.T) {
 	for _, text := range []string{"hello, world!", "élan l'é\n€\u009b"} {
 		t.Run(text, func(t *testing.T) {
-			f := &fakeEmitter{}
-			s := newSession(f)
+			f := &emitterRecord{}
+			s := newSession(newEmitter(t, f))
 			require.NoError(t, s.typeRunes(context.Background(), []rune(text), Sink{}))
 			var want []uint32
 			for _, r := range text {
@@ -74,8 +40,8 @@ func TestSessionSequence(t *testing.T) {
 }
 
 func TestSessionStableGrowingMap(t *testing.T) {
-	f := &fakeEmitter{}
-	s := newSession(f)
+	f := &emitterRecord{}
+	s := newSession(newEmitter(t, f))
 	ctx := context.Background()
 	require.NoError(t, s.typeRunes(ctx, []rune("aé"), Sink{}))
 	a, accent := s.mapping.codes['a'], s.mapping.codes['é']
@@ -95,8 +61,8 @@ func TestSessionStableGrowingMap(t *testing.T) {
 }
 
 func TestSessionOverflow(t *testing.T) {
-	f := &fakeEmitter{}
-	s := newSession(f)
+	f := &emitterRecord{}
+	s := newSession(newEmitter(t, f))
 	a := s.mapping.codes['a']
 	var text []rune
 	var want []uint32
@@ -115,8 +81,8 @@ func TestSessionOverflow(t *testing.T) {
 }
 
 func TestBackspaceFirst(t *testing.T) {
-	f := &fakeEmitter{}
-	s := newSession(f)
+	f := &emitterRecord{}
+	s := newSession(newEmitter(t, f))
 	require.NoError(t, s.backspace(context.Background(), 1))
 	require.NoError(t, s.typeRunes(context.Background(), []rune("é"), Sink{}))
 	assert.Len(t, f.maps, 1)

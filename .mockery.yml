@@ -25,3 +25,10 @@ packages:
       Authenticator:
       FocusWatcher:
       FocusWatch:
+  bnema.dev/nefervox/internal/adapters/sink/vkbd:
+    config:
+      dir: internal/mocks/vkbd
+      pkgname: vkbdmocks
+      filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
+    interfaces:
+      Emitter:
