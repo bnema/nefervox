@@ -338,16 +338,21 @@ func TestCancelBlockedRoundtrip(t *testing.T) {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var codes []uint32
+				var extraFinish int
 				entered, disconnected := make(chan struct{}), make(chan struct{})
 				em := vkbdmocks.NewMockEmitter(t)
 				em.EXPECT().Modifiers().Return(nil).Once()
+				// Set runs off the test goroutine: calls that must not happen are
+				// recorded (Maybe) and asserted below instead of panicking there.
 				if n == 0 {
 					em.EXPECT().Keymap(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ string) error { return stall(entered, disconnected)(ctx) }).Once()
+					em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Run(func(_, code, _ uint32) { codes = append(codes, code) }).Return(nil).Maybe()
 				} else {
 					em.EXPECT().Keymap(mock.Anything, mock.Anything).Return(nil).Once()
 					em.EXPECT().Key(mock.Anything, mock.Anything, mock.Anything).Run(func(_, code, _ uint32) { codes = append(codes, code) }).Return(nil)
 					em.EXPECT().Finish(mock.Anything).RunAndReturn(stall(entered, disconnected)).Once()
 				}
+				em.EXPECT().Finish(mock.Anything).Run(func(context.Context) { extraFinish++ }).Return(nil).Maybe()
 				em.EXPECT().Close().Return(nil).Once()
 				l := &liveText{session: newSession(em)}
 				ctx, cancel := context.WithCancel(context.Background())
@@ -381,6 +386,7 @@ func TestCancelBlockedRoundtrip(t *testing.T) {
 					t.Fatal("Set did not stop")
 				}
 				assert.Len(t, codes, 2*n)
+				assert.Zero(t, extraFinish, "no roundtrip after the stalled one")
 				assert.Equal(t, strings.Repeat("a", n), l.Typed())
 				require.Error(t, l.Set(context.Background(), ""))
 				require.NoError(t, l.Close())
