@@ -45,6 +45,17 @@ func typingInto(t *testing.T, m *portsmocks.MockLiveText, typed *string) func(co
 	}
 }
 
+// forbidSet allows Set(text) without failing on the typer goroutine and
+// returns a flag the test asserts false once Run has returned.
+func forbidSet(m *portsmocks.MockLiveText, text string) *bool {
+	var called bool
+	m.EXPECT().Set(mock.Anything, text).RunAndReturn(func(context.Context, string) error {
+		called = true
+		return nil
+	}).Maybe()
+	return &called
+}
+
 // blockUntilDone is a Set that only returns once its ctx ends.
 func blockUntilDone(ctx context.Context, _ string) error {
 	<-ctx.Done()

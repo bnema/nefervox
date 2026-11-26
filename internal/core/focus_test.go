@@ -37,6 +37,10 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 					// Focus lost mid-interim: no final Set and no erase.
 					live.EXPECT().Set(mock.Anything, "partial").RunAndReturn(loseFocus).Once()
 				}
+				finalTyped, erased := forbidSet(live, "final"), forbidSet(live, "")
+				if phase == "final" {
+					finalTyped = new(bool)
+				}
 				live.EXPECT().Close().Return(nil).Once()
 				f.s.Live = newLiveSink(t, live, nil)
 				reader, writer := io.Pipe()
@@ -64,8 +68,11 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 					}
 				}()
 				err := f.s.Run(context.Background(), cmds)
+				require.False(t, *finalTyped, "no final Set after a focus change")
+				require.False(t, *erased, "no erase after a focus change")
 				if phase == "cancel" {
 					require.ErrorIs(t, err, domain.ErrCanceled)
+					require.NotContains(t, err.Error(), "erase dictated text", "a focus change skips the erase")
 				} else {
 					require.ErrorContains(t, err, "focus changed, text copied to clipboard")
 				}

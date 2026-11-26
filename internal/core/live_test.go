@@ -100,6 +100,7 @@ func TestLiveTaintFallback(t *testing.T) {
 		typingInto(t, live, &typed)
 		// The failed interim taints the typer: no final Set, no erase.
 		live.EXPECT().Set(mock.Anything, "partial").Return(errors.New("keyboard failed")).Once()
+		finalTyped := forbidSet(live, "final")
 		live.EXPECT().Close().Return(nil).Once()
 		f.s.Live = newLiveSink(t, live, nil)
 		reader, writer := io.Pipe()
@@ -115,7 +116,9 @@ func TestLiveTaintFallback(t *testing.T) {
 		})
 		go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
 		f.fb.EXPECT().Insert(mock.Anything, "final").Return(nil)
-		require.ErrorContains(t, f.s.Run(context.Background(), cmds), "typing failed, text copied to clipboard")
+		err := f.s.Run(context.Background(), cmds)
+		require.False(t, *finalTyped, "no final Set after a taint")
+		require.ErrorContains(t, err, "typing failed, text copied to clipboard")
 	})
 }
 
@@ -134,7 +137,10 @@ func TestLiveCancel(t *testing.T) {
 				if phase == "final" {
 					live.EXPECT().Set(mock.Anything, "final").RunAndReturn(blockUntilDone).Once()
 				}
-				if phase != "parent" {
+				erasedOnParent := new(bool)
+				if phase == "parent" {
+					erasedOnParent = forbidSet(live, "")
+				} else {
 					live.EXPECT().Set(mock.Anything, "").RunAndReturn(func(ctx context.Context, s string) error {
 						eraseCtxErr = ctx.Err()
 						return apply(ctx, s)
@@ -172,7 +178,8 @@ func TestLiveCancel(t *testing.T) {
 				err := f.s.Run(ctx, cmds)
 				require.ErrorIs(t, err, domain.ErrCanceled)
 				if phase == "parent" {
-					require.Equal(t, "partial", typed, "a parent cancel must not erase")
+					require.False(t, *erasedOnParent, "a parent cancel must not erase")
+					require.Equal(t, "partial", typed)
 				} else {
 					require.NoError(t, eraseCtxErr, "erase must get a live context")
 					require.Equal(t, "", typed)
