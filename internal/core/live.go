@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -34,7 +35,6 @@ func newLiveTyper(parent context.Context, text ports.LiveText) *liveTyper {
 	l := &liveTyper{wake: make(chan struct{}, 1), requests: make(chan liveRequest), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(l.done)
-		defer text.Close()
 		var taint error
 		set := func(ctx context.Context, target string) error {
 			if taint != nil {
@@ -64,9 +64,11 @@ func newLiveTyper(parent context.Context, text ports.LiveText) *liveTyper {
 				if r.finish {
 					var err error
 					if r.erase && taint == nil {
-						err = set(r.ctx, "")
+						if e := set(r.ctx, ""); e != nil {
+							err = fmt.Errorf("erase dictated text: %w", e)
+						}
 					}
-					r.reply <- err
+					r.reply <- errors.Join(err, text.Close())
 					return
 				}
 				// A final supersedes every queued interim.
@@ -95,12 +97,18 @@ func (l *liveTyper) final(ctx context.Context, text string) error {
 	return <-reply
 }
 
-func (l *liveTyper) close(parent context.Context, erase bool) {
+func (l *liveTyper) close(parent context.Context, erase bool) error {
 	l.cancel() // interrupt and serialize behind any running Set
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer cancel()
+	stop := context.AfterFunc(parent, cancel)
+	defer stop()
+	if parent.Err() != nil {
+		cancel()
+	}
 	reply := make(chan error, 1)
 	l.requests <- liveRequest{ctx: ctx, finish: true, erase: erase && parent.Err() == nil, reply: reply}
-	<-reply
+	err := <-reply
 	<-l.done
+	return err
 }

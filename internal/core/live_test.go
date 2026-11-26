@@ -16,12 +16,13 @@ import (
 )
 
 type fakeLive struct {
-	t      *testing.T
-	typed  string
-	calls  []string
-	hook   func(context.Context, string) error
-	active atomic.Bool
-	closed bool
+	t        *testing.T
+	typed    string
+	calls    []string
+	hook     func(context.Context, string) error
+	active   atomic.Bool
+	closed   bool
+	closeErr error
 }
 
 func (f *fakeLive) Set(ctx context.Context, text string) error {
@@ -42,7 +43,7 @@ func (f *fakeLive) Set(ctx context.Context, text string) error {
 	return nil
 }
 func (f *fakeLive) Typed() string { return f.typed }
-func (f *fakeLive) Close() error  { f.closed = true; return nil }
+func (f *fakeLive) Close() error  { f.closed = true; return f.closeErr }
 
 type liveSinkFunc func(context.Context) (ports.LiveText, error)
 
@@ -225,4 +226,75 @@ func TestLiveCapBoundaryAndTaintedCancel(t *testing.T) {
 		l.close(context.Background(), true)
 		require.Equal(t, []string{"first"}, f.calls)
 	})
+}
+
+func TestLiveEraseInterruptedByParent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent, cancel := context.WithCancel(context.Background())
+		f := &fakeLive{t: t, hook: func(ctx context.Context, text string) error {
+			require.Equal(t, "", text)
+			require.NoError(t, ctx.Err())
+			cancel()
+			<-ctx.Done()
+			return ctx.Err()
+		}}
+		l := newLiveTyper(parent, f)
+		err := l.close(parent, true)
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorContains(t, err, "erase dictated text:")
+		require.Equal(t, []string{""}, f.calls)
+		require.True(t, f.closed)
+	})
+}
+
+func TestLiveCleanupErrorsJoinedOnCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		eraseErr := errors.New("erase failed")
+		closeErr := errors.New("close failed")
+		f := newFixture(t)
+		live := &fakeLive{t: t, closeErr: closeErr, hook: func(context.Context, string) error { return eraseErr }}
+		f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
+		f.s.Streamer = streamFunc(func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Cancel().Return()
+		cmds := make(chan domain.Command, 1)
+		cmds <- domain.CommandCancel
+		err := f.s.Run(context.Background(), cmds)
+		require.ErrorIs(t, err, domain.ErrCanceled)
+		require.ErrorIs(t, err, eraseErr)
+		require.ErrorIs(t, err, closeErr)
+		require.ErrorContains(t, err, "erase dictated text:")
+		require.True(t, live.closed)
+	})
+}
+
+func TestLiveFallbackCancel(t *testing.T) {
+	for _, blocking := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFixture(t)
+			live := &fakeLive{t: t, hook: func(context.Context, string) error { return errors.New("tainted") }}
+			f.s.Live = liveSinkFunc(func(context.Context) (ports.LiveText, error) { return live, nil })
+			f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+			f.rec.EXPECT().Stop().Return(f.audio(), nil)
+			f.s.Streamer = streamFunc(func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+				_, _ = io.ReadAll(r)
+				return "final", nil
+			})
+			cmds := toggled()
+			f.fb.EXPECT().Insert(mock.Anything, "final").RunAndReturn(func(ctx context.Context, _ string) error {
+				cmds <- domain.CommandCancel
+				if blocking {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return nil
+			})
+			require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+			require.Len(t, live.calls, 1) // no erase after taint
+			require.True(t, live.closed)
+		})
+	}
 }

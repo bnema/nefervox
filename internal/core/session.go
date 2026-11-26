@@ -54,7 +54,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		}
 	}
 	if live != nil {
-		defer func() { live.close(ctx, errors.Is(err, domain.ErrCanceled)) }()
+		defer func() { err = errors.Join(err, live.close(ctx, errors.Is(err, domain.ErrCanceled))) }()
 	}
 	rec, err := s.Recorder.Start(ctx)
 	if err != nil {
@@ -212,12 +212,13 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		return err
 	}
 	watchDone := make(chan struct{})
-	defer func() { abort(); <-watchDone }()
+	watchCtx, stopWatch := context.WithCancel(pctx)
+	defer func() { stopWatch(); abort(); <-watchDone }()
 	go func() {
 		defer close(watchDone)
 		for {
 			select {
-			case <-pctx.Done():
+			case <-watchCtx.Done():
 				return
 			case c, ok := <-cmds:
 				if !ok {
@@ -240,7 +241,16 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			if s.Fallback == nil {
 				return fmt.Errorf("insert: %w", lerr)
 			}
-			if ferr := s.Fallback.Insert(ctx, text); ferr != nil {
+			ferr := s.Fallback.Insert(pctx, text)
+			stopWatch()
+			<-watchDone
+			if err := resolvePending(); err != nil {
+				return err
+			}
+			if pctx.Err() != nil {
+				return domain.ErrCanceled
+			}
+			if ferr != nil {
 				return errors.Join(fmt.Errorf("insert: %w", lerr), fmt.Errorf("fallback: %w", ferr))
 			}
 			return fmt.Errorf("typing failed, text copied to clipboard: %w", lerr)
