@@ -34,6 +34,15 @@ type liveTyper struct {
 	loseFocus    context.CancelFunc
 	focusChanged atomic.Bool
 	changed      <-chan struct{}
+	// Guarded by mu; counts only, never text.
+	firstText time.Time
+	stats     liveStats
+}
+
+// liveStats counts the live edits of one dictation.
+type liveStats struct {
+	skipped, maxBackspaces                                         int
+	typedRunes, finalRunes, prefixRunes, finalBackspaces, inserted int
 }
 
 func newLiveTyper(parent context.Context, text ports.LiveText, delay time.Duration) *liveTyper {
@@ -86,7 +95,14 @@ func newLiveTyper(parent context.Context, text ports.LiveText, delay time.Durati
 				target := domain.Normalize(l.latest)
 				l.mu.Unlock()
 				// set refuses after a taint; the cap keeps interim corrections short.
-				if n, _ := domain.Edit(text.Typed(), target); n <= 32 {
+				n, _ := domain.Edit(text.Typed(), target)
+				l.mu.Lock()
+				l.stats.maxBackspaces = max(l.stats.maxBackspaces, n)
+				if n > 32 {
+					l.stats.skipped++
+				}
+				l.mu.Unlock()
+				if n <= 32 {
 					_ = set(ctx, target)
 				}
 			case r := <-l.requests:
@@ -104,6 +120,15 @@ func newLiveTyper(parent context.Context, text ports.LiveText, delay time.Durati
 				}
 				// A final supersedes every queued interim.
 				updates = nil
+				typed := text.Typed()
+				n, insert := domain.Edit(typed, r.text)
+				l.mu.Lock()
+				l.stats.typedRunes = utf8.RuneCountInString(typed)
+				l.stats.finalRunes = utf8.RuneCountInString(r.text)
+				l.stats.prefixRunes = l.stats.typedRunes - n
+				l.stats.finalBackspaces = n
+				l.stats.inserted = utf8.RuneCountInString(insert)
+				l.mu.Unlock()
 				r.reply <- set(r.ctx, r.text)
 			}
 		}
@@ -114,11 +139,21 @@ func newLiveTyper(parent context.Context, text ports.LiveText, delay time.Durati
 func (l *liveTyper) update(text string) {
 	l.mu.Lock()
 	l.latest = text
+	if l.firstText.IsZero() && domain.Normalize(text) != "" {
+		l.firstText = time.Now()
+	}
 	l.mu.Unlock()
 	select {
 	case l.wake <- struct{}{}:
 	default:
 	}
+}
+
+// counts returns the edit counts and when the first non-empty interim arrived.
+func (l *liveTyper) counts() (liveStats, time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stats, l.firstText
 }
 
 func (l *liveTyper) final(ctx context.Context, text string) error {

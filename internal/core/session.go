@@ -38,11 +38,35 @@ type Session struct {
 	// TrailingSpace appends a space so the next dictation does not stick
 	// to this one.
 	TrailingSpace bool
+
+	stats Stats
 }
+
+// Stats describes the last Run with durations and counts, never text.
+type Stats struct {
+	// FirstText is from recording start to the first non-empty interim; 0 if none.
+	FirstText time.Duration
+	// StopToFinal is from the user stop to the final text delivered; 0 if not delivered.
+	StopToFinal time.Duration
+	// Source is "stream" or "block": the path that produced the final text.
+	Source string
+	// Fallback is why a stream fell back to block: "timeout", "error" or "early".
+	Fallback string
+	// Skipped counts interims over the backspace cap; MaxBackspaces is the
+	// largest backspace count an interim requested.
+	Skipped, MaxBackspaces int
+	// The final live edit: runes typed before it, final runes, their common
+	// prefix, and the backspaces and runes it typed.
+	TypedRunes, FinalRunes, PrefixRunes, FinalBackspaces, FinalInsertRunes int
+}
+
+// Stats returns the stats of the last Run.
+func (s *Session) Stats() Stats { return s.stats }
 
 // Run records until a toggle command, transcribes and delivers the text. A
 // cancel command or ctx ends it early. The overlay is closed on return.
 func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err error) {
+	s.stats = Stats{}
 	defer func() {
 		if err != nil && !errors.Is(err, domain.ErrCanceled) && !errors.Is(err, context.Canceled) {
 			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: err.Error()})
@@ -95,6 +119,18 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	rec, err := s.Recorder.Start(ctx)
 	if err != nil {
 		return fmt.Errorf("record: %w", err)
+	}
+	started := time.Now()
+	if live != nil {
+		defer func() {
+			c, first := live.counts()
+			s.stats.Skipped, s.stats.MaxBackspaces = c.skipped, c.maxBackspaces
+			s.stats.TypedRunes, s.stats.FinalRunes, s.stats.PrefixRunes = c.typedRunes, c.finalRunes, c.prefixRunes
+			s.stats.FinalBackspaces, s.stats.FinalInsertRunes = c.finalBackspaces, c.inserted
+			if !first.IsZero() {
+				s.stats.FirstText = first.Sub(started)
+			}
+		}()
 	}
 	type result struct {
 		text  string
@@ -204,6 +240,14 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		}
 		text, err = r.text, r.err
 		useBlock = !received || r.early || err != nil
+		switch {
+		case !received:
+			s.stats.Fallback = "timeout"
+		case err != nil:
+			s.stats.Fallback = "error"
+		case r.early:
+			s.stats.Fallback = "early"
+		}
 		if useBlock {
 			streamCancel()
 		}
@@ -225,6 +269,10 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		cancel()
 		<-done
 		text, err = r.text, r.err
+	}
+	s.stats.Source = "stream"
+	if useBlock {
+		s.stats.Source = "block"
 	}
 	if err := resolvePending(); err != nil {
 		return err
@@ -269,6 +317,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	}()
 	if live != nil {
 		lerr := live.final(pctx, text)
+		if lerr == nil {
+			s.stats.StopToFinal = time.Since(stopped)
+		}
 		if pctx.Err() != nil {
 			return domain.ErrCanceled
 		}
@@ -311,6 +362,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		}
 		return fmt.Errorf("typing failed, text copied to clipboard: %w", err)
 	}
+	s.stats.StopToFinal = time.Since(stopped)
 	return nil
 }
 
