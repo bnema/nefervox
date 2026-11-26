@@ -392,6 +392,9 @@ func TestCancelBlockedRoundtrip(t *testing.T) {
 				assert.Len(t, codes, 2*n)
 				assert.Zero(t, extraFinish, "no roundtrip after the stalled one")
 				assertKeymapFirst(t, em)
+				if n == 0 {
+					em.AssertNotCalled(t, "Modifiers")
+				}
 				assert.Equal(t, strings.Repeat("a", n), l.Typed())
 				require.Error(t, l.Set(context.Background(), ""))
 				require.NoError(t, l.Close())
