@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -23,6 +24,8 @@ type Transcriber struct {
 	Credentials ports.CredentialSource
 	URL         string
 	Client      *http.Client
+	// Quiet is the unchanged-transcript interval before CloseStream; zero uses 3s.
+	Quiet time.Duration
 }
 
 var _ ports.Transcriber = (*Transcriber)(nil)
@@ -69,72 +72,158 @@ func (t *Transcriber) Transcribe(ctx context.Context, audio domain.Audio, langua
 		}
 		return "", fmt.Errorf("anthropic: WebSocket connection failed")
 	}
-	defer c.CloseNow()
-	type result struct {
-		text string
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() { text, err := readTranscript(ctx, c); done <- result{text, err} }()
-	write := func(typ websocket.MessageType, b []byte) error {
-		if err := c.Write(ctx, typ, b); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return fmt.Errorf("anthropic: WebSocket write failed")
+	return t.stream(ctx, c, pcm)
+}
+
+// voiceConn permits deterministic tests of writes racing reader completion.
+type voiceConn interface {
+	Read(context.Context) (websocket.MessageType, []byte, error)
+	Write(context.Context, websocket.MessageType, []byte) error
+	CloseNow() error
+}
+
+func (t *Transcriber) stream(parent context.Context, c voiceConn, pcm []byte) (string, error) {
+	ctx, cancel := context.WithCancel(parent)
+	var text string
+	var readErr error
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	var finalCtx context.Context
+	var mu sync.Mutex
+	lastChange := time.Now()
+	changed := make(chan struct{}, 1)
+	update := func() {
+		mu.Lock()
+		lastChange = time.Now()
+		mu.Unlock()
+		select {
+		case changed <- struct{}{}:
+		default:
 		}
-		return nil
 	}
-	if err := write(websocket.MessageText, []byte(`{"type":"KeepAlive"}`)); err != nil {
-		return "", err
+	go func() {
+		defer close(exited)
+		text, readErr = readTranscript(ctx, c, update)
+		// Publish the result before interrupting a potentially blocked writer.
+		close(done)
+		cancel()
+		_ = c.CloseNow()
+	}()
+	defer func() { cancel(); _ = c.CloseNow(); <-exited }()
+	terminal := func() (string, error) {
+		<-done
+		if parent.Err() != nil {
+			return "", parent.Err()
+		}
+		if finalCtx != nil && finalCtx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("anthropic: timed out waiting for final transcript")
+		}
+		return text, readErr
 	}
-	// One writer owns both audio and keepalives, avoiding interleaved control messages.
+	write := func(wctx context.Context, typ websocket.MessageType, b []byte) error {
+		return c.Write(wctx, typ, b)
+	}
+	failWrite := func() (string, error) {
+		// coder/websocket closes the connection on write failure, waking Read.
+		// Do not cancel first: a normal close already being read owns its transcript.
+		return terminal()
+	}
 	ticker := time.NewTicker(8 * time.Second)
 	defer ticker.Stop()
-	keepAlive := func() error {
-		select {
-		case <-ticker.C:
-			return write(websocket.MessageText, []byte(`{"type":"KeepAlive"}`))
-		default:
-			return nil
-		}
+	keepAlive := func(wctx context.Context) error {
+		return write(wctx, websocket.MessageText, []byte(`{"type":"KeepAlive"}`))
+	}
+	if err := keepAlive(ctx); err != nil {
+		return failWrite()
 	}
 	for start := 0; start < len(pcm); start += 3200 {
-		if err := keepAlive(); err != nil {
-			return "", err
+		select {
+		case <-done:
+			return terminal()
+		case <-ticker.C:
+			if err := keepAlive(ctx); err != nil {
+				return failWrite()
+			}
+		default:
 		}
-		if err := write(websocket.MessageBinary, pcm[start:min(start+3200, len(pcm))]); err != nil {
-			select {
-			case r := <-done:
-				return r.text, r.err
-			default:
-				return "", err
+		if err := write(ctx, websocket.MessageBinary, pcm[start:min(start+3200, len(pcm))]); err != nil {
+			return failWrite()
+		}
+	}
+	quiet := t.Quiet
+	if quiet <= 0 {
+		quiet = 3 * time.Second
+	}
+	// Start the silent-audio grace period after upload, not at connection time.
+	mu.Lock()
+	lastChange = time.Now()
+	mu.Unlock()
+	quietTimer := time.NewTimer(quiet)
+	defer quietTimer.Stop()
+	duration := time.Duration(len(pcm)) * time.Second / 32000
+	drainCtx, drainCancel := context.WithTimeout(ctx, max(30*time.Second, duration))
+	defer drainCancel()
+	// Drain writes are bounded too; finalization also cancels the reader.
+
+waitQuiet:
+	for {
+		select {
+		case <-done:
+			return terminal()
+		case <-drainCtx.Done():
+			break waitQuiet
+		case <-changed:
+			mu.Lock()
+			remaining := time.Until(lastChange.Add(quiet))
+			mu.Unlock()
+			quietTimer.Reset(max(0, remaining))
+		case <-quietTimer.C:
+			mu.Lock()
+			remaining := time.Until(lastChange.Add(quiet))
+			mu.Unlock()
+			if remaining <= 0 {
+				break waitQuiet
+			}
+			quietTimer.Reset(remaining)
+		case <-ticker.C:
+			if err := keepAlive(drainCtx); err != nil {
+				return failWrite()
 			}
 		}
 	}
-	if err := write(websocket.MessageText, []byte(`{"type":"CloseStream"}`)); err != nil {
-		return "", err
+
+	// Reaching the overall drain bound still finalizes, rather than silently
+	// succeeding with whatever text has arrived. Parent cancellation wins.
+	if ctx.Err() != nil {
+		return terminal()
 	}
-	timeout := max(10*time.Second, time.Duration(len(pcm))*time.Second/64000)
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+	var finalCancel context.CancelFunc
+	finalCtx, finalCancel = context.WithTimeout(ctx, max(10*time.Second, duration/2))
+	defer finalCancel()
+	stopFinal := context.AfterFunc(finalCtx, cancel)
+	defer stopFinal()
+	if err := write(finalCtx, websocket.MessageText, []byte(`{"type":"CloseStream"}`)); err != nil {
+		return failWrite()
+	}
 	for {
 		select {
-		case r := <-done:
-			return r.text, r.err
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-timer.C:
-			return "", fmt.Errorf("anthropic: timed out waiting for final transcript")
+		case <-done:
+			if finalCtx.Err() == context.DeadlineExceeded && parent.Err() == nil {
+				return "", fmt.Errorf("anthropic: timed out waiting for final transcript")
+			}
+			return terminal()
+		case <-finalCtx.Done():
+			cancel()
+			return terminal()
 		case <-ticker.C:
-			if err := write(websocket.MessageText, []byte(`{"type":"KeepAlive"}`)); err != nil {
-				return "", err
+			if err := keepAlive(finalCtx); err != nil {
+				return failWrite()
 			}
 		}
 	}
 }
 
-func readTranscript(ctx context.Context, c *websocket.Conn) (string, error) {
+func readTranscript(ctx context.Context, c voiceConn, update func()) (string, error) {
 	var segments []string
 	pending := ""
 	commit := func() {
@@ -167,7 +256,10 @@ func readTranscript(ctx context.Context, c *websocket.Conn) (string, error) {
 		}
 		switch event.Type {
 		case "TranscriptText", "TranscriptInterim":
-			pending = event.Data
+			if pending != event.Data {
+				pending = event.Data
+				update()
+			}
 		case "TranscriptEndpoint":
 			commit()
 		case "TranscriptError", "error":

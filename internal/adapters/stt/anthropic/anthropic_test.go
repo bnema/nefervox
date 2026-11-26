@@ -78,7 +78,7 @@ func TestTranscribe(t *testing.T) {
 			binary.LittleEndian.PutUint32(wav[4:8], uint32(len(wav)-8))
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			text, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL}).Transcribe(ctx, domain.Audio{Data: wav}, lang)
+			text, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL, Quiet: time.Millisecond * 20}).Transcribe(ctx, domain.Audio{Data: wav}, lang)
 			require.NoError(t, err)
 			assert.Equal(t, "Bonjour monde.", text)
 		})
@@ -110,7 +110,7 @@ func TestServerErrors(t *testing.T) {
 				_, _, _ = c.Read(r.Context())
 			}))
 			defer srv.Close()
-			_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV([]byte{0, 0})}, "")
+			_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL, Quiet: time.Millisecond * 20}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV([]byte{0, 0})}, "")
 			assert.ErrorContains(t, err, "transcription failed")
 			assert.NotContains(t, err.Error(), "secret")
 		})
@@ -122,7 +122,7 @@ func TestUpgradeRejected(t *testing.T) {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
 			defer srv.Close()
-			_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV([]byte{0, 0})}, "")
+			_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL, Quiet: time.Millisecond * 20}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV([]byte{0, 0})}, "")
 			assert.ErrorContains(t, err, strconv.Itoa(status))
 			if status != 500 {
 				assert.ErrorIs(t, err, domain.ErrUnauthorized)
@@ -166,7 +166,7 @@ func TestContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { <-ready; cancel() }()
-	_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL}).Transcribe(ctx, domain.Audio{Data: recorder.WAV([]byte{0, 0})}, "")
+	_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL, Quiet: time.Millisecond * 20}).Transcribe(ctx, domain.Audio{Data: recorder.WAV([]byte{0, 0})}, "")
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
@@ -197,9 +197,142 @@ func TestFinalizeTimeoutAndKeepAlive(t *testing.T) {
 	}))
 	defer srv.Close()
 	start := time.Now()
-	_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV([]byte{0, 0})}, "")
+	_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL, Quiet: time.Millisecond * 20}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV([]byte{0, 0})}, "")
 	assert.ErrorContains(t, err, "timed out")
 	assert.GreaterOrEqual(t, time.Since(start), 10*time.Second)
 }
 
 func returnAfterRead(c *websocket.Conn, ctx context.Context) { _, _, _ = c.Read(ctx) }
+
+func TestQuietBeforeCloseStream(t *testing.T) {
+	const quiet = 60 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		defer c.CloseNow()
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		for {
+			typ, _, err := c.Read(ctx)
+			if !assert.NoError(t, err) {
+				return
+			}
+			if typ == websocket.MessageBinary {
+				break
+			}
+		}
+		// Processing stops immediately on CloseStream, modeling the truncating server.
+		incoming := make(chan string, 1)
+		go func() {
+			defer close(incoming)
+			for {
+				_, b, err := c.Read(ctx)
+				if err != nil {
+					return
+				}
+				incoming <- string(b)
+			}
+		}()
+		last := time.Now()
+		for _, text := range []string{"one", "one two", "one two three"} {
+			select {
+			case msg := <-incoming:
+				t.Errorf("premature CloseStream: %s", msg)
+				return
+			case <-time.After(quiet / 2):
+			}
+			if !assert.NoError(t, c.Write(ctx, websocket.MessageText, []byte(`{"type":"TranscriptText","data":"`+text+`"}`))) {
+				return
+			}
+			last = time.Now()
+		}
+		msg := <-incoming
+		assert.JSONEq(t, `{"type":"CloseStream"}`, msg)
+		assert.GreaterOrEqual(t, time.Since(last), quiet-5*time.Millisecond)
+		_ = c.Close(websocket.StatusNormalClosure, "")
+	}))
+	defer srv.Close()
+	text, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL, Quiet: quiet}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV([]byte{0, 0})}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "one two three", text)
+}
+
+func TestReaderFailureInterruptsUpload(t *testing.T) {
+	for _, event := range []string{`{"type":"TranscriptError"}`, `{malformed`} {
+		t.Run(event, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				defer c.CloseNow()
+				_ = c.Write(r.Context(), websocket.MessageText, []byte(event))
+				<-release // deliberately never read the upload
+			}))
+			defer srv.Close()
+			defer close(release)
+			done := make(chan error, 1)
+			go func() {
+				_, err := (&Transcriber{Credentials: credentials{}, URL: srv.URL}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV(make([]byte, 16<<20))}, "")
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				assert.Error(t, err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("upload stuck after reader failure")
+			}
+		})
+	}
+}
+
+type racingConn struct {
+	target     string
+	trigger    chan struct{}
+	readStep   int
+	keepalives int
+}
+
+func (c *racingConn) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+	if c.readStep == 0 {
+		c.readStep++
+		return websocket.MessageText, []byte(`{"type":"TranscriptText","data":"complete"}`), nil
+	}
+	select {
+	case <-c.trigger:
+		return 0, nil, websocket.CloseError{Code: websocket.StatusNormalClosure}
+	case <-ctx.Done():
+		return 0, nil, ctx.Err()
+	}
+}
+func (c *racingConn) Write(ctx context.Context, _ websocket.MessageType, b []byte) error {
+	var msg struct{ Type string }
+	_ = json.Unmarshal(b, &msg)
+	if msg.Type == "KeepAlive" {
+		c.keepalives++
+		if c.keepalives == 1 {
+			return nil
+		}
+	}
+	if msg.Type == c.target {
+		close(c.trigger)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+func (c *racingConn) CloseNow() error { return nil }
+
+func TestNormalCloseWinsWriteFailure(t *testing.T) {
+	for _, target := range []string{"CloseStream", "KeepAlive"} {
+		t.Run(target, func(t *testing.T) {
+			c := &racingConn{target: target, trigger: make(chan struct{})}
+			text, err := (&Transcriber{Quiet: time.Millisecond}).stream(context.Background(), c, nil)
+			require.NoError(t, err)
+			assert.Equal(t, "complete", text)
+		})
+	}
+}
