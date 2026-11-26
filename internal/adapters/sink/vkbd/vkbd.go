@@ -37,52 +37,127 @@ type Sink struct {
 
 var _ ports.TextSink = Sink{}
 
-// Insert types text into the focused window.
-func (s Sink) Insert(ctx context.Context, text string) (err error) {
+// emitter isolates protocol output so sessions can be exercised without Wayland.
+type emitter interface {
+	key(uint32, uint32, uint32) error
+	keymap(string) error
+	modifiers() error
+	roundtrip() error
+	close() error
+}
+
+type waylandEmitter struct {
+	conn *neferclient.Conn
+	kb   *virtualkeyboard.VirtualKeyboard
+}
+
+func (e *waylandEmitter) key(t, code, state uint32) error { return e.kb.Key(t, code, state) }
+func (e *waylandEmitter) keymap(km string) error          { return upload(e.conn, e.kb, km) }
+func (e *waylandEmitter) modifiers() error                { return e.kb.Modifiers(0, 0, 0, 0) }
+func (e *waylandEmitter) roundtrip() error                { return e.conn.Roundtrip() }
+func (e *waylandEmitter) close() error {
+	// Preserve Insert's cleanup contract: only connection-close errors surface.
+	_ = e.kb.Destroy()
+	_ = e.conn.Roundtrip()
+	return e.conn.Close()
+}
+
+// session is single-owner: bursts and close must not run concurrently.
+// A failed burst invalidates the session; callers must close it.
+type session struct {
+	out     emitter
+	mapping *keymapState
+	start   time.Time
+}
+
+func newSession(out emitter) *session {
+	return &session{out: out, mapping: newKeymapState(), start: time.Now()}
+}
+func openSession(ctx context.Context) (_ *session, err error) {
 	conn, err := neferclient.Connect(ctx, "")
 	if err != nil {
-		return fmt.Errorf("connect: %w", err)
+		return nil, fmt.Errorf("connect: %w", err)
 	}
-	defer func() { err = errors.Join(err, conn.Close()) }()
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, conn.Close())
+		}
+	}()
 	seat, _, err := conn.Bind(wayland.SeatInterface, 1, wayland.NewSeat)
 	if err != nil {
-		return fmt.Errorf("bind wl_seat: %w", err)
+		return nil, fmt.Errorf("bind wl_seat: %w", err)
 	}
 	mgr, _, err := conn.Bind(virtualkeyboard.VirtualKeyboardManagerInterface, 1, virtualkeyboard.NewVirtualKeyboardManager)
 	if err != nil {
-		return fmt.Errorf("compositor has no virtual keyboard: %w", err)
+		return nil, fmt.Errorf("compositor has no virtual keyboard: %w", err)
 	}
 	kb, err := mgr.CreateVirtualKeyboard(seat)
 	if err != nil {
-		return fmt.Errorf("create virtual keyboard: %w", err)
+		return nil, fmt.Errorf("create virtual keyboard: %w", err)
 	}
-	defer func() { _ = kb.Destroy(); _ = conn.Roundtrip() }()
-	start := time.Now()
-	stamp := func() uint32 { return uint32(time.Since(start).Milliseconds()) }
-	chunks := plan(text)
-	pause := s.pauses(chunks)
-	n := 0 // keys typed so far
+	return newSession(&waylandEmitter{conn: conn, kb: kb}), nil
+}
+func (s *session) close() error { return s.out.close() }
+
+// Insert retains its one-shot lifetime on top of the reusable session.
+func (s Sink) Insert(ctx context.Context, text string) (err error) {
+	session, err := openSession(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, session.close()) }()
+	return session.typeRunes(ctx, []rune(text), s)
+}
+
+func (s *session) typeRunes(ctx context.Context, text []rune, pacing Sink) error {
+	chunks := s.mapping.plan(text)
+	return s.send(ctx, chunks, pacing)
+}
+
+func (s *session) backspace(ctx context.Context, n int) error {
+	if n <= 0 {
+		return nil
+	}
+	c := chunk{keys: make([]uint32, n)}
+	for i := range c.keys {
+		c.keys[i] = backspaceCode
+	}
+	if !s.mapping.uploaded {
+		c.keymap = keymap(s.mapping.order)
+		s.mapping.uploaded = true
+	}
+	return s.send(ctx, []chunk{c}, Sink{})
+}
+
+func (s *session) send(ctx context.Context, chunks []chunk, pacing Sink) error {
+	pause := pacing.pauses(chunks)
+	n := 0
 	for _, c := range chunks {
-		if err := upload(conn, kb, c.keymap); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// Physical modifiers still held (the bind's Cmd) must not apply.
-		if err := kb.Modifiers(0, 0, 0, 0); err != nil {
+		if c.keymap != "" {
+			if err := s.out.keymap(c.keymap); err != nil {
+				return err
+			}
+		}
+		// Physical modifiers still held must not apply, even on reused maps.
+		if err := s.out.modifiers(); err != nil {
 			return err
 		}
 		for i, code := range c.keys {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := kb.Key(stamp(), code, keyPressed); err != nil {
+			stamp := func() uint32 { return uint32(time.Since(s.start).Milliseconds()) }
+			if err := s.out.key(stamp(), code, keyPressed); err != nil {
 				return err
 			}
-			if err := kb.Key(stamp(), code, keyReleased); err != nil {
+			if err := s.out.key(stamp(), code, keyReleased); err != nil {
 				return err
 			}
-			// Natural typing shows each key as it comes, not in batches.
-			if s.Natural || (i+1)%flushEvery == 0 {
-				if err := conn.Roundtrip(); err != nil {
+			if pacing.Natural || (i+1)%flushEvery == 0 {
+				if err := s.out.roundtrip(); err != nil {
 					return err
 				}
 			}
@@ -91,7 +166,7 @@ func (s Sink) Insert(ctx context.Context, text string) (err error) {
 			}
 			n++
 		}
-		if err := conn.Roundtrip(); err != nil {
+		if err := s.out.roundtrip(); err != nil {
 			return err
 		}
 	}

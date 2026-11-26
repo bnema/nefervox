@@ -6,45 +6,82 @@ import (
 	"unicode"
 )
 
-// maxKeys bounds the keys of one keymap; longer alphabets are split in
-// several keymaps, uploaded in turn.
+// maxKeys includes the fixed BackSpace slot and the seeded printable slots.
 const maxKeys = 200
+const backspaceCode uint32 = 1
 
-// chunk is a run of text typed with one keymap. keys[i] is the evdev code
-// of text[i].
 type chunk struct {
 	keymap string
 	keys   []uint32
 	text   []rune
 }
 
-// plan splits text into chunks whose distinct characters fit one keymap.
-// Each character gets its own key whose only symbol is that character, so
-// the user's layout (dead keys, AltGr) never changes what is typed.
-func plan(text string) []chunk {
+type keymapState struct {
+	codes    map[rune]uint32
+	order    []rune
+	seeded   int
+	uploaded bool
+}
+
+func newKeymapState() *keymapState {
+	m := &keymapState{codes: make(map[rune]uint32)}
+	// Slot one is reserved for BackSpace, not a transcript control character.
+	m.order = append(m.order, '\b')
+	for r := rune(' '); r <= '~'; r++ {
+		m.add(r)
+	}
+	french := "àâäçéèêëîïôöùûüÿœæ"
+	for _, r := range french + strings.ToUpper(french) + "«»’…€" {
+		m.add(r)
+	}
+	m.seeded = len(m.order)
+	return m
+}
+
+func (m *keymapState) add(r rune) uint32 {
+	if code, ok := m.codes[r]; ok {
+		return code
+	}
+	m.order = append(m.order, r)
+	code := uint32(len(m.order))
+	m.codes[r] = code
+	return code
+}
+
+// plan snapshots each map before using it. On overflow, all non-seeded
+// slots are cleared and reused in encounter order; seeded codes never move.
+// The replacement map is uploaded before any keys using the reassigned slots.
+func (m *keymapState) plan(text []rune) []chunk {
 	var out []chunk
 	var cur chunk
-	codes := map[rune]uint32{}
-	var order []rune
+	dirty := !m.uploaded
 	flush := func() {
-		if len(cur.keys) > 0 {
-			cur.keymap = keymap(order)
-			out = append(out, cur)
+		if len(cur.keys) == 0 {
+			return
 		}
-		cur, codes, order = chunk{}, map[rune]uint32{}, nil
+		if dirty {
+			cur.keymap = keymap(m.order)
+			m.uploaded = true
+			dirty = false
+		}
+		out = append(out, cur)
+		cur = chunk{}
 	}
 	for _, r := range text {
-		if unicode.IsControl(r) { // controls: typed as a space
+		if unicode.IsControl(r) {
 			r = ' '
 		}
-		code, ok := codes[r]
+		code, ok := m.codes[r]
 		if !ok {
-			if len(order) == maxKeys {
+			if len(m.order) == maxKeys {
 				flush()
+				for _, old := range m.order[m.seeded:] {
+					delete(m.codes, old)
+				}
+				m.order = m.order[:m.seeded]
 			}
-			order = append(order, r)
-			code = uint32(len(order)) // evdev code; the xkb keycode is code+8
-			codes[r] = code
+			code = m.add(r)
+			dirty = true
 		}
 		cur.keys = append(cur.keys, code)
 		cur.text = append(cur.text, r)
@@ -74,6 +111,9 @@ func keymap(runes []rune) string {
 // keysym names a rune for xkbcommon: Latin-1 printable runes use their own
 // value, others the Unicode keysym range.
 func keysym(r rune) string {
+	if r == '\b' {
+		return "0xff08"
+	}
 	if r >= 0x20 && r <= 0x7e || r >= 0xa0 && r <= 0xff {
 		return fmt.Sprintf("0x%x", r)
 	}
