@@ -39,3 +39,10 @@ packages:
       filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
     interfaces:
       VoiceConn:
+  bnema.dev/nefervox/internal/adapters/stt/chatgpt:
+    config:
+      dir: internal/mocks/chatgpt
+      pkgname: chatgptmocks
+      filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
+    interfaces:
+      RealtimeConn:
