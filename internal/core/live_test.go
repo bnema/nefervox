@@ -419,14 +419,22 @@ func TestLiveFallbackCancel(t *testing.T) {
 			})
 			cmds := toggled()
 			f.fb.EXPECT().Insert(mock.Anything, "final").RunAndReturn(func(ctx context.Context, _ string) error {
+				time.Sleep(100 * time.Millisecond) // asserted in StopToFinal
 				cmds <- domain.CommandCancel
 				if blocking {
 					<-ctx.Done()
 					return ctx.Err()
 				}
+				synctest.Wait() // the cancel is pending when the fallback succeeds
 				return nil
 			})
 			require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+			// A successful fallback counts as delivered even if canceled after.
+			stats := Stats{StopToFinal: 100 * time.Millisecond, Source: "stream", FinalRunes: 5, FinalInsertRunes: 5}
+			if blocking {
+				stats.StopToFinal = 0
+			}
+			require.Equal(t, stats, f.s.Stats())
 		})
 	}
 }

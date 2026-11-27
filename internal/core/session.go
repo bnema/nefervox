@@ -330,8 +330,11 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		}
 	}()
 	if live != nil {
+		// Delivery is recorded before the cancellation checks below.
 		lerr := live.final(pctx, text)
-		delivered := time.Since(decided)
+		if lerr == nil && !empty {
+			s.stats.StopToFinal = time.Since(decided)
+		}
 		if pctx.Err() != nil {
 			return domain.ErrCanceled
 		}
@@ -340,7 +343,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 				return fmt.Errorf("insert: %w", lerr)
 			}
 			ferr := s.Fallback.Insert(pctx, text)
-			delivered = time.Since(decided)
+			if ferr == nil && !empty {
+				s.stats.StopToFinal = time.Since(decided)
+			}
 			stopWatch()
 			<-watchDone
 			if err := resolvePending(); err != nil {
@@ -352,9 +357,6 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			if ferr != nil {
 				return errors.Join(fmt.Errorf("insert: %w", lerr), fmt.Errorf("fallback: %w", ferr))
 			}
-			if !empty {
-				s.stats.StopToFinal = delivered
-			}
 			if errors.Is(lerr, errFocusChanged) {
 				return fmt.Errorf("focus changed, text copied to clipboard: %w", lerr)
 			}
@@ -363,7 +365,6 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		if empty {
 			return domain.ErrNoSpeech
 		}
-		s.stats.StopToFinal = delivered
 		s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
 		return nil
 	}

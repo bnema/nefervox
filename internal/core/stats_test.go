@@ -115,3 +115,94 @@ func TestStatsFinalChangedRegion(t *testing.T) {
 		})
 	}
 }
+
+func TestStatsLiveFinalBeforePendingCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		var typed string
+		live := portsmocks.NewMockLiveText(t)
+		apply := typingInto(t, live, &typed)
+		cmds := toggled()
+		live.EXPECT().Set(mock.Anything, "final").RunAndReturn(func(ctx context.Context, s string) error {
+			time.Sleep(100 * time.Millisecond) // asserted in StopToFinal
+			err := apply(ctx, s)
+			cmds <- domain.CommandCancel
+			synctest.Wait() // the cancel is pending when the final succeeds
+			return err
+		}).Once()
+		live.EXPECT().Set(mock.Anything, "").RunAndReturn(apply).Once() // cancel erase
+		live.EXPECT().Close().Return(nil).Once()
+		f.s.Live = newLiveSink(t, live, nil)
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Stop().Return(f.audio(), nil)
+		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+			_, _ = io.ReadAll(r)
+			return "final", nil
+		})
+		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+		require.Equal(t, "", typed)
+		require.Equal(t, Stats{StopToFinal: 100 * time.Millisecond, Source: "stream", FinalRunes: 5, FinalInsertRunes: 5}, f.s.Stats())
+	})
+}
+
+func TestStatsSlowStopWithStreamTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Stop().RunAndReturn(func() (domain.Audio, error) {
+			time.Sleep(300 * time.Millisecond) // finalizing the recording
+			return f.audio(), nil
+		}).Once()
+		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, _ func(string)) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		f.s.Timeout = 60 * time.Second
+		start := time.Now()
+		var transcribeAt time.Duration
+		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").RunAndReturn(func(context.Context, domain.Audio, string) (string, error) {
+			transcribeAt = time.Since(start)
+			time.Sleep(time.Second)
+			return "block", nil
+		}).Once()
+		f.sink.EXPECT().Insert(mock.Anything, "block").Return(nil).Once()
+		require.NoError(t, f.s.Run(context.Background(), toggled()))
+		// The stream budget starts after Stop; StopToFinal includes Stop.
+		require.Equal(t, 60300*time.Millisecond, transcribeAt)
+		require.Equal(t, Stats{StopToFinal: 61300 * time.Millisecond, Source: "block", Fallback: "timeout"}, f.s.Stats())
+	})
+}
+
+func TestStatsCountedAfterInFlightInterim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		var typed string
+		live := portsmocks.NewMockLiveText(t)
+		apply := typingInto(t, live, &typed)
+		live.EXPECT().Set(mock.Anything, "ab").RunAndReturn(apply).Once()
+		// The interim finishes after the cancel, ignoring its canceled ctx.
+		live.EXPECT().Set(mock.Anything, "ax").RunAndReturn(func(_ context.Context, s string) error {
+			time.Sleep(time.Second)
+			return apply(context.Background(), s)
+		}).Once()
+		live.EXPECT().Set(mock.Anything, "").RunAndReturn(apply).Once() // cancel erase
+		live.EXPECT().Close().Return(nil).Once()
+		f.s.Live = newLiveSink(t, live, nil)
+		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
+		f.rec.EXPECT().Cancel().Return().Once()
+		cmds := make(chan domain.Command, 1)
+		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, update func(string)) (string, error) {
+			time.Sleep(time.Second) // asserted as FirstText
+			update("ab")
+			synctest.Wait()
+			update("ax")
+			synctest.Wait() // "ax" is in flight
+			cmds <- domain.CommandCancel
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
+		require.Equal(t, "", typed)
+		require.Equal(t, Stats{FirstText: time.Second, MaxBackspaces: 1, InterimBackspaces: 1}, f.s.Stats())
+	})
+}
