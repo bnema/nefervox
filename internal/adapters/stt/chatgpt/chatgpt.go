@@ -1,6 +1,7 @@
 // Package chatgpt transcribes with ChatGPT's dictation endpoint, the one the
 // ChatGPT apps use, with a ChatGPT login instead of an API key. The endpoint
-// is private and undocumented; OpenAI keeps the audio for 30 days.
+// is private and undocumented; OpenAI keeps the audio for 30 days. Live
+// transcription uses OpenAI's Realtime API with the same login.
 package chatgpt
 
 import (
@@ -17,10 +18,12 @@ import (
 // DefaultBaseURL is the ChatGPT backend.
 const DefaultBaseURL = "https://chatgpt.com/backend-api"
 
-// Transcriber implements ports.Transcriber.
+// Transcriber implements ports.Transcriber and ports.StreamTranscriber.
+// BaseURL, RealtimeURL and Client override transport for tests.
 type Transcriber struct {
 	Credentials ports.CredentialSource
 	BaseURL     string
+	RealtimeURL string
 	Client      *http.Client
 }
 

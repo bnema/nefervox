@@ -41,13 +41,15 @@ Browser providers require `nefervox login <name>` once. OpenAI also accepts `$OP
 
 Logins live in `~/.local/state/nefervox/auth.json` (mode 0600). Expired OAuth tokens are refreshed and saved before use.
 
-With `anthropic`, audio streams while recording. With `live = true` and
+With `anthropic` and `chatgpt`, audio streams while recording (`chatgpt` streams
+through OpenAI's Realtime API with the same login and falls back to its
+dictation endpoint on failure). With `live = true` and
 `output = type`, text appears live and is corrected as you speak (backspaces only
 over text nefervox typed). Live text uses `type-delay` between keys; `typing`
 and `typing.max-duration` apply only to text typed at the end. A window/focus
 change stops typing and sends the final text to the clipboard. Cancel erases
 live text best-effort, except after a focus change or typing failure, or on
-SIGINT/SIGTERM. Audio has already reached Anthropic before cancellation.
+SIGINT/SIGTERM. Audio has already reached the provider before cancellation.
 Live text needs the compositor's `wlr-foreign-toplevel-management` protocol to
 see focus changes; without it, text is typed once at the end.
 
@@ -59,7 +61,7 @@ see focus changes; without it, text is typed once at the end.
 provider = chatgpt
 language = fr                 # empty: auto-detect
 output = type                 # or clipboard
-live = true   # anthropic: type while you speak, corrected as it goes; false types once at the end
+live = true   # anthropic, chatgpt: type while you speak, corrected as it goes; false types once at the end
 max-duration = 5m
 timeout = 60s                 # minimum time for a transcription; long recordings get more (half their duration + 40s)
 typing = natural              # phrases flow, random pauses only after , ; : . ! ? …; or instant
