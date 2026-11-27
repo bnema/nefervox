@@ -21,13 +21,14 @@ import (
 )
 
 const (
-	// SampleRate is what speech-to-text APIs expect; mono s16le.
-	SampleRate     = 16000
-	bytesPerSecond = SampleRate * 2
+	// SampleRate is what every speech-to-text provider accepts; mono s16le.
+	SampleRate = 24000
+	// BytesPerSecond is the PCM byte rate at SampleRate (16-bit mono).
+	BytesPerSecond = SampleRate * 2
 	// minAudio rejects accidental taps.
 	minAudio = 300 * time.Millisecond
 	// meterChunk is the level window: 50 ms.
-	meterChunk = bytesPerSecond / 20
+	meterChunk = BytesPerSecond / 20
 )
 
 // ErrTooShort reports a recording shorter than minAudio.
@@ -36,7 +37,7 @@ var ErrTooShort = errors.New("recording too short")
 // PWRecord implements ports.Recorder.
 type PWRecord struct {
 	// Command overrides the capture command. It must write raw s16le mono
-	// 16 kHz PCM to stdout and stop on SIGINT.
+	// 24 kHz PCM to stdout and stop on SIGINT.
 	Command     []string
 	MaxDuration time.Duration
 }
@@ -225,7 +226,7 @@ func (r *recording) Stop() (domain.Audio, error) {
 	if r.canceled {
 		return domain.Audio{}, domain.ErrCanceled
 	}
-	d := time.Duration(len(r.pcm)) * time.Second / bytesPerSecond
+	d := time.Duration(len(r.pcm)) * time.Second / BytesPerSecond
 	if len(r.pcm) == 0 {
 		if r.readErr != nil {
 			return domain.Audio{}, r.readErr
@@ -274,7 +275,7 @@ func WAV(pcm []byte) []byte {
 	le16(1) // PCM
 	le16(1) // mono
 	le32(SampleRate)
-	le32(bytesPerSecond)
+	le32(BytesPerSecond)
 	le16(2)  // block align
 	le16(16) // bits
 	b.WriteString("data")

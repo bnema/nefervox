@@ -122,7 +122,7 @@ func TestFinalizeDeadlineInterruptsKeepAlive(t *testing.T) {
 }
 
 func TestTranscribeQuietDurationGate(t *testing.T) {
-	for _, size := range []int{120 * 32000, 120*32000 + 2} {
+	for _, size := range []int{120 * recorder.BytesPerSecond, 120*recorder.BytesPerSecond + 2} {
 		t.Run(time.Duration(size).String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var closedAt time.Time
@@ -149,7 +149,7 @@ func TestTranscribeQuietDurationGate(t *testing.T) {
 				require.NoError(t, err)
 				require.False(t, closedAt.IsZero(), "CloseStream missing")
 				// In-memory upload takes no fake time: only the quiet wait shows.
-				if size > 120*32000 {
+				if size > 120*recorder.BytesPerSecond {
 					assert.Equal(t, 8*time.Second, closedAt.Sub(start))
 				} else {
 					assert.Zero(t, closedAt.Sub(start))
@@ -201,7 +201,7 @@ func TestDrainBoundFinalizesChangingTranscript(t *testing.T) {
 			}
 		}))
 		start := time.Now()
-		_, err := (&Transcriber{Credentials: credentials(t), URL: url, Client: client}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV(make([]byte, 121*32000))}, "")
+		_, err := (&Transcriber{Credentials: credentials(t), URL: url, Client: client}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV(make([]byte, 121*recorder.BytesPerSecond))}, "")
 		require.NoError(t, err)
 		require.False(t, closedAt.IsZero(), "CloseStream missing")
 		assert.Equal(t, 121*time.Second, closedAt.Sub(start))
@@ -242,7 +242,7 @@ func TestAbnormalCloseAndPCMErrorFail(t *testing.T) {
 				_ = c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"TranscriptText","data":"partial"}`))
 				_ = c.Close(websocket.StatusInternalError, "boom") // the client may already be gone
 			}))
-			_, err := (&Transcriber{Credentials: credentials(t), URL: url, Client: client}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV(make([]byte, 32000))}, "")
+			_, err := (&Transcriber{Credentials: credentials(t), URL: url, Client: client}).Transcribe(context.Background(), domain.Audio{Data: recorder.WAV(make([]byte, recorder.BytesPerSecond))}, "")
 			assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 		})
 	})

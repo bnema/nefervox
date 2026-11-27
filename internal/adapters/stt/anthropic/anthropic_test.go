@@ -30,7 +30,7 @@ func TestTranscribe(t *testing.T) {
 				url, client := pipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
 					assert.Equal(t, "cli", r.Header.Get("x-app"))
-					expected := url.Values{"encoding": {"linear16"}, "sample_rate": {"16000"}, "channels": {"1"}, "endpointing_ms": {"300"}, "utterance_end_ms": {"1000"}, "use_conversation_engine": {"true"}}
+					expected := url.Values{"encoding": {"linear16"}, "sample_rate": {"24000"}, "channels": {"1"}, "endpointing_ms": {"300"}, "utterance_end_ms": {"1000"}, "use_conversation_engine": {"true"}}
 					if lang != "" {
 						expected.Set("language", lang)
 					}
@@ -136,7 +136,7 @@ func TestBadWAV(t *testing.T) {
 		wav := recorder.WAV([]byte{0, 0})
 		wav[offset] = 99
 		_, err := (&Transcriber{}).Transcribe(context.Background(), domain.Audio{Data: wav}, "")
-		assert.ErrorContains(t, err, "PCM format 1, 16-bit, mono, 16000 Hz")
+		assert.ErrorContains(t, err, "PCM format 1, 16-bit, mono, 24000 Hz")
 	}
 	for _, b := range [][]byte{nil, []byte("raw PCM"), recorder.WAV(nil), recorder.WAV([]byte{1})} {
 		_, err := wavPCM(b)

@@ -16,7 +16,7 @@ type Recorder interface {
 
 // Recording is one running capture. Its methods are safe concurrently.
 type Recording interface {
-	// PCM returns a reader over the captured raw s16le 16 kHz mono audio,
+	// PCM returns a reader over the captured raw s16le 24 kHz mono audio,
 	// from the start of the capture. Each call returns an independent reader.
 	// Reads block for new samples and return io.EOF once the capture has ended
 	// (Stop, Cancel, error or time limit) and all data was read.

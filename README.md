@@ -5,7 +5,7 @@ Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows t
 - Overlay: a click-through layer-shell pill drawn with NeferGUI; it never takes focus.
 - Typing: `zwp_virtual_keyboard_v1` with a keymap built from the transcript, so accents, `'`, `~`, `^` and non-Latin text come out exactly, whatever the keyboard layout or dead keys. Line breaks become spaces.
 - If typing fails, the text goes to the clipboard (`wl-copy`).
-- Audio: `pw-record`, 16 kHz mono, kept in memory.
+- Audio: `pw-record`, 24 kHz mono, kept in memory.
 
 ## Usage
 
@@ -71,7 +71,7 @@ prompt =                      # vocabulary hint (openai)
 openai.model = gpt-4o-transcribe
 openai.base-url = https://api.openai.com/v1
 openai.api-key-env = OPENAI_API_KEY
-# recorder = cmd,arg,...      # must write raw s16le mono 16 kHz to stdout
+# recorder = cmd,arg,...      # must write raw s16le mono 24 kHz to stdout
 ```
 
 ## Architecture

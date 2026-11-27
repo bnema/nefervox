@@ -3,6 +3,7 @@ package recorder
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -40,13 +41,13 @@ func fake() PWRecord {
 }
 
 func TestStopReturnsWAV(t *testing.T) {
-	rec, err := PWRecord{Command: []string{"head", "-c", "32000", "/dev/zero"}}.Start(context.Background())
+	rec, err := PWRecord{Command: []string{"head", "-c", fmt.Sprint(BytesPerSecond), "/dev/zero"}}.Start(context.Background())
 	require.NoError(t, err)
 	<-rec.Done()
 	a, err := rec.Stop()
 	require.NoError(t, err)
 	assert.Equal(t, time.Second, a.Duration)
-	assert.Equal(t, 44+32000, len(a.Data))
+	assert.Equal(t, 44+BytesPerSecond, len(a.Data))
 }
 
 func TestStopEndsRunningRecorder(t *testing.T) {
@@ -75,7 +76,7 @@ func TestTooShort(t *testing.T) {
 
 // This fake emits known PCM, then stays alive until stopped.
 func streamingFake() PWRecord {
-	return PWRecord{Command: []string{"sh", "-c", "trap 'exit 0' INT; head -c 32000 /dev/zero; while :; do sleep 0.05; done"}}
+	return PWRecord{Command: []string{"sh", "-c", fmt.Sprintf("trap 'exit 0' INT; head -c %d /dev/zero; while :; do sleep 0.05; done", BytesPerSecond)}}
 }
 
 func TestPCMLiveIndependentReaders(t *testing.T) {
@@ -84,7 +85,7 @@ func TestPCMLiveIndependentReaders(t *testing.T) {
 	t.Cleanup(rec.Cancel)
 	_ = rec.PCM() // An unread reader must not apply backpressure.
 	first := rec.PCM()
-	prefix := make([]byte, 32000)
+	prefix := make([]byte, BytesPerSecond)
 	n, err := io.ReadFull(first, prefix)
 	require.NoError(t, err)
 	require.Equal(t, len(prefix), n) // Received while capture is still running.
@@ -151,7 +152,7 @@ func TestPCMCancelDiscardsBufferedAudio(t *testing.T) {
 	rec, err := streamingFake().Start(context.Background())
 	require.NoError(t, err)
 	t.Cleanup(rec.Cancel)
-	_, err = io.ReadFull(rec.PCM(), make([]byte, 32000))
+	_, err = io.ReadFull(rec.PCM(), make([]byte, BytesPerSecond))
 	require.NoError(t, err)
 	unread := rec.PCM()
 	rec.Cancel()

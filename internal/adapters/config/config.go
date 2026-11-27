@@ -23,7 +23,7 @@ type Config struct {
 	Output      string        `kv:"output" oneof:"type|clipboard"`
 	MaxDuration time.Duration `kv:"max-duration" max:"30m"`
 	Timeout     time.Duration `kv:"timeout" max:"10m"`
-	// Recorder overrides the capture command; it writes raw s16le mono 16 kHz to stdout.
+	// Recorder overrides the capture command; it writes raw s16le mono 24 kHz to stdout.
 	Recorder []string `kv:"recorder"`
 	// Typing is natural (random, human-like pace) or instant.
 	Typing string `kv:"typing" oneof:"natural|instant"`
