@@ -67,7 +67,10 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 			if domain.Normalize(final) == "" {
 				want = "" // the empty final clears the interim
 			}
-			live.EXPECT().Set(mock.Anything, want).RunAndReturn(apply).Once()
+			live.EXPECT().Set(mock.Anything, want).RunAndReturn(func(ctx context.Context, s string) error {
+				time.Sleep(100 * time.Millisecond) // asserted in StopToFinal
+				return apply(ctx, s)
+			}).Once()
 			live.EXPECT().Close().Return(nil).Once()
 			f.s.Live = newLiveSink(t, live, nil)
 			f.s.TrailingSpace = true
@@ -84,12 +87,19 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 			})
 			go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
 			err := f.s.Run(context.Background(), cmds)
+			stats := Stats{
+				StopToFinal: 100 * time.Millisecond, Source: "stream",
+				TypedRunes: 3, FinalRunes: 8, PrefixRunes: 3, FinalInsertRunes: 5,
+			}
 			if want == "" {
 				require.ErrorIs(t, err, domain.ErrNoSpeech)
+				// An empty final only erases: nothing is delivered.
+				stats = Stats{Source: "stream", TypedRunes: 3, FinalBackspaces: 3}
 			} else {
 				require.NoError(t, err)
 			}
 			require.Equal(t, want, typed)
+			require.Equal(t, stats, f.s.Stats())
 		})
 	}
 }
@@ -131,8 +141,16 @@ func TestLiveTaintFallback(t *testing.T) {
 					}
 					cmds <- domain.CommandToggle
 				}()
-				f.fb.EXPECT().Insert(mock.Anything, "final").Return(nil).Once() // clipboard used
+				f.fb.EXPECT().Insert(mock.Anything, "final").RunAndReturn(func(context.Context, string) error {
+					time.Sleep(100 * time.Millisecond) // asserted in StopToFinal
+					return nil
+				}).Once() // clipboard used
 				err := f.s.Run(context.Background(), cmds)
+				// The failed interim applied nothing; the planned final types it all.
+				require.Equal(t, Stats{
+					StopToFinal: 100 * time.Millisecond, Source: "stream",
+					FinalRunes: 5, FinalInsertRunes: 5,
+				}, f.s.Stats())
 				require.False(t, *finalTyped, "no final Set after a taint")
 				require.False(t, *erased, "no erase after a taint")
 				// A focus change after a taint wins: set checks focus before

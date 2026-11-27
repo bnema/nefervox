@@ -108,11 +108,15 @@ func TestSinkFailureUsesFallback(t *testing.T) {
 		f := newFixture(t)
 		f.rec.EXPECT().Stop().Return(f.audio(), nil)
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("texte", nil)
-		f.sink.EXPECT().Insert(mock.Anything, "texte").Return(errors.New("no keyboard"))
+		f.sink.EXPECT().Insert(mock.Anything, "texte").RunAndReturn(func(context.Context, string) error {
+			time.Sleep(200 * time.Millisecond) // asserted in StopToFinal
+			return errors.New("no keyboard")
+		})
 		f.fb.EXPECT().Insert(mock.Anything, "texte").Return(nil)
 
-		require.Error(t, f.s.Run(context.Background(), toggled()))
+		require.ErrorContains(t, f.s.Run(context.Background(), toggled()), "typing failed, text copied to clipboard: no keyboard")
 		assert.Equal(t, domain.PhaseError, f.phases[len(f.phases)-1])
+		require.Equal(t, Stats{StopToFinal: 200 * time.Millisecond, Source: "block"}, f.s.Stats())
 	})
 }
 

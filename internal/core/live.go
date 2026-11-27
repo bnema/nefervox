@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -152,7 +153,7 @@ func newLiveTyper(parent context.Context, text ports.LiveText, delay time.Durati
 func (l *liveTyper) update(text string) {
 	l.mu.Lock()
 	l.latest = text
-	if l.firstText.IsZero() && domain.Normalize(text) != "" {
+	if l.firstText.IsZero() && strings.TrimSpace(text) != "" {
 		l.firstText = time.Now()
 	}
 	l.mu.Unlock()

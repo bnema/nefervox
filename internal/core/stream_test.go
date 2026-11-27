@@ -116,6 +116,7 @@ func TestStreamFallback(t *testing.T) {
 					var deadline time.Time
 					deadline, hasDeadline = ctx.Deadline()
 					remaining = time.Until(deadline)
+					time.Sleep(time.Second) // asserted in StopToFinal
 					return "fallback", nil
 				})
 				f.sink.EXPECT().Insert(mock.Anything, "fallback").Return(nil)
@@ -123,9 +124,12 @@ func TestStreamFallback(t *testing.T) {
 				require.NoError(t, f.s.Run(context.Background(), toggled()))
 				require.True(t, hasDeadline)
 				require.Equal(t, 233*time.Second, remaining)
+				stats := Stats{StopToFinal: time.Second, Source: "block", Fallback: "error"}
 				if timeout {
-					require.Equal(t, 60*time.Second, time.Since(start))
+					require.Equal(t, 61*time.Second, time.Since(start))
+					stats = Stats{StopToFinal: 61 * time.Second, Source: "block", Fallback: "timeout"}
 				}
+				require.Equal(t, stats, f.s.Stats())
 				select {
 				case <-joined:
 				default:
@@ -231,9 +235,13 @@ func TestEarlyStreamUsesFullRecording(t *testing.T) {
 		f.s.Streamer = newStreamer(t, func(context.Context, io.Reader, string, func(string)) (string, error) { return "early", nil })
 		cmds := make(chan domain.Command, 1)
 		go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
-		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("full recording", nil)
+		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").RunAndReturn(func(context.Context, domain.Audio, string) (string, error) {
+			time.Sleep(3 * time.Second) // asserted in StopToFinal
+			return "full recording", nil
+		})
 		f.sink.EXPECT().Insert(mock.Anything, "full recording").Return(nil).Once()
 		require.NoError(t, f.s.Run(context.Background(), cmds))
+		require.Equal(t, Stats{StopToFinal: 3 * time.Second, Source: "block", Fallback: "early"}, f.s.Stats())
 	})
 }
 

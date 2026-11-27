@@ -44,26 +44,35 @@ type Session struct {
 
 // Stats describes the last Run with durations and counts, never text.
 type Stats struct {
-	// FirstText is from recording start to the first non-empty interim; 0 if none.
+	// FirstText is from recording start to the first non-blank interim; 0 if none.
 	FirstText time.Duration
-	// StopToFinal is from the user stop to the final text delivered; 0 if not delivered.
+	// StopToFinal is from the stop decision (toggle or recorder end, before
+	// the recording is finalized) to the delivery of non-empty text, typed or
+	// copied to the clipboard fallback. It is 0 if nothing was delivered or
+	// the final text is empty.
 	StopToFinal time.Duration
 	// Source is "stream" or "block": the path that produced the final text.
+	// It is empty when transcription failed or Run ended before it.
 	Source string
-	// Fallback is why a stream fell back to block: "timeout", "error" or "early".
+	// Fallback is why a stream fell back to block: "timeout" (no final in
+	// time), "error" (the stream failed, including a close before audio
+	// EOF reported as an error) or "early" (the stream succeeded before
+	// audio EOF).
 	Fallback string
 	// Skipped counts interims over the backspace cap; MaxBackspaces is the
 	// largest backspace count an interim requested. InterimBackspaces sums
-	// the backspaces of the interims actually applied.
+	// the backspaces of the interim Sets that completed without error.
 	Skipped, MaxBackspaces, InterimBackspaces int
-	// The final live edit: runes typed before it, final runes, their common
-	// prefix, their common suffix after that prefix, and the backspaces and
-	// runes it typed. The changed region is TypedRunes-PrefixRunes-SuffixRunes
-	// runes replaced by FinalRunes-PrefixRunes-SuffixRunes.
+	// The planned final live edit, computed before its Set; it may not be
+	// applied if that Set fails or focus is lost. Runes typed before it,
+	// final runes, their common prefix, their common suffix after that
+	// prefix, and the backspaces and runes it types. The changed region is
+	// TypedRunes-PrefixRunes-SuffixRunes runes replaced by
+	// FinalRunes-PrefixRunes-SuffixRunes.
 	TypedRunes, FinalRunes, PrefixRunes, SuffixRunes, FinalBackspaces, FinalInsertRunes int
 }
 
-// Stats returns the stats of the last Run.
+// Stats returns the stats of the last Run. It is valid once Run has returned.
 func (s *Session) Stats() Stats { return s.stats }
 
 // Run records until a toggle command, transcribes and delivers the text. A
@@ -116,16 +125,11 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			defer func() { close(stopFocus); <-focusDone; err = errors.Join(err, watch.Close()) }()
 		}
 	}
-	if live != nil {
-		defer func() { err = errors.Join(err, live.close(ctx, errors.Is(err, domain.ErrCanceled))) }()
-	}
-	rec, err := s.Recorder.Start(ctx)
-	if err != nil {
-		return fmt.Errorf("record: %w", err)
-	}
-	started := time.Now()
+	var started time.Time
 	if live != nil {
 		defer func() {
+			err = errors.Join(err, live.close(ctx, errors.Is(err, domain.ErrCanceled)))
+			// The worker is joined: no interim can change the counts now.
 			c, first := live.counts()
 			s.stats.Skipped, s.stats.MaxBackspaces, s.stats.InterimBackspaces = c.skipped, c.maxBackspaces, c.interimBackspaces
 			s.stats.TypedRunes, s.stats.FinalRunes = c.typedRunes, c.finalRunes
@@ -136,6 +140,11 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			}
 		}()
 	}
+	rec, err := s.Recorder.Start(ctx)
+	if err != nil {
+		return fmt.Errorf("record: %w", err)
+	}
+	started = time.Now()
 	type result struct {
 		text  string
 		err   error
@@ -171,7 +180,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			live.cancel()
 		}
 	}
-	audio, err := waitStop(ctx, rec, cmds, cancelCapture)
+	audio, decided, err := waitStop(ctx, rec, cmds, cancelCapture)
 	if err != nil {
 		if s.Streamer != nil && ctx.Err() != nil {
 			return domain.ErrCanceled
@@ -179,6 +188,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		return err
 	}
 
+	// The stream deadline counts from the finalized recording.
 	stopped := time.Now()
 	s.Overlay.Show(domain.View{Phase: domain.PhaseTranscribing})
 	// Run owns commands until delivery, so buffered finals cannot race a
@@ -274,15 +284,15 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		<-done
 		text, err = r.text, r.err
 	}
-	s.stats.Source = "stream"
-	if useBlock {
-		s.stats.Source = "block"
-	}
 	if err := resolvePending(); err != nil {
 		return err
 	}
 	if err != nil {
 		return fmt.Errorf("transcribe: %w", err)
+	}
+	s.stats.Source = "stream"
+	if useBlock {
+		s.stats.Source = "block"
 	}
 	text = domain.Normalize(text)
 	empty := text == ""
@@ -321,9 +331,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	}()
 	if live != nil {
 		lerr := live.final(pctx, text)
-		if lerr == nil {
-			s.stats.StopToFinal = time.Since(stopped)
-		}
+		delivered := time.Since(decided)
 		if pctx.Err() != nil {
 			return domain.ErrCanceled
 		}
@@ -332,6 +340,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 				return fmt.Errorf("insert: %w", lerr)
 			}
 			ferr := s.Fallback.Insert(pctx, text)
+			delivered = time.Since(decided)
 			stopWatch()
 			<-watchDone
 			if err := resolvePending(); err != nil {
@@ -343,6 +352,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			if ferr != nil {
 				return errors.Join(fmt.Errorf("insert: %w", lerr), fmt.Errorf("fallback: %w", ferr))
 			}
+			if !empty {
+				s.stats.StopToFinal = delivered
+			}
 			if errors.Is(lerr, errFocusChanged) {
 				return fmt.Errorf("focus changed, text copied to clipboard: %w", lerr)
 			}
@@ -351,6 +363,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		if empty {
 			return domain.ErrNoSpeech
 		}
+		s.stats.StopToFinal = delivered
 		s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
 		return nil
 	}
@@ -364,27 +377,29 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		if ferr := s.Fallback.Insert(ctx, text); ferr != nil {
 			return errors.Join(fmt.Errorf("insert: %w", err), fmt.Errorf("fallback: %w", ferr))
 		}
+		s.stats.StopToFinal = time.Since(decided)
 		return fmt.Errorf("typing failed, text copied to clipboard: %w", err)
 	}
-	s.stats.StopToFinal = time.Since(stopped)
+	s.stats.StopToFinal = time.Since(decided)
 	return nil
 }
 
 // waitStop waits for the user to stop (toggle), cancel, or for the recorder
-// to end on its own (time limit or failure).
-func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Command, cancelStream context.CancelFunc) (domain.Audio, error) {
+// to end on its own (time limit or failure). It also returns when the stop
+// was decided, before the recording is finalized.
+func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Command, cancelStream context.CancelFunc) (domain.Audio, time.Time, error) {
 	for {
 		select {
 		case <-ctx.Done():
 			cancelStream()
 			rec.Cancel()
-			return domain.Audio{}, ctx.Err()
+			return domain.Audio{}, time.Time{}, ctx.Err()
 		case c := <-cmds:
 			switch c {
 			case domain.CommandCancel:
 				cancelStream()
 				rec.Cancel()
-				return domain.Audio{}, domain.ErrCanceled
+				return domain.Audio{}, time.Time{}, domain.ErrCanceled
 			case domain.CommandToggle:
 				return stop(rec)
 			}
@@ -394,12 +409,13 @@ func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Comma
 	}
 }
 
-func stop(rec ports.Recording) (domain.Audio, error) {
+func stop(rec ports.Recording) (domain.Audio, time.Time, error) {
+	decided := time.Now()
 	a, err := rec.Stop()
 	if err != nil {
-		return domain.Audio{}, fmt.Errorf("record: %w", err)
+		return domain.Audio{}, decided, fmt.Errorf("record: %w", err)
 	}
-	return a, nil
+	return a, decided, nil
 }
 
 // linger keeps an error on screen for d, or until the next command.
