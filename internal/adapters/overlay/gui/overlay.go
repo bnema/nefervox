@@ -20,8 +20,9 @@ import (
 
 const (
 	surfaceW = 560
-	surfaceH = 72
-	margin   = 40
+	// surfaceH leaves room around the 40px pill for its drop shadow.
+	surfaceH = 120
+	margin   = 16
 	tick     = 33 * time.Millisecond
 	// sample is how often a level bar is added.
 	sample = 60 * time.Millisecond
