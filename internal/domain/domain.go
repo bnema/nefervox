@@ -15,6 +15,15 @@ var ErrCanceled = errors.New("dictation canceled")
 // ErrNoSpeech reports a transcript without text.
 var ErrNoSpeech = errors.New("no speech recognized")
 
+// The capture format is signed 16-bit little-endian mono PCM. Both the raw
+// PCM reader and the WAV returned by a recording use this format.
+const (
+	// SampleRate is the capture sample rate in Hz.
+	SampleRate = 24000
+	// BytesPerSecond is the capture byte rate (two bytes per sample).
+	BytesPerSecond = SampleRate * 2
+)
+
 // Audio is a finished recording, held in memory.
 type Audio struct {
 	Data     []byte

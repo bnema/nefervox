@@ -21,14 +21,10 @@ import (
 )
 
 const (
-	// SampleRate is what every speech-to-text provider accepts; mono s16le.
-	SampleRate = 24000
-	// BytesPerSecond is the PCM byte rate at SampleRate (16-bit mono).
-	BytesPerSecond = SampleRate * 2
 	// minAudio rejects accidental taps.
 	minAudio = 300 * time.Millisecond
 	// meterChunk is the level window: 50 ms.
-	meterChunk = BytesPerSecond / 20
+	meterChunk = domain.BytesPerSecond / 20
 )
 
 // ErrTooShort reports a recording shorter than minAudio.
@@ -48,7 +44,7 @@ func (p PWRecord) argv() []string {
 	if len(p.Command) > 0 {
 		return p.Command
 	}
-	return []string{"pw-record", "--raw", "--rate", fmt.Sprint(SampleRate), "--channels", "1", "--format", "s16", "--latency", "50ms", "-"}
+	return []string{"pw-record", "--raw", "--rate", fmt.Sprint(domain.SampleRate), "--channels", "1", "--format", "s16", "--latency", "50ms", "-"}
 }
 
 // Start launches the capture at once.
@@ -226,7 +222,7 @@ func (r *recording) Stop() (domain.Audio, error) {
 	if r.canceled {
 		return domain.Audio{}, domain.ErrCanceled
 	}
-	d := time.Duration(len(r.pcm)) * time.Second / BytesPerSecond
+	d := time.Duration(len(r.pcm)) * time.Second / domain.BytesPerSecond
 	if len(r.pcm) == 0 {
 		if r.readErr != nil {
 			return domain.Audio{}, r.readErr
@@ -262,7 +258,7 @@ func Level(pcm []byte) float64 {
 	return min(1, max(0, (db+60)/60))
 }
 
-// WAV wraps mono s16le PCM at SampleRate in a RIFF header.
+// WAV wraps mono s16le PCM at domain.SampleRate in a RIFF header.
 func WAV(pcm []byte) []byte {
 	var b bytes.Buffer
 	b.Grow(44 + len(pcm))
@@ -274,8 +270,8 @@ func WAV(pcm []byte) []byte {
 	le32(16)
 	le16(1) // PCM
 	le16(1) // mono
-	le32(SampleRate)
-	le32(BytesPerSecond)
+	le32(domain.SampleRate)
+	le32(domain.BytesPerSecond)
 	le16(2)  // block align
 	le16(16) // bits
 	b.WriteString("data")

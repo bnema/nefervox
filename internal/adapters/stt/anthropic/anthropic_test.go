@@ -57,7 +57,7 @@ func TestTranscribe(t *testing.T) {
 							assert.JSONEq(t, `{"type":"CloseStream"}`, string(b))
 							break
 						}
-						assert.LessOrEqual(t, len(b), 3200)
+						assert.Len(t, b, min(domain.BytesPerSecond/10, len(pcm)-len(received)))
 						received = append(received, b...)
 					}
 					assert.Equal(t, pcm, received)
@@ -142,6 +142,14 @@ func TestBadWAV(t *testing.T) {
 		_, err := wavPCM(b)
 		assert.Error(t, err)
 	}
+}
+
+func TestRejects16kHzWAV(t *testing.T) {
+	wav := recorder.WAV(make([]byte, 32000)) // One second of 16-bit mono PCM at 16 kHz.
+	binary.LittleEndian.PutUint32(wav[24:], 16000)
+	binary.LittleEndian.PutUint32(wav[28:], 32000)
+	_, err := (&Transcriber{}).Transcribe(context.Background(), domain.Audio{Data: wav}, "")
+	assert.ErrorContains(t, err, "PCM format 1, 16-bit, mono, 24000 Hz")
 }
 
 func TestContextCancel(t *testing.T) {

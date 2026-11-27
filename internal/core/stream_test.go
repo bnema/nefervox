@@ -143,7 +143,7 @@ func TestStreamFallback(t *testing.T) {
 func TestTranscriptionTimeout(t *testing.T) {
 	require.Equal(t, 60*time.Second, TranscriptionTimeout(60*time.Second, domain.Audio{}))
 	require.Equal(t, 233*time.Second, TranscriptionTimeout(60*time.Second, domain.Audio{Duration: 386 * time.Second}))
-	wav := recorder.WAV(make([]byte, 386*recorder.BytesPerSecond))
+	wav := recorder.WAV(make([]byte, 386*domain.BytesPerSecond))
 	require.Equal(t, 233*time.Second, TranscriptionTimeout(60*time.Second, domain.Audio{Data: wav}))
 }
 

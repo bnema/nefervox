@@ -22,11 +22,7 @@ import (
 
 const DefaultURL = "wss://api.anthropic.com/api/ws/speech_to_text/voice_stream"
 
-const (
-	// sampleRate matches the recorder: s16le mono at 24 kHz.
-	sampleRate     = 24000
-	bytesPerSecond = sampleRate * 2
-)
+const pcmChunkBytes = domain.BytesPerSecond / 10 // 100 ms of PCM
 
 // Transcriber implements ports.Transcriber. URL and Client override transport for tests.
 type Transcriber struct {
@@ -49,7 +45,7 @@ func (t *Transcriber) Transcribe(ctx context.Context, audio domain.Audio, langua
 	if quiet <= 0 {
 		quiet = 8 * time.Second
 	}
-	if time.Duration(len(pcm))*time.Second/bytesPerSecond <= 120*time.Second {
+	if time.Duration(len(pcm))*time.Second/domain.BytesPerSecond <= 120*time.Second {
 		quiet = 0
 	}
 	return t.stream(ctx, bytes.NewReader(pcm), language, nil, quiet)
@@ -76,7 +72,7 @@ func (t *Transcriber) stream(ctx context.Context, pcm io.Reader, language string
 		return "", fmt.Errorf("anthropic: invalid endpoint")
 	}
 	q := u.Query()
-	for k, v := range map[string]string{"encoding": "linear16", "sample_rate": fmt.Sprint(sampleRate), "channels": "1", "endpointing_ms": "300", "utterance_end_ms": "1000", "use_conversation_engine": "true"} {
+	for k, v := range map[string]string{"encoding": "linear16", "sample_rate": fmt.Sprint(domain.SampleRate), "channels": "1", "endpointing_ms": "300", "utterance_end_ms": "1000", "use_conversation_engine": "true"} {
 		q.Set(k, v)
 	}
 	q.Del("language")
@@ -204,7 +200,7 @@ func (t *Transcriber) run(parent context.Context, c VoiceConn, pcm io.Reader, ca
 				return
 			default:
 			}
-			b := make([]byte, 3200)
+			b := make([]byte, pcmChunkBytes)
 			n, err := pcm.Read(b)
 			select {
 			case chunks <- chunk{b[:n], err}:
@@ -249,7 +245,7 @@ upload:
 	mu.Unlock()
 	quietTimer := time.NewTimer(quiet)
 	defer quietTimer.Stop()
-	duration := time.Duration(total) * time.Second / bytesPerSecond
+	duration := time.Duration(total) * time.Second / domain.BytesPerSecond
 	drainCtx, drainCancel := context.WithTimeout(ctx, max(30*time.Second, duration))
 	defer drainCancel()
 	// Drain writes are bounded too; finalization also cancels the reader.
@@ -377,7 +373,7 @@ func readTranscript(ctx context.Context, c VoiceConn, update func(string)) (stri
 // wavPCM walks RIFF chunks, including padding and optional metadata chunks.
 func wavPCM(b []byte) ([]byte, error) {
 	bad := func() ([]byte, error) {
-		return nil, fmt.Errorf("requires a valid WAV with PCM format 1, 16-bit, mono, %d Hz audio", sampleRate)
+		return nil, fmt.Errorf("requires a valid WAV with PCM format 1, 16-bit, mono, %d Hz audio", domain.SampleRate)
 	}
 	if len(b) < 12 || string(b[:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
 		return bad()
@@ -401,7 +397,7 @@ func wavPCM(b []byte) ([]byte, error) {
 		chunk := b[start : start+int(n)]
 		switch string(b[off : off+4]) {
 		case "fmt ":
-			if len(chunk) < 16 || binary.LittleEndian.Uint16(chunk) != 1 || binary.LittleEndian.Uint16(chunk[2:]) != 1 || binary.LittleEndian.Uint32(chunk[4:]) != sampleRate || binary.LittleEndian.Uint16(chunk[14:]) != 16 || binary.LittleEndian.Uint16(chunk[12:]) != 2 || binary.LittleEndian.Uint32(chunk[8:]) != bytesPerSecond {
+			if len(chunk) < 16 || binary.LittleEndian.Uint16(chunk) != 1 || binary.LittleEndian.Uint16(chunk[2:]) != 1 || binary.LittleEndian.Uint32(chunk[4:]) != domain.SampleRate || binary.LittleEndian.Uint16(chunk[14:]) != 16 || binary.LittleEndian.Uint16(chunk[12:]) != 2 || binary.LittleEndian.Uint32(chunk[8:]) != domain.BytesPerSecond {
 				return bad()
 			}
 			validFmt = true

@@ -1,6 +1,6 @@
 # nefervox
 
-Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows the microphone level. Press it again: the audio goes to a speech-to-text provider and the text is typed into the focused window.
+Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows the microphone level. Press it again to stop capture and finish dictation. `anthropic` and `chatgpt` stream audio during capture, even with `live = false`; `openai` uploads it after capture stops.
 
 - Overlay: a click-through layer-shell pill drawn with NeferGUI; it never takes focus.
 - Typing: `zwp_virtual_keyboard_v1` with a keymap built from the transcript, so accents, `'`, `~`, `^` and non-Latin text come out exactly, whatever the keyboard layout or dead keys. Line breaks become spaces.
@@ -20,6 +20,8 @@ nefervox type "texte"    # type text into the focused window
 nefervox version
 ```
 
+With `anthropic`, `transcribe` requires a 24 kHz, 16-bit mono PCM WAV file.
+
 NeferWL binds:
 
 ```ini
@@ -33,7 +35,7 @@ Logs: `~/.local/state/nefervox/nefervox.log` (never the transcript).
 
 | Name | `nefervox login` | Notes |
 |---|---|---|
-| `chatgpt` (default) | ChatGPT account in the browser (Codex OAuth, callback on `localhost:1455`) | ChatGPT's private dictation endpoint; OpenAI keeps audio 30 days. |
+| `chatgpt` (default) | ChatGPT account in the browser (Codex OAuth, callback on `localhost:1455`) | Streams via OpenAI's Realtime API, with block fallback to ChatGPT's private dictation endpoint. OpenAI keeps audio sent to the dictation endpoint for 30 days. |
 | `anthropic` | Claude Pro/Max account in the browser (callback on `localhost:53692`) | Claude Code's private dictation endpoint; requires a Pro/Max plan. |
 | `openai` | API key, typed without echo | `/audio/transcriptions`; any compatible endpoint through `openai.base-url`. |
 
@@ -41,15 +43,13 @@ Browser providers require `nefervox login <name>` once. OpenAI also accepts `$OP
 
 Logins live in `~/.local/state/nefervox/auth.json` (mode 0600). Expired OAuth tokens are refreshed and saved before use.
 
-With `anthropic` and `chatgpt`, audio streams while recording (`chatgpt` streams
-through OpenAI's Realtime API with the same login and falls back to its
-dictation endpoint on failure). With `live = true` and
-`output = type`, text appears live and is corrected as you speak (backspaces only
-over text nefervox typed). Live text uses `type-delay` between keys; `typing`
+For `anthropic` and `chatgpt`, set `live = true` and `output = type` to show text
+as you speak (corrections only backspace over text nefervox typed). Live text
+uses `type-delay` between keys; `typing`
 and `typing.max-duration` apply only to text typed at the end. A window/focus
 change stops typing and sends the final text to the clipboard. Cancel erases
 live text best-effort, except after a focus change or typing failure, or on
-SIGINT/SIGTERM. Audio has already reached the provider before cancellation.
+SIGINT/SIGTERM. Cancel does not retract audio already sent.
 Live text needs the compositor's `wlr-foreign-toplevel-management` protocol to
 see focus changes; without it, text is typed once at the end.
 
@@ -63,7 +63,7 @@ language = fr                 # empty: auto-detect
 output = type                 # or clipboard
 live = true   # anthropic, chatgpt: type while you speak, corrected as it goes; false types once at the end
 max-duration = 5m
-timeout = 60s                 # minimum time for a transcription; long recordings get more (half their duration + 40s)
+timeout = 60s                 # stream final wait after stop; block/fallback and transcribe FILE.wav get max(timeout, half audio duration + 40s)
 typing = natural              # phrases flow, random pauses only after , ; : . ! ? …; or instant
 typing.max-duration = 1.5s    # natural typing never takes longer (unless type-delay forces it)
 type-delay = 2ms              # pause between keys; the shortest one when natural
