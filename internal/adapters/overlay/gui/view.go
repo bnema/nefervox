@@ -59,7 +59,7 @@ func (m *model) animate(now time.Time) bool {
 const (
 	cssRoot = "display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;height:100%"
 	cssPill = "display:flex;flex-direction:row;align-items:center;gap:10px;height:40px;padding:0 16px;" +
-		"border-radius:20px;background-color:rgba(18,18,20,0.92);border:1px solid rgba(255,255,255,0.12);" +
+		"border-radius:20px;background-color:rgba(18,18,20,0.92);border:2px solid #ffffff;" +
 		"color:#f2f2f2;font-size:14px;box-shadow:0 6px 18px rgba(0,0,0,0.35)"
 	cssWave  = "display:flex;flex-direction:row;align-items:center;gap:3px;height:22px"
 	cssTime  = "color:rgba(242,242,242,0.7);font-size:13px;width:34px;text-align:right"
