@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"bnema.dev/nefervox/internal/adapters/credentials/atomicfile"
+	"bnema.dev/nefervox/internal/adapters/atomicfile"
 )
 
 func TestWriteReplacesWithPrivateFile(t *testing.T) {

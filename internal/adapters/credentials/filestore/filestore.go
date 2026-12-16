@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"bnema.dev/nefervox/internal/adapters/credentials/atomicfile"
+	"bnema.dev/nefervox/internal/adapters/atomicfile"
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
 )
