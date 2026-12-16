@@ -11,13 +11,13 @@ import (
 	"slices"
 	"strings"
 
+	"bnema.dev/libnefer/ai"
+	anthropic "bnema.dev/libnefer/ai/stt/anthropic"
+	chatgpt "bnema.dev/libnefer/ai/stt/chatgpt"
+	"bnema.dev/nefervox/internal/adapters/aibridge"
+
 	"bnema.dev/nefervox/internal/adapters/config"
-	"bnema.dev/nefervox/internal/adapters/credentials/anthropicoauth"
 	"bnema.dev/nefervox/internal/adapters/credentials/apikey"
-	"bnema.dev/nefervox/internal/adapters/credentials/chatgptoauth"
-	"bnema.dev/nefervox/internal/adapters/credentials/oauth"
-	"bnema.dev/nefervox/internal/adapters/stt/anthropic"
-	"bnema.dev/nefervox/internal/adapters/stt/chatgpt"
 	"bnema.dev/nefervox/internal/adapters/stt/openai"
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -43,34 +43,12 @@ type Provider struct {
 // Providers maps a config name (provider = <name>) to its provider. The
 // name is also the key of its credentials in the store.
 var Providers = map[string]Provider{
-	"anthropic": {
-		LoginKind: "Claude Pro/Max account (browser)",
-		New: func(d Deps) (ports.Transcriber, error) {
-			src := &oauth.Source{Store: d.Store, Provider: "anthropic", Client: oauth.Client{Provider: anthropicoauth.Provider}}
-			if err := src.LoggedIn(); err != nil {
-				return nil, err
-			}
-			return &anthropic.Transcriber{Credentials: src}, nil
-		},
-		Login: func(d Deps) ports.Authenticator {
-			return &oauth.Login{Store: d.Store, Provider: "anthropic", Client: oauth.Client{Provider: anthropicoauth.Provider}, OpenBrowser: d.OpenBrowser, Out: d.Out}
-		},
-	},
-	"chatgpt": {
-		LoginKind: "ChatGPT account (browser)",
-		New: func(d Deps) (ports.Transcriber, error) {
-			src := &oauth.Source{Store: d.Store, Provider: "chatgpt", Client: oauth.Client{Provider: chatgptoauth.Provider}}
-			// Report a missing login before the user dictates. Offline: a
-			// refresh would delay the recording.
-			if err := src.LoggedIn(); err != nil {
-				return nil, err
-			}
-			return &chatgpt.Transcriber{Credentials: src}, nil
-		},
-		Login: func(d Deps) ports.Authenticator {
-			return &oauth.Login{Store: d.Store, Provider: "chatgpt", Client: oauth.Client{Provider: chatgptoauth.Provider}, OpenBrowser: d.OpenBrowser, Out: d.Out}
-		},
-	},
+	"anthropic": oauthProvider("anthropic", "Claude Pro/Max account (browser)", ai.Claude, func(src ai.CredentialSource) aiTranscriber {
+		return &anthropic.Transcriber{Credentials: src}
+	}),
+	"chatgpt": oauthProvider("chatgpt", "ChatGPT account (browser)", ai.ChatGPT, func(src ai.CredentialSource) aiTranscriber {
+		return &chatgpt.Transcriber{Credentials: src}
+	}),
 	"openai": {
 		LoginKind: "API key",
 		New: func(d Deps) (ports.Transcriber, error) {
@@ -85,6 +63,38 @@ var Providers = map[string]Provider{
 			return &apikey.Login{Store: d.Store, Provider: "openai", Hint: "Create a key at https://platform.openai.com/api-keys", In: d.In, Out: d.Out}
 		},
 	},
+}
+
+type aiTranscriber interface {
+	ai.Transcriber
+	ai.StreamTranscriber
+}
+
+// oauthProvider is a subscription provider served by the ai module. name is
+// the CLI and auth.json name; errors say "run nefervox login <name>".
+func oauthProvider(name, kind string, p ai.Provider, transcriber func(ai.CredentialSource) aiTranscriber) Provider {
+	return Provider{
+		LoginKind: kind,
+		New: func(d Deps) (ports.Transcriber, error) {
+			src, err := aibridge.NewSource(&aibridge.AIStore{Inner: d.Store}, p)
+			if err != nil {
+				return nil, err
+			}
+			// Report a missing login before the user dictates. Offline: a
+			// refresh would delay the recording.
+			if err := src.LoggedIn(); err != nil {
+				return nil, aibridge.MapErrorFor(err, name)
+			}
+			return &aibridge.StreamingTranscriber{Inner: transcriber(src), CLIName: name}, nil
+		},
+		Login: func(d Deps) ports.Authenticator {
+			login, err := aibridge.NewLogin(&aibridge.AIStore{Inner: d.Store}, p, d.OpenBrowser, d.Out)
+			if err != nil {
+				panic(err) // p is one of the two built-in providers
+			}
+			return &aibridge.Authenticator{Inner: login, CLIName: name}
+		},
+	}
 }
 
 // apiKey prefers the environment variable named in openai.api-key-env,

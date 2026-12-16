@@ -3,15 +3,17 @@ package stt
 import (
 	"testing"
 
+	"bnema.dev/libnefer/ai"
+	"bnema.dev/libnefer/ai/credentials/oauth"
+	anthropic "bnema.dev/libnefer/ai/stt/anthropic"
+	chatgpt "bnema.dev/libnefer/ai/stt/chatgpt"
+	"bnema.dev/nefervox/internal/ports"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"bnema.dev/nefervox/internal/adapters/aibridge"
 	"bnema.dev/nefervox/internal/adapters/config"
-	"bnema.dev/nefervox/internal/adapters/credentials/anthropicoauth"
-	"bnema.dev/nefervox/internal/adapters/credentials/chatgptoauth"
-	"bnema.dev/nefervox/internal/adapters/credentials/oauth"
-	"bnema.dev/nefervox/internal/adapters/stt/anthropic"
-	"bnema.dev/nefervox/internal/adapters/stt/chatgpt"
 	"bnema.dev/nefervox/internal/domain"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 )
@@ -94,30 +96,37 @@ func TestAnthropicLoginCheckedOffline(t *testing.T) {
 	}
 }
 
-func TestOAuthProvidersUseGenericLoginAndSource(t *testing.T) {
-	providers := map[string]oauth.Provider{"anthropic": anthropicoauth.Provider, "chatgpt": chatgptoauth.Provider}
-	for name, provider := range providers {
+func TestOAuthProvidersUseAIModuleThroughAibridge(t *testing.T) {
+	for _, name := range []string{"anthropic", "chatgpt"} {
 		store := portsmocks.NewMockCredentialStore(t)
-		login, ok := Providers[name].Login(Deps{Store: store}).(*oauth.Login)
+		login, ok := Providers[name].Login(Deps{Store: store}).(*aibridge.Authenticator)
 		if assert.True(t, ok, name) {
-			assert.Equal(t, name, login.Provider)
-			assert.Equal(t, provider.ClientID, login.Client.Provider.ClientID)
-			assert.Same(t, store, login.Store)
+			assert.Equal(t, name, login.CLIName)
+			inner, ok := login.Inner.(*oauth.Login)
+			if assert.True(t, ok, name) {
+				assert.Equal(t, "nefervox", inner.AppName)
+				assert.Equal(t, aibridge.AIProvider(name), inner.Provider)
+			}
 		}
 		store.EXPECT().Get(name).Return(domain.StoredCredential{OAuth: &domain.OAuthToken{AccessToken: "a"}}, nil).Once()
 		transcriber, err := Providers[name].New(Deps{Store: store})
 		require.NoError(t, err, name)
-		var src any
-		switch tr := transcriber.(type) {
+		tr, ok := transcriber.(*aibridge.StreamingTranscriber)
+		require.True(t, ok, name)
+		assert.Equal(t, name, tr.CLIName)
+		_, isStream := transcriber.(ports.StreamTranscriber)
+		assert.True(t, isStream, name)
+		var src ai.CredentialSource
+		switch inner := tr.Inner.(type) {
 		case *anthropic.Transcriber:
-			src = tr.Credentials
+			src = inner.Credentials
 		case *chatgpt.Transcriber:
-			src = tr.Credentials
+			src = inner.Credentials
 		}
 		source, ok := src.(*oauth.Source)
 		if assert.True(t, ok, name) {
-			assert.Equal(t, name, source.Provider)
-			assert.Equal(t, provider.ClientID, source.Client.Provider.ClientID)
+			assert.Equal(t, "nefervox", source.AppName)
+			assert.Equal(t, aibridge.AIProvider(name), source.Provider)
 		}
 	}
 }

@@ -26,10 +26,10 @@ import (
 	"syscall"
 	"time"
 
+	"bnema.dev/nefervox/internal/adapters/aibridge"
 	"bnema.dev/nefervox/internal/adapters/commandsink"
 	"bnema.dev/nefervox/internal/adapters/config"
 	"bnema.dev/nefervox/internal/adapters/control"
-	"bnema.dev/nefervox/internal/adapters/credentials/filestore"
 	"bnema.dev/nefervox/internal/adapters/focus"
 	"bnema.dev/nefervox/internal/adapters/modestate"
 	"bnema.dev/nefervox/internal/adapters/overlay/gui"
@@ -115,7 +115,7 @@ func run(log *slog.Logger, args []string) error {
 		if _, err := stt.Lookup(args[1]); err != nil {
 			return err
 		}
-		return filestore.New().Delete(args[1])
+		return fileStore().Delete(args[1])
 	case "providers":
 		return listProviders(cfg)
 	case "-h", "--help", "help":
@@ -259,8 +259,13 @@ func typer(cfg *config.Config) vkbd.Sink {
 	return vkbd.Sink{Delay: cfg.TypeDelay, Natural: cfg.Typing == "natural", MaxDuration: cfg.TypingMax}
 }
 
+// fileStore is the auth.json store, shared by every provider.
+func fileStore() ports.CredentialStore {
+	return &aibridge.CredentialStore{Inner: aibridge.NewFileStore(aibridge.DefaultPath())}
+}
+
 func deps(cfg *config.Config) stt.Deps {
-	return stt.Deps{Config: cfg, Store: filestore.New(), In: os.Stdin, Out: os.Stderr, OpenBrowser: openBrowser}
+	return stt.Deps{Config: cfg, Store: fileStore(), In: os.Stdin, Out: os.Stderr, OpenBrowser: openBrowser}
 }
 
 func transcriber(cfg *config.Config) (ports.Transcriber, error) {
@@ -272,7 +277,7 @@ func transcriber(cfg *config.Config) (ports.Transcriber, error) {
 }
 
 func listProviders(cfg *config.Config) error {
-	store := filestore.New()
+	store := fileStore()
 	for _, n := range stt.Names() {
 		state := "not logged in"
 		if _, err := store.Get(n); err == nil {

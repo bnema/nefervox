@@ -18,6 +18,7 @@ import (
 
 	"bnema.dev/nefervox/internal/domain"
 	aimocks "bnema.dev/nefervox/internal/mocks/ai"
+	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 )
 
 func TestMapError(t *testing.T) {
@@ -216,4 +217,65 @@ func TestExistingAuthFileReadAndRoundTrip(t *testing.T) {
 	after, err = os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, string(orig), string(after))
+}
+
+func TestLoginHintUsesCLIName(t *testing.T) {
+	for _, tt := range []struct{ cli, want string }{
+		{"anthropic", "unauthorized: not logged in: run nefervox login anthropic"},
+		{"chatgpt", "unauthorized: not logged in: run nefervox login chatgpt"},
+	} {
+		src := aimocks.NewMockCredentialSource(t)
+		// What oauth.Source returns for ai.Claude is "run nefervox login claude".
+		src.EXPECT().Credential(mock.Anything).Return(ai.Credential{}, fmt.Errorf("%w: run nefervox login claude", ai.ErrNotLoggedIn)).Once()
+		_, err := (&CredentialSource{Inner: src, CLIName: tt.cli}).Credential(context.Background())
+		assert.EqualError(t, err, tt.want)
+		assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
+		assert.ErrorIs(t, err, domain.ErrUnauthorized)
+		assert.ErrorIs(t, err, ai.ErrNotLoggedIn)
+	}
+}
+
+func TestExpiredHintUsesCLIName(t *testing.T) {
+	err := MapErrorFor(fmt.Errorf("%w: no refresh token, run nefervox login claude", ai.ErrLoginExpired), "anthropic")
+	assert.EqualError(t, err, "unauthorized: login expired: run nefervox login anthropic")
+	assert.ErrorIs(t, err, domain.ErrUnauthorized)
+	assert.ErrorIs(t, err, ai.ErrLoginExpired)
+	assert.NotErrorIs(t, err, domain.ErrNotLoggedIn)
+}
+
+// bothPorts only joins two mockery mocks into the one value the provider
+// adapters are (Transcribe and Stream); it has no behavior of its own.
+type bothPorts struct {
+	*aimocks.MockTranscriber
+	*aimocks.MockStreamTranscriber
+}
+
+func TestStreamingTranscriberMapsBothPorts(t *testing.T) {
+	inner := &bothPorts{
+		MockTranscriber:       aimocks.NewMockTranscriber(t),
+		MockStreamTranscriber: aimocks.NewMockStreamTranscriber(t),
+	}
+	inner.MockTranscriber.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("", ai.ErrLoginExpired).Once()
+	inner.MockStreamTranscriber.EXPECT().Stream(mock.Anything, mock.Anything, "", mock.Anything).Return("", ai.ErrNotLoggedIn).Once()
+	tr := &StreamingTranscriber{Inner: inner, CLIName: "anthropic"}
+	_, err := tr.Transcribe(context.Background(), domain.Audio{}, "")
+	assert.ErrorContains(t, err, "run nefervox login anthropic")
+	_, err = tr.Stream(context.Background(), strings.NewReader(""), "", nil)
+	assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
+}
+
+func TestAIStore(t *testing.T) {
+	inner := portsmocks.NewMockCredentialStore(t)
+	s := &AIStore{Inner: inner}
+	inner.EXPECT().Get("anthropic").Return(domain.StoredCredential{}, domain.ErrNotLoggedIn).Once()
+	_, err := s.Get(ai.Claude)
+	assert.ErrorIs(t, err, ai.ErrNotLoggedIn)
+	inner.EXPECT().Get("chatgpt").Return(domain.StoredCredential{OAuth: &domain.OAuthToken{AccessToken: "a"}}, nil).Once()
+	c, err := s.Get(ai.ChatGPT)
+	require.NoError(t, err)
+	assert.Equal(t, "a", c.OAuth.AccessToken)
+	inner.EXPECT().Put("anthropic", domain.StoredCredential{APIKey: "k"}).Return(nil).Once()
+	require.NoError(t, s.Put(ai.Claude, ai.StoredCredential{APIKey: "k"}))
+	inner.EXPECT().Delete("chatgpt").Return(nil).Once()
+	require.NoError(t, s.Delete(ai.ChatGPT))
 }
