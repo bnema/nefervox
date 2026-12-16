@@ -63,7 +63,8 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	limits.RetryDelay = limitOrDefault(limits.RetryDelay, defaults.RetryDelay)
 	limits.Timeout = limitOrDefault(limits.Timeout, defaults.Timeout)
 
-	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
+	timeoutCtx, cancel := context.WithTimeout(ctx, limits.Timeout)
+	ctx, cancelOpen := context.WithCancelCause(timeoutCtx)
 	type openResult struct {
 		ws      ports.Workspace
 		err     error
@@ -73,6 +74,9 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	go func() {
 		before := time.Now()
 		ws, err := a.Workspaces.Open(ctx, vision)
+		if err != nil {
+			cancelOpen(err)
+		}
 		opened <- openResult{ws, err, time.Since(before)}
 	}()
 	var ws ports.Workspace
@@ -83,13 +87,22 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	}
 	defer func() {
 		cancel()
+		cancelOpen(nil)
 		if opened != nil {
 			receive(<-opened)
 		}
 		if ws != nil {
-			_ = ws.Close()
+			if closeErr := ws.Close(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
 		}
 	}()
+	runError := func() error {
+		if err := agentContextError(timeoutCtx); err != nil {
+			return err
+		}
+		return context.Cause(ctx)
+	}
 	waitWorkspace := func() error {
 		if opened != nil {
 			select {
@@ -98,7 +111,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			case <-ctx.Done():
 			}
 		}
-		if err := agentContextError(ctx); err != nil {
+		if err := runError(); err != nil {
 			return err
 		}
 		return openErr
@@ -109,6 +122,11 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	var summary string
 	retries, toolErrors := 0, 0
 	for turn := 0; turn < limits.MaxTurns && !finished; {
+		if turns > 0 {
+			if err := runError(); err != nil {
+				return domain.CommandResult{}, err
+			}
+		}
 		turnCtx, cancelTurn := context.WithCancel(ctx)
 		var abortErr error
 		act := func(call domain.ToolCall) domain.ToolResult {
@@ -132,7 +150,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			if abortErr != nil || finished {
 				return fail("not executed")
 			}
-			if err := agentContextError(ctx); err != nil {
+			if err := runError(); err != nil {
 				return abort(err)
 			}
 			action, err := domain.ParseAction(call)
@@ -161,7 +179,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			if errors.Is(err, domain.ErrSessionLost) {
 				return abort(err)
 			}
-			if ctxErr := agentContextError(ctx); ctxErr != nil {
+			if ctxErr := runError(); ctxErr != nil {
 				return abort(ctxErr)
 			}
 			if errors.Is(err, domain.ErrActionFailed) || errors.Is(err, domain.ErrActionUncertain) {
@@ -179,7 +197,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		if abortErr != nil {
 			return domain.CommandResult{}, abortErr
 		}
-		if ctxErr := agentContextError(ctx); ctxErr != nil {
+		if ctxErr := runError(); ctxErr != nil {
 			return domain.CommandResult{}, ctxErr
 		}
 		if err != nil {
@@ -193,7 +211,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			case <-ctx.Done():
 			}
 			timer.Stop()
-			if err := agentContextError(ctx); err != nil {
+			if err := runError(); err != nil {
 				return domain.CommandResult{}, err
 			}
 			continue
@@ -211,7 +229,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	}
 	artifact, err := ws.Keep(ctx)
 	if err != nil {
-		if ctxErr := agentContextError(ctx); ctxErr != nil {
+		if ctxErr := runError(); ctxErr != nil {
 			return domain.CommandResult{}, ctxErr
 		}
 		return domain.CommandResult{}, err

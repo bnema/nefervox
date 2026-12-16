@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -404,5 +405,66 @@ func TestAgentClosesWorkspaceThatArrivesAfterAbort(t *testing.T) {
 		res, err := f.submit(context.Background())
 		require.ErrorIs(t, err, domain.ErrAgentStopped)
 		require.Empty(t, res)
+	})
+}
+
+func TestAgentReportsCloseErrors(t *testing.T) {
+	for _, success := range []bool{true, false} {
+		name := "execution failed"
+		if success {
+			name = "execution succeeded"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newAgentFixture(t)
+				f.preflight()
+				f.workspaces.EXPECT().Open(mock.Anything, true).Return(f.ws, nil).Once()
+				closeErr := errors.New("cleanup failed")
+				f.ws.EXPECT().Close().Return(closeErr).Once()
+				if success {
+					f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+						require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+						return 1, nil
+					})
+					f.ws.EXPECT().Keep(mock.Anything).Return("artifact", nil).Once()
+				} else {
+					f.conv.EXPECT().Turn(mock.Anything, mock.Anything).Return(0, domain.ErrSessionLost).Once()
+				}
+				res, err := f.submit(context.Background())
+				require.ErrorIs(t, err, closeErr)
+				if success {
+					require.Equal(t, "artifact", res.Artifact)
+				} else {
+					require.ErrorIs(t, err, domain.ErrSessionLost)
+				}
+			})
+		})
+	}
+}
+
+func TestAgentOpenFailureCancelsActiveTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAgentFixture(t)
+		f.preflight()
+		startTurn := make(chan struct{})
+		openErr := errors.New("open failed")
+		f.workspaces.EXPECT().Open(mock.Anything, true).RunAndReturn(func(ctx context.Context, _ bool) (ports.Workspace, error) {
+			select {
+			case <-startTurn:
+				return nil, openErr
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}).Once()
+		f.turn(func(ctx context.Context, _ func(domain.ToolCall) domain.ToolResult) (int, error) {
+			close(startTurn)
+			<-ctx.Done()
+			require.ErrorIs(t, context.Cause(ctx), openErr)
+			return 0, domain.ErrModelTransient
+		})
+		start := time.Now()
+		_, err := f.submit(context.Background())
+		require.ErrorIs(t, err, openErr)
+		require.Zero(t, time.Since(start), "Open failure should not wait for timeout or retry")
 	})
 }
