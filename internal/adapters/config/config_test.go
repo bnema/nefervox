@@ -57,12 +57,12 @@ func TestCommandWindow(t *testing.T) {
 		warns bool
 	}{
 		{"default", "", 400, false},
-		{"in range", "command_window_ms = 700\n", 700, false},
-		{"lower bound", "command_window_ms = 150\n", 150, false},
-		{"upper bound", "command_window_ms = 1500\n", 1500, false},
-		{"below range", "command_window_ms = 50\n", 150, true},
-		{"above range", "command_window_ms = 5000\n", 1500, true},
-		{"negative", "command_window_ms = -1\n", 150, true},
+		{"in range", "command-window-ms = 700\n", 700, false},
+		{"lower bound", "command-window-ms = 150\n", 150, false},
+		{"upper bound", "command-window-ms = 1500\n", 1500, false},
+		{"below range", "command-window-ms = 50\n", 150, true},
+		{"above range", "command-window-ms = 5000\n", 1500, true},
+		{"negative", "command-window-ms = -1\n", 150, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -78,7 +78,9 @@ func TestCommandWindow(t *testing.T) {
 				return
 			}
 			require.Len(t, warns, 1)
-			require.Equal(t, "command_window_ms", warns[0].Key)
+			require.Equal(t, "command-window-ms", warns[0].Key)
+			require.Zero(t, warns[0].Line, "a range check is not tied to a line")
+			require.Contains(t, warns[0].Msg, "range check")
 		})
 	}
 }

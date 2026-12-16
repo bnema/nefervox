@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"bnema.dev/kvconf"
+
+	"bnema.dev/nefervox/internal/domain"
 )
 
 // Config is the user configuration. Every key is optional.
@@ -40,7 +42,7 @@ type Config struct {
 	// CommandWindowMS is the longest gap in milliseconds between two command
 	// presses that still toggles the mode; a longer gap finishes the command.
 	// Load clamps it to MinCommandWindowMS..MaxCommandWindowMS.
-	CommandWindowMS int `kv:"command_window_ms"`
+	CommandWindowMS int `kv:"command-window-ms"`
 	OpenAI          OpenAI
 }
 
@@ -48,7 +50,7 @@ type Config struct {
 const (
 	MinCommandWindowMS     = 150
 	MaxCommandWindowMS     = 1500
-	DefaultCommandWindowMS = 400
+	DefaultCommandWindowMS = int(domain.DefaultCommandWindow / time.Millisecond)
 )
 
 // CommandWindow is the press window as a duration.
@@ -67,7 +69,9 @@ func (c *Config) clampCommandWindow() []kvconf.Warning {
 	default:
 		return nil
 	}
-	return []kvconf.Warning{{Key: "command_window_ms", Msg: fmt.Sprintf("must be between %d and %d, using %d", lo, hi, c.CommandWindowMS)}}
+	// kvconf does not expose the entry's line: this is a range check on the
+	// decoded value, so Line stays 0.
+	return []kvconf.Warning{{Key: "command-window-ms", Msg: fmt.Sprintf("range check: must be between %d and %d, using %d", lo, hi, c.CommandWindowMS)}}
 }
 
 // OpenAI configures the openai provider (and compatible endpoints).

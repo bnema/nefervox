@@ -77,6 +77,9 @@ func run(log *slog.Logger, args []string) error {
 	case "toggle":
 		return toggle(log, cfg, paths, core.KindDictation)
 	case "command":
+		if len(args) > 1 {
+			return errors.New("usage: nefervox command")
+		}
 		return toggle(log, cfg, paths, core.KindCommand)
 	case "cancel":
 		if err := control.Send(paths, domain.CommandCancel); err != nil && !errors.Is(err, control.ErrNotRunning) {
@@ -143,7 +146,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		if !errors.Is(err, control.ErrNotRunning) {
 			return err
 		}
-		// The running instance was exiting: start a new dictation.
+		// The running instance was exiting: start a new dictation or command.
 		if srv, first, err = control.Listen(paths); err != nil {
 			return err
 		}
