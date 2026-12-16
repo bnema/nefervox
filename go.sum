@@ -2,6 +2,8 @@ bnema.dev/go-wayland-bindings v0.2.0 h1:I5NueVR/VD4N8r4k8sLu4ANNACFbs2eHwnM8JKCa
 bnema.dev/go-wayland-bindings v0.2.0/go.mod h1:asOWLoQgFHSorzsUrjZi20EA7FYnBOiquTNoOy98x3E=
 bnema.dev/kvconf v0.2.0 h1:EtDq3aq3fmb89bZYf64kr4dM/gzHzB851diFzhR3Am0=
 bnema.dev/kvconf v0.2.0/go.mod h1:t0zTTL01/CDF++mlS1IErZhy0OF3+HwhGvJvspoiNHY=
+bnema.dev/libnefer/ai v0.1.0 h1:npEFS4y72Cmh9qHT+m37x11px2sM5XDO57xbTtnNRkQ=
+bnema.dev/libnefer/ai v0.1.0/go.mod h1:bAMm/CIrTaMLyPlZrgvEVRQxxTTR6k3CkyOhHP38Ap4=
 bnema.dev/neferclient v0.7.1 h1:EiDQ3zqizSSrIFUigV7WXXcsVLV72Y4Qi6pYl/T0Pjg=
 bnema.dev/neferclient v0.7.1/go.mod h1:VyENKlILnLgyO1aTHFQJzm4+1QYB10OlQ6/o8uDuCdE=
 bnema.dev/nefergui v0.12.1 h1:ef26O7EyjG8K71IHKaaq69YpHvD6kb6cskm+HSwBG64=

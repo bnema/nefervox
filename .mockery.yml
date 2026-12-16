@@ -48,3 +48,14 @@ packages:
       filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
     interfaces:
       RealtimeConn:
+  bnema.dev/libnefer/ai:
+    config:
+      dir: internal/mocks/ai
+      pkgname: aimocks
+      filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
+    interfaces:
+      CredentialSource:
+      CredentialStore:
+      Authenticator:
+      Transcriber:
+      StreamTranscriber:
