@@ -145,20 +145,28 @@ func TestCommandUnavailableMessage(t *testing.T) {
 	})
 }
 
-func TestCommandSubmitsOnlyFinalTranscriptAndNeverTypesOrCopies(t *testing.T) {
+func TestCommandSubmitsOnlyFinalTranscript(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newCmdFixture(t)
 		f.modes.EXPECT().Save(domain.ModeDesktop).Return(nil).Once()
-		f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
-		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "ouvre firefox").Return(domain.CommandResult{}, nil).Once()
+		stopped := false
+		f.rec.EXPECT().Stop().RunAndReturn(func() (domain.Audio, error) {
+			stopped = true
+			return domain.Audio{Data: []byte("RIFF")}, nil
+		}).Once()
+		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "ouvre le fichier").RunAndReturn(
+			func(context.Context, domain.CommandMode, string) (domain.CommandResult, error) {
+				assert.True(t, stopped, "Submit must run after Stop")
+				return domain.CommandResult{}, nil
+			}).Once()
 		// Live typing is configured with a streamer but must stay unused: the
 		// LiveSink mock has no Open expectation.
 		f.rec.EXPECT().PCM().Return(io.NopCloser(strings.NewReader("pcm")))
 		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, update func(string)) (string, error) {
 			update("ouvre")
-			update("ouvre un fichier")
+			update("ouvre le")
 			_, _ = io.Copy(io.Discard, r)
-			return "ouvre firefox", nil
+			return "ouvre le fichier", nil
 		})
 		f.s.Live = portsmocks.NewMockLiveSink(t)
 		f.s.TrailingSpace = true
