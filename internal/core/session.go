@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -14,7 +15,18 @@ import (
 	"bnema.dev/nefervox/internal/ports"
 )
 
-// Session wires the ports for one dictation.
+// Kind is what a session does with the transcript.
+type Kind uint8
+
+const (
+	// KindDictation types the transcript. It is the zero value.
+	KindDictation Kind = iota
+	// KindCommand submits the transcript to Command. Its key presses cycle
+	// the command mode (see domain.PressCycle).
+	KindCommand
+)
+
+// Session wires the ports for one dictation or command.
 type Session struct {
 	Recorder    ports.Recorder
 	Transcriber ports.Transcriber
@@ -38,6 +50,24 @@ type Session struct {
 	// TrailingSpace appends a space so the next dictation does not stick
 	// to this one.
 	TrailingSpace bool
+
+	// Kind selects dictation (default) or command behavior. The fields below
+	// apply to KindCommand only; a command session never uses Sink, Fallback,
+	// Live or the clipboard.
+	Kind Kind
+	// Mode is the initial command mode; ModeNone means ModeDesktop.
+	Mode domain.CommandMode
+	// Window is the press window; 0 means domain.DefaultCommandWindow.
+	Window time.Duration
+	// Modes saves the mode on the finish press; optional.
+	Modes ports.ModeStore
+	// Command receives the transcript.
+	Command ports.CommandSink
+	// Log receives save failures and ignored presses; nil uses slog.Default.
+	Log *slog.Logger
+
+	// now is the press clock; nil uses time.Now.
+	now func() time.Time
 
 	stats Stats
 }
@@ -90,7 +120,8 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	sctx, streamCancel := context.WithCancel(ctx)
 	defer streamCancel()
 	var live *liveTyper
-	if s.Live != nil && s.Streamer != nil {
+	command := s.Kind == KindCommand
+	if s.Live != nil && s.Streamer != nil && !command {
 		if text, openErr := s.Live.Open(ctx); openErr == nil {
 			live = newLiveTyper(ctx, text, s.TypeDelay)
 		}
@@ -172,7 +203,43 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			<-joined
 		}
 	}()
-	s.Overlay.Show(domain.View{Phase: domain.PhaseRecording, Level: rec.Level, Started: time.Now()})
+	view := domain.View{Phase: domain.PhaseRecording, Level: rec.Level, Started: time.Now()}
+	var cycle *domain.PressCycle
+	if command {
+		mode := s.Mode
+		if mode == domain.ModeNone {
+			mode = domain.ModeDesktop
+		}
+		cycle = domain.NewPressCycle(mode, s.clock(), s.Window)
+		view.Mode = mode
+	}
+	s.Overlay.Show(view)
+	// onCmd reports whether a command stops the recording. Cancel is handled
+	// by waitStop.
+	onCmd := func(c domain.Command) bool {
+		if !command {
+			return c == domain.CommandToggle
+		}
+		if c != domain.CommandPress {
+			s.log().Debug("toggle ignored during a command session")
+			return false
+		}
+		r := cycle.Press(s.clock())
+		switch r.Kind {
+		case domain.PressToggled:
+			view.Mode = r.Mode
+			s.Overlay.Show(view)
+		case domain.PressFinish:
+			// The mode was used: keep it even if the rest fails.
+			if s.Modes != nil {
+				if err := s.Modes.Save(r.Mode); err != nil {
+					s.log().Warn("command mode not saved", "err", err)
+				}
+			}
+			return true
+		}
+		return false
+	}
 
 	cancelCapture := func() {
 		streamCancel()
@@ -180,7 +247,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 			live.cancel()
 		}
 	}
-	audio, decided, err := waitStop(ctx, rec, cmds, cancelCapture)
+	audio, decided, err := waitStop(ctx, rec, cmds, cancelCapture, onCmd)
 	if err != nil {
 		if s.Streamer != nil && ctx.Err() != nil {
 			return domain.ErrCanceled
@@ -299,10 +366,10 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	if empty && live == nil {
 		return domain.ErrNoSpeech
 	}
-	if s.TrailingSpace && !empty {
+	if s.TrailingSpace && !empty && !command {
 		text += " "
 	}
-	if live == nil {
+	if live == nil && !command {
 		s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
 	}
 	if err := resolvePending(); err != nil {
@@ -368,6 +435,17 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
 		return nil
 	}
+	if command {
+		if err := s.Command.Submit(pctx, cycle.Mode(), text); err != nil {
+			if aborted() {
+				return domain.ErrCanceled
+			}
+			return err
+		}
+		s.stats.StopToFinal = time.Since(decided)
+		s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
+		return nil
+	}
 	if err := s.Sink.Insert(pctx, text); err != nil {
 		if aborted() {
 			return domain.ErrCanceled
@@ -385,10 +463,24 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	return nil
 }
 
-// waitStop waits for the user to stop (toggle), cancel, or for the recorder
-// to end on its own (time limit or failure). It also returns when the stop
-// was decided, before the recording is finalized.
-func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Command, cancelStream context.CancelFunc) (domain.Audio, time.Time, error) {
+func (s *Session) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *Session) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+// waitStop waits for a command that stops the recording (onCmd returns true),
+// cancel, or for the recorder to end on its own (time limit or failure). It
+// also returns when the stop was decided, before the recording is finalized.
+func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Command, cancelStream context.CancelFunc, onCmd func(domain.Command) bool) (domain.Audio, time.Time, error) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -396,12 +488,12 @@ func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Comma
 			rec.Cancel()
 			return domain.Audio{}, time.Time{}, ctx.Err()
 		case c := <-cmds:
-			switch c {
-			case domain.CommandCancel:
+			if c == domain.CommandCancel {
 				cancelStream()
 				rec.Cancel()
 				return domain.Audio{}, time.Time{}, domain.ErrCanceled
-			case domain.CommandToggle:
+			}
+			if onCmd(c) {
 				return stop(rec)
 			}
 		case <-rec.Done():
