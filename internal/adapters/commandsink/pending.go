@@ -19,12 +19,12 @@ type Pending struct {
 var _ ports.CommandSink = Pending{}
 
 // Submit reports that commands are unavailable.
-func (p Pending) Submit(ctx context.Context, mode domain.CommandMode, text string) error {
+func (p Pending) Submit(ctx context.Context, mode domain.CommandMode, text string) (domain.CommandResult, error) {
 	log := p.Log
 	if log == nil {
 		log = slog.Default()
 	}
 	log.InfoContext(ctx, "command not executed",
 		"mode", mode.String(), "transcript_runes", len([]rune(text)))
-	return domain.ErrCommandUnavailable
+	return domain.CommandResult{}, domain.ErrCommandUnavailable
 }

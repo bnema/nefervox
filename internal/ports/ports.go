@@ -111,7 +111,7 @@ type ModeStore interface {
 // CommandSink receives the transcript of a command session. It is the only
 // output of a command session.
 type CommandSink interface {
-	Submit(ctx context.Context, mode domain.CommandMode, text string) error
+	Submit(ctx context.Context, mode domain.CommandMode, text string) (domain.CommandResult, error)
 }
 
 // Planner asks a chat model for actions. Check and Begin make no network call.

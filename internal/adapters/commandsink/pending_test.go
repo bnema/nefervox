@@ -17,9 +17,10 @@ func TestPendingSubmit(t *testing.T) {
 	var buf bytes.Buffer
 	p := commandsink.Pending{Log: slog.New(slog.NewTextHandler(&buf, nil))}
 
-	err := p.Submit(context.Background(), domain.ModeHeadless, text)
+	res, err := p.Submit(context.Background(), domain.ModeHeadless, text)
 
 	assert.ErrorIs(t, err, domain.ErrCommandUnavailable)
+	assert.Equal(t, domain.CommandResult{}, res)
 	out := buf.String()
 	assert.Contains(t, out, "headless")
 	assert.Contains(t, out, "transcript_runes=22")
@@ -29,6 +30,7 @@ func TestPendingSubmit(t *testing.T) {
 }
 
 func TestPendingNilLogger(t *testing.T) {
-	err := commandsink.Pending{}.Submit(context.Background(), domain.ModeDesktop, "x")
+	res, err := commandsink.Pending{}.Submit(context.Background(), domain.ModeDesktop, "x")
 	assert.ErrorIs(t, err, domain.ErrCommandUnavailable)
+	assert.Equal(t, domain.CommandResult{}, res)
 }

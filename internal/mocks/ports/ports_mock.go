@@ -1775,20 +1775,29 @@ func (_m *MockCommandSink) EXPECT() *MockCommandSink_Expecter {
 }
 
 // Submit provides a mock function for the type MockCommandSink
-func (_mock *MockCommandSink) Submit(ctx context.Context, mode domain.CommandMode, text string) error {
+func (_mock *MockCommandSink) Submit(ctx context.Context, mode domain.CommandMode, text string) (domain.CommandResult, error) {
 	ret := _mock.Called(ctx, mode, text)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Submit")
 	}
 
-	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.CommandMode, string) error); ok {
+	var r0 domain.CommandResult
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.CommandMode, string) (domain.CommandResult, error)); ok {
+		return returnFunc(ctx, mode, text)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.CommandMode, string) domain.CommandResult); ok {
 		r0 = returnFunc(ctx, mode, text)
 	} else {
-		r0 = ret.Error(0)
+		r0 = ret.Get(0).(domain.CommandResult)
 	}
-	return r0
+	if returnFunc, ok := ret.Get(1).(func(context.Context, domain.CommandMode, string) error); ok {
+		r1 = returnFunc(ctx, mode, text)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
 }
 
 // MockCommandSink_Submit_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Submit'
@@ -1827,12 +1836,12 @@ func (_c *MockCommandSink_Submit_Call) Run(run func(ctx context.Context, mode do
 	return _c
 }
 
-func (_c *MockCommandSink_Submit_Call) Return(err error) *MockCommandSink_Submit_Call {
-	_c.Call.Return(err)
+func (_c *MockCommandSink_Submit_Call) Return(commandResult domain.CommandResult, err error) *MockCommandSink_Submit_Call {
+	_c.Call.Return(commandResult, err)
 	return _c
 }
 
-func (_c *MockCommandSink_Submit_Call) RunAndReturn(run func(ctx context.Context, mode domain.CommandMode, text string) error) *MockCommandSink_Submit_Call {
+func (_c *MockCommandSink_Submit_Call) RunAndReturn(run func(ctx context.Context, mode domain.CommandMode, text string) (domain.CommandResult, error)) *MockCommandSink_Submit_Call {
 	_c.Call.Return(run)
 	return _c
 }

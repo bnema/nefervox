@@ -72,9 +72,9 @@ func (f *cmdFixture) expectFinish(mode domain.CommandMode, submitErr error) {
 	}).Once()
 	f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return(" ouvre\nfirefox ", nil).Once()
 	f.command.EXPECT().Submit(mock.Anything, mode, "ouvre firefox").RunAndReturn(
-		func(context.Context, domain.CommandMode, string) error {
+		func(context.Context, domain.CommandMode, string) (domain.CommandResult, error) {
 			f.events = append(f.events, "submit")
-			return submitErr
+			return domain.CommandResult{}, submitErr
 		}).Once()
 }
 
@@ -130,7 +130,7 @@ func TestCommandFinishSavesAndSubmitsFinishedMode(t *testing.T) {
 	})
 }
 
-func TestCommandSubmitFailureKeepsSavedMode(t *testing.T) {
+func TestCommandUnavailableMessage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newCmdFixture(t)
 		f.expectFinish(domain.ModeHeadless, domain.ErrCommandUnavailable)
@@ -141,20 +141,22 @@ func TestCommandSubmitFailureKeepsSavedMode(t *testing.T) {
 		assert.Equal(t, []string{"save", "stop", "submit"}, f.events)
 		last := f.views[len(f.views)-1]
 		assert.Equal(t, domain.PhaseError, last.Phase)
-		assert.Equal(t, "Commands are not available yet", last.Message)
+		assert.Equal(t, "Desktop commands are not available yet", last.Message)
 	})
 }
 
-func TestCommandNeverTypesOrCopies(t *testing.T) {
+func TestCommandSubmitsOnlyFinalTranscriptAndNeverTypesOrCopies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newCmdFixture(t)
 		f.modes.EXPECT().Save(domain.ModeDesktop).Return(nil).Once()
 		f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
-		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "ouvre firefox").Return(nil).Once()
+		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "ouvre firefox").Return(domain.CommandResult{}, nil).Once()
 		// Live typing is configured with a streamer but must stay unused: the
 		// LiveSink mock has no Open expectation.
 		f.rec.EXPECT().PCM().Return(io.NopCloser(strings.NewReader("pcm")))
-		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
+		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, update func(string)) (string, error) {
+			update("ouvre")
+			update("ouvre un fichier")
 			_, _ = io.Copy(io.Discard, r)
 			return "ouvre firefox", nil
 		})
@@ -197,7 +199,7 @@ func TestCommandSaveErrorIsLoggedNotFatal(t *testing.T) {
 		f.modes.EXPECT().Save(domain.ModeDesktop).Return(errors.New("disk full")).Once()
 		f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("salut", nil).Once()
-		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "salut").Return(nil).Once()
+		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "salut").Return(domain.CommandResult{}, nil).Once()
 
 		require.NoError(t, f.s.Run(context.Background(), presses(at(domain.CommandPress, 700))))
 		assert.Contains(t, f.logs.String(), "disk full")
@@ -267,9 +269,9 @@ func TestCommandCancelDuringSubmit(t *testing.T) {
 		f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("salut", nil).Once()
 		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "salut").RunAndReturn(
-			func(ctx context.Context, _ domain.CommandMode, _ string) error {
+			func(ctx context.Context, _ domain.CommandMode, _ string) (domain.CommandResult, error) {
 				<-ctx.Done()
-				return ctx.Err()
+				return domain.CommandResult{}, ctx.Err()
 			}).Once()
 		cmds := make(chan domain.Press)
 
@@ -343,5 +345,28 @@ func TestCommandZeroStartUsesRunStart(t *testing.T) {
 			domain.Press{Cmd: domain.CommandPress, At: now.Add(700 * time.Millisecond)})
 		require.NoError(t, f.s.Run(context.Background(), cmds))
 		assert.Equal(t, []string{"save", "stop", "submit"}, f.events)
+	})
+}
+
+func TestCommandShowsWorkingThenSummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCmdFixture(t)
+		f.s.Mode = domain.ModeHeadless
+		f.modes.EXPECT().Save(domain.ModeHeadless).Return(nil).Once()
+		f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("salut", nil).Once()
+		f.command.EXPECT().Submit(mock.Anything, domain.ModeHeadless, "salut").RunAndReturn(
+			func(context.Context, domain.CommandMode, string) (domain.CommandResult, error) {
+				assert.Equal(t, domain.PhaseWorking, f.views[len(f.views)-1].Phase)
+				return domain.CommandResult{Summary: "done"}, nil
+			}).Once()
+
+		require.NoError(t, f.s.Run(context.Background(), presses(at(domain.CommandPress, 700))))
+		var phases []domain.Phase
+		for _, v := range f.views {
+			phases = append(phases, v.Phase)
+		}
+		assert.Equal(t, []domain.Phase{domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseWorking, domain.PhaseDone}, phases)
+		assert.Equal(t, "done", f.views[len(f.views)-1].Message)
 	})
 }

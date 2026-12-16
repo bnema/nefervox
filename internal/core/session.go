@@ -120,7 +120,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		if err != nil && !errors.Is(err, domain.ErrCanceled) && !errors.Is(err, context.Canceled) {
 			msg := err.Error()
 			if errors.Is(err, domain.ErrCommandUnavailable) {
-				msg = "Commands are not available yet"
+				msg = "Desktop commands are not available yet"
 			}
 			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
 			linger(ctx, s.ErrorLinger, cmds)
@@ -469,14 +469,16 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		if pctx.Err() != nil {
 			return canceled()
 		}
-		if err := s.Command.Submit(pctx, cycle.Mode(), text); err != nil {
+		s.Overlay.Show(domain.View{Phase: domain.PhaseWorking})
+		res, err := s.Command.Submit(pctx, cycle.Mode(), text)
+		if err != nil {
 			if aborted() {
 				return domain.ErrCanceled
 			}
 			return err
 		}
 		s.stats.StopToFinal = time.Since(decided)
-		s.Overlay.Show(domain.View{Phase: domain.PhaseDone})
+		s.Overlay.Show(domain.View{Phase: domain.PhaseDone, Message: res.Summary})
 		return nil
 	}
 	if err := s.Sink.Insert(pctx, text); err != nil {
