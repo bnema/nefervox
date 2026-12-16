@@ -55,7 +55,7 @@ type Session struct {
 	// apply to KindCommand only; a command session never uses Sink, Fallback,
 	// Live or the clipboard.
 	Kind Kind
-	// Mode is the initial command mode; ModeNone means ModeDesktop.
+	// Mode is the initial command mode; ModeNone means domain.DefaultCommandMode.
 	Mode domain.CommandMode
 	// Window is the press window; 0 means domain.DefaultCommandWindow.
 	Window time.Duration
@@ -217,7 +217,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 	if command {
 		mode := s.Mode
 		if mode == domain.ModeNone {
-			mode = domain.ModeDesktop
+			mode = domain.DefaultCommandMode
 		}
 		cycle = domain.NewPressCycle(mode, start, s.Window)
 		view.Mode = mode

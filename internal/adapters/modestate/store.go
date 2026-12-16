@@ -5,6 +5,7 @@ package modestate
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,33 +23,58 @@ type Store struct {
 
 var _ ports.ModeStore = (*Store)(nil)
 
-// New uses DefaultPath.
-func New() *Store { return &Store{Path: DefaultPath()} }
+// maxFile bounds the mode file: "headless\n" is 9 bytes.
+const maxFile = 32
 
-// DefaultPath is $XDG_STATE_HOME/nefervox/command-mode.
-func DefaultPath() string {
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		home, _ := os.UserHomeDir()
-		dir = filepath.Join(home, ".local", "state")
+// New uses DefaultPath.
+func New() (*Store, error) {
+	p, err := DefaultPath()
+	if err != nil {
+		return nil, err
 	}
-	return filepath.Join(dir, "nefervox", "command-mode")
+	return &Store{Path: p}, nil
 }
 
-// Load returns the saved mode. A missing file is the first run: ModeDesktop
-// and no error. Unreadable or unrecognized content also gives ModeDesktop,
-// with an error for the caller to log.
+// DefaultPath is $XDG_STATE_HOME/nefervox/command-mode. XDG_STATE_HOME counts
+// only when absolute, as the XDG spec requires; otherwise the path is under
+// $HOME/.local/state, and HOME must be absolute too. With neither, there is
+// no safe place to write and it returns an error.
+func DefaultPath() (string, error) {
+	dir := os.Getenv("XDG_STATE_HOME")
+	if !filepath.IsAbs(dir) {
+		home := os.Getenv("HOME")
+		if !filepath.IsAbs(home) {
+			return "", errors.New("command mode path: neither an absolute XDG_STATE_HOME nor an absolute HOME is set")
+		}
+		dir = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(dir, "nefervox", "command-mode"), nil
+}
+
+// Load returns the saved mode. A missing file is the first run:
+// domain.DefaultCommandMode and no error. Unreadable, oversize or
+// unrecognized content also gives the default, with an error for the caller
+// to log. The error never contains the file content.
 func (s *Store) Load() (domain.CommandMode, error) {
-	data, err := os.ReadFile(s.Path)
+	f, err := os.Open(s.Path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return domain.ModeDesktop, nil
+		return domain.DefaultCommandMode, nil
 	}
 	if err != nil {
-		return domain.ModeDesktop, fmt.Errorf("read command mode: %w", err)
+		return domain.DefaultCommandMode, fmt.Errorf("read command mode: %w", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err != nil {
+		return domain.DefaultCommandMode, fmt.Errorf("read command mode %s: %w", s.Path, err)
+	}
+	if len(data) > maxFile {
+		return domain.DefaultCommandMode, fmt.Errorf("read command mode %s: file longer than %d bytes", s.Path, maxFile)
 	}
 	mode, err := domain.ParseCommandMode(strings.TrimSpace(string(data)))
 	if err != nil {
-		return domain.ModeDesktop, fmt.Errorf("read command mode %s: %w", s.Path, err)
+		// Never the content: only its path and size.
+		return domain.DefaultCommandMode, fmt.Errorf("read command mode %s (%d bytes): %w", s.Path, len(data), err)
 	}
 	return mode, nil
 }

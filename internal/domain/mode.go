@@ -1,13 +1,17 @@
 package domain
 
 import (
-	"fmt"
+	"errors"
 	"time"
 )
 
 // DefaultCommandWindow is the longest gap between two presses that still
 // counts as a mode toggle.
 const DefaultCommandWindow = 400 * time.Millisecond
+
+// DefaultCommandMode is the mode of a first run, and the fallback when the
+// saved mode cannot be read.
+const DefaultCommandMode = ModeDesktop
 
 // CommandMode is the mode of a command session. The zero value, ModeNone,
 // means dictation.
@@ -49,7 +53,8 @@ func ParseCommandMode(s string) (CommandMode, error) {
 	case "headless":
 		return ModeHeadless, nil
 	}
-	return ModeNone, fmt.Errorf("unknown command mode %q", s)
+	// The input is not echoed: it may come from a file.
+	return ModeNone, errors.New("unknown command mode")
 }
 
 // PressKind is how a press was classified.

@@ -193,14 +193,20 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 	}
 	if kind == core.KindCommand {
 		// A command never types: no sink, streaming or live typing.
-		modes := modestate.New()
-		mode, merr := modes.Load()
-		if merr != nil {
-			log.Warn("command mode", "err", merr)
+		mode := domain.DefaultCommandMode
+		if modes, perr := modestate.New(); perr != nil {
+			// No safe place to keep the mode: run without saving it.
+			log.Warn("command mode", "err", perr)
+		} else {
+			var lerr error
+			if mode, lerr = modes.Load(); lerr != nil {
+				log.Warn("command mode", "err", lerr)
+			}
+			s.Modes = modes
 		}
 		s.Sink, s.Fallback = nil, nil
 		s.Kind, s.Mode, s.Window, s.Log, s.Start = core.KindCommand, mode, cfg.CommandWindow(), log, start
-		s.Modes, s.Command = modes, commandsink.Pending{Log: log}
+		s.Command = commandsink.Pending{Log: log}
 		return runSession(ctx, log, cfg, s, srv, "command")
 	}
 	s.Streamer, _ = tr.(ports.StreamTranscriber)
