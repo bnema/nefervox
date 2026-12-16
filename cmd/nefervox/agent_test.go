@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -26,13 +28,23 @@ func TestAgentUsage(t *testing.T) {
 func TestCommandFailureLogPrivacy(t *testing.T) {
 	const marker = "SECRET-MARKER-42"
 	failure := fmt.Errorf("%w: %s", domain.ErrUnauthorized, marker)
-	for _, mode := range []string{"agent", "voice"} {
+	for _, mode := range []string{"agent", "voice", "speech"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			path := filepath.Join(dir, "nefervox", "config")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			require.NoError(t, os.WriteFile(path, []byte("provider = chatgpt\nagent.provider = anthropic\n"), 0600))
 			var logs bytes.Buffer
 			log := slog.New(slog.NewTextHandler(&logs, nil))
 			planner := portsmocks.NewMockPlanner(t)
-			planner.EXPECT().Check().Return(false, failure).Once()
+			if mode != "speech" {
+				planner.EXPECT().Check().Return(false, failure).Once()
+			}
+			want := "Provider login required: run nefervox login anthropic"
+			if mode == "speech" {
+				want = "Provider login required: run nefervox login chatgpt"
+			}
 			agent := &core.Agent{Planner: planner, Log: log}
 			var err error
 			if mode == "agent" {
@@ -46,10 +58,14 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 				recorder.EXPECT().Start(mock.Anything).Return(rec, nil).Once()
 				rec.EXPECT().Done().Return(nil)
 				rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
-				stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
+				if mode == "speech" {
+					stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("", failure).Once()
+				} else {
+					stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
+				}
 				overlay.EXPECT().Show(mock.Anything).Run(func(v domain.View) {
 					if v.Phase == domain.PhaseError {
-						require.Contains(t, v.Message, "run nefervox login")
+						require.Equal(t, want, v.Message)
 						require.NotContains(t, v.Message, marker)
 					}
 				})
@@ -57,13 +73,13 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 				start := time.Now()
 				cmds := make(chan domain.Press, 1)
 				cmds <- domain.Press{Cmd: domain.CommandPress, At: start.Add(time.Second)}
-				s := &core.Session{Kind: core.KindCommand, Mode: domain.ModeHeadless, Start: start, Recorder: recorder, Transcriber: stt, Overlay: overlay, Command: agent, Log: log, Timeout: time.Second}
+				s := &core.Session{Kind: core.KindCommand, Mode: domain.ModeHeadless, Start: start, Recorder: recorder, Transcriber: stt, Overlay: overlay, Command: agentCommand{sink: agent, provider: "anthropic"}, SpeechProvider: "chatgpt", Log: log, Timeout: time.Second}
 				err = runSession(context.Background(), log, &config.Config{}, s, cmds, "command")
 				require.Contains(t, logs.String(), "msg=command")
 			}
 			require.ErrorIs(t, err, failure)
 			require.NotContains(t, logs.String(), marker)
-			require.Contains(t, domain.CommandErrorMessage(err), "run nefervox login")
+			require.Equal(t, want, domain.CommandErrorMessage(err))
 		})
 	}
 }

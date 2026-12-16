@@ -49,6 +49,8 @@ type Session struct {
 	ErrorLinger time.Duration
 	// SuccessLinger keeps a command summary visible; zero uses three seconds.
 	SuccessLinger time.Duration
+	// SpeechProvider identifies the configured login for speech failures.
+	SpeechProvider string
 	// TrailingSpace appends a space so the next dictation does not stick
 	// to this one.
 	TrailingSpace bool
@@ -122,6 +124,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		if err != nil && !errors.Is(err, domain.ErrCanceled) && !errors.Is(err, context.Canceled) {
 			msg := err.Error()
 			if s.Kind == KindCommand {
+				err = domain.WithCommandLoginProvider(err, s.SpeechProvider)
 				msg = domain.CommandErrorMessage(err)
 			}
 			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})

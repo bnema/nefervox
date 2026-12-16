@@ -120,7 +120,7 @@ func dispatch(log *slog.Logger, args []string, agent func(*config.Config, *slog.
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		res, err := agent(cfg, log).Submit(ctx, domain.ModeHeadless, domain.Normalize(args[1]))
+		res, err := agentCommand{sink: agent(cfg, log), provider: cfg.AgentProvider()}.Submit(ctx, domain.ModeHeadless, domain.Normalize(args[1]))
 		if err != nil {
 			return err
 		}
@@ -224,6 +224,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 	if err != nil {
 		msg := err.Error()
 		if kind == core.KindCommand {
+			err = domain.WithCommandLoginProvider(err, cfg.Provider)
 			msg = domain.CommandErrorMessage(err)
 		}
 		overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
@@ -264,7 +265,8 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		}
 		s.Sink, s.Fallback = nil, nil
 		s.Kind, s.Mode, s.Window, s.Log, s.Start = core.KindCommand, mode, cfg.CommandWindow(), log, start
-		s.Command = newAgent(cfg, log)
+		s.SpeechProvider = cfg.Provider
+		s.Command = agentCommand{sink: newAgent(cfg, log), provider: cfg.AgentProvider()}
 		return runSession(ctx, log, cfg, s, srv.Commands(), "command")
 	}
 	s.Streamer, _ = tr.(ports.StreamTranscriber)
@@ -274,6 +276,17 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		s.Focus = focus.Watcher{}
 	}
 	return runSession(ctx, log, cfg, s, srv.Commands(), "dictation")
+}
+
+// agentCommand identifies which login to refresh for an agent failure.
+type agentCommand struct {
+	sink     ports.CommandSink
+	provider string
+}
+
+func (a agentCommand) Submit(ctx context.Context, mode domain.CommandMode, text string) (domain.CommandResult, error) {
+	res, err := a.sink.Submit(ctx, mode, text)
+	return res, domain.WithCommandLoginProvider(err, a.provider)
 }
 
 func newAgent(cfg *config.Config, log *slog.Logger) *core.Agent {
