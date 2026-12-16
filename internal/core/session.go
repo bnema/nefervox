@@ -106,8 +106,10 @@ type Stats struct {
 // Stats returns the stats of the last Run. It is valid once Run has returned.
 func (s *Session) Stats() Stats { return s.stats }
 
-// Run records until a toggle command, transcribes and delivers the text. A
-// cancel command or ctx ends it early. The overlay is closed on return.
+// Run records until the stop command (a toggle for a dictation, the finish
+// press for a command) or the recorder ends, transcribes, then delivers the
+// text: typed for a dictation, submitted to Command for a command. A cancel
+// command or ctx ends it early. The overlay is closed on return.
 func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error) {
 	s.stats = Stats{}
 	start := s.Start
@@ -223,10 +225,25 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		view.Mode = mode
 	}
 	s.Overlay.Show(view)
+	// saveMode keeps the mode that was used, even if the rest fails; a save
+	// error is logged and never fatal. It runs once per session.
+	modeSaved := false
+	saveMode := func(m domain.CommandMode) {
+		if modeSaved || s.Modes == nil {
+			return
+		}
+		modeSaved = true
+		if err := s.Modes.Save(m); err != nil {
+			s.log().Warn("command mode not saved", "err", err)
+		}
+	}
 	// onCmd reports whether a command stops the recording. Cancel is handled
 	// by waitStop.
 	onCmd := func(p domain.Press) bool {
 		if !command {
+			if p.Cmd == domain.CommandPress {
+				s.log().Debug("command press ignored during a dictation")
+			}
 			return p.Cmd == domain.CommandToggle
 		}
 		if p.Cmd != domain.CommandPress {
@@ -239,12 +256,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 			view.Mode = r.Mode
 			s.Overlay.Show(view)
 		case domain.PressFinish:
-			// The mode was used: keep it even if the rest fails.
-			if s.Modes != nil {
-				if err := s.Modes.Save(r.Mode); err != nil {
-					s.log().Warn("command mode not saved", "err", err)
-				}
-			}
+			saveMode(r.Mode)
 			return true
 		}
 		return false
@@ -264,6 +276,11 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		return err
 	}
 
+	if command {
+		// A stop without a finish press (time limit, recorder end) used the
+		// mode too.
+		saveMode(cycle.Mode())
+	}
 	// The stream deadline counts from the finalized recording.
 	stopped := time.Now()
 	s.Overlay.Show(domain.View{Phase: domain.PhaseTranscribing})
@@ -445,6 +462,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		return nil
 	}
 	if command {
+		if pctx.Err() != nil {
+			return canceled()
+		}
 		if err := s.Command.Submit(pctx, cycle.Mode(), text); err != nil {
 			if aborted() {
 				return domain.ErrCanceled

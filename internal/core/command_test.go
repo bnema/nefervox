@@ -32,6 +32,7 @@ type cmdFixture struct {
 	views   []domain.View
 	events  []string
 	logs    bytes.Buffer
+	done    chan struct{} // the recorder ending on its own
 }
 
 var t0 = time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
@@ -43,10 +44,11 @@ func newCmdFixture(t *testing.T) *cmdFixture {
 		modes:   portsmocks.NewMockModeStore(t),
 		command: portsmocks.NewMockCommandSink(t),
 		overlay: portsmocks.NewMockOverlay(t),
+		done:    make(chan struct{}),
 	}
 	recorder := portsmocks.NewMockRecorder(t)
 	recorder.EXPECT().Start(mock.Anything).Return(f.rec, nil)
-	f.rec.EXPECT().Done().Return(make(chan struct{})).Maybe()
+	f.rec.EXPECT().Done().Return(f.done).Maybe()
 	f.overlay.EXPECT().Show(mock.Anything).Run(func(v domain.View) { f.views = append(f.views, v) })
 	f.overlay.EXPECT().Close().Return(nil)
 	f.s = &Session{
@@ -205,15 +207,95 @@ func TestCommandSaveErrorIsLoggedNotFatal(t *testing.T) {
 func TestDictationIgnoresCommandPress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
-		f.rec.EXPECT().Stop().Return(f.audio(), nil).Once()
+		var logs bytes.Buffer
+		f.s.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		stopped := make(chan struct{})
+		f.rec.EXPECT().Stop().RunAndReturn(func() (domain.Audio, error) {
+			close(stopped)
+			return f.audio(), nil
+		}).Once()
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("ouvre firefox", nil).Once()
 		f.sink.EXPECT().Insert(mock.Anything, "ouvre firefox").Return(nil).Once()
-		cmds := make(chan domain.Press, 2)
-		cmds <- domain.Press{Cmd: domain.CommandPress}
-		cmds <- domain.Press{Cmd: domain.CommandToggle}
+		cmds := make(chan domain.Press) // unbuffered: each send is consumed
 
-		require.NoError(t, f.s.Run(context.Background(), cmds))
+		errc := make(chan error, 1)
+		go func() { errc <- f.s.Run(context.Background(), cmds) }()
+		cmds <- domain.Press{Cmd: domain.CommandPress}
+		synctest.Wait()
+		select {
+		case <-stopped:
+			t.Fatal("a command press stopped the dictation")
+		default:
+		}
+		assert.Contains(t, logs.String(), "command press ignored during a dictation")
+
+		cmds <- domain.Press{Cmd: domain.CommandToggle}
+		require.NoError(t, <-errc)
 		assert.Equal(t, []domain.Phase{domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseDone}, f.phases)
+	})
+}
+
+// Cancel while the transcription runs: no Submit. The mode was already saved
+// by the finish press.
+func TestCommandCancelDuringTranscription(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCmdFixture(t)
+		f.modes.EXPECT().Save(domain.ModeDesktop).Return(nil).Once()
+		f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").RunAndReturn(
+			func(ctx context.Context, _ domain.Audio, _ string) (string, error) {
+				<-ctx.Done()
+				return "", ctx.Err()
+			}).Once()
+		cmds := make(chan domain.Press)
+
+		errc := make(chan error, 1)
+		go func() { errc <- f.s.Run(context.Background(), cmds) }()
+		cmds <- at(domain.CommandPress, 700)
+		synctest.Wait() // Transcribe is blocked
+		cmds <- at(domain.CommandCancel, 800)
+
+		require.ErrorIs(t, <-errc, domain.ErrCanceled)
+	})
+}
+
+// Cancel while Submit runs: its context ends and the session is canceled.
+func TestCommandCancelDuringSubmit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCmdFixture(t)
+		f.modes.EXPECT().Save(domain.ModeDesktop).Return(nil).Once()
+		f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("salut", nil).Once()
+		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "salut").RunAndReturn(
+			func(ctx context.Context, _ domain.CommandMode, _ string) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}).Once()
+		cmds := make(chan domain.Press)
+
+		errc := make(chan error, 1)
+		go func() { errc <- f.s.Run(context.Background(), cmds) }()
+		cmds <- at(domain.CommandPress, 700)
+		synctest.Wait() // Submit is blocked
+		cmds <- at(domain.CommandCancel, 800)
+
+		require.ErrorIs(t, <-errc, domain.ErrCanceled)
+	})
+}
+
+// A recorder that ends on its own (time limit) stops a command session
+// without a finish press: the mode in use is still saved, once. The recorder
+// is already finished, so Stop comes first.
+func TestCommandTimedStopSavesMode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCmdFixture(t)
+		f.s.Mode = domain.ModeHeadless
+		f.expectFinish(domain.ModeHeadless, nil)
+		close(f.done)
+
+		require.NoError(t, f.s.Run(context.Background(), make(chan domain.Press)))
+
+		assert.Equal(t, []string{"stop", "save", "submit"}, f.events)
 	})
 }
 
