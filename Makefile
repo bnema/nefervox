@@ -1,4 +1,4 @@
-.PHONY: build test vet race lint check mocks mocks-check fakes-check install go-install
+.PHONY: build test vet race lint check mocks mocks-check fakes-check install go-install e2e
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
@@ -11,12 +11,17 @@ test:
 
 vet:
 	CGO_ENABLED=0 go vet ./...
+	CGO_ENABLED=0 go vet -tags e2e ./...
 
 race:
 	CGO_ENABLED=1 go test -race ./...
 
 lint:
 	CGO_ENABLED=0 staticcheck ./...
+	CGO_ENABLED=0 staticcheck -tags e2e ./...
+
+e2e:
+	CGO_ENABLED=0 go test -tags e2e -count=1 -v ./internal/e2e
 
 mocks:
 	mockery
