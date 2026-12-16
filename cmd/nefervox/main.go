@@ -5,6 +5,7 @@
 //	nefervox [toggle]       start, or stop and transcribe
 //	nefervox command        start a command; quick presses switch Desktop/Headless,
 //	                        a press after a pause finishes it
+//	nefervox agent TEXT     run a typed command in an isolated editor
 //	nefervox cancel         discard the running dictation or command
 //	nefervox transcribe F   transcribe a WAV file and print the text
 //	nefervox type TEXT      type TEXT into the focused window
@@ -16,6 +17,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,12 +29,13 @@ import (
 	"time"
 
 	"bnema.dev/nefervox/internal/adapters/aibridge"
-	"bnema.dev/nefervox/internal/adapters/commandsink"
 	"bnema.dev/nefervox/internal/adapters/config"
 	"bnema.dev/nefervox/internal/adapters/control"
 	"bnema.dev/nefervox/internal/adapters/focus"
+	"bnema.dev/nefervox/internal/adapters/headless"
 	"bnema.dev/nefervox/internal/adapters/modestate"
 	"bnema.dev/nefervox/internal/adapters/overlay/gui"
+	"bnema.dev/nefervox/internal/adapters/planner"
 	"bnema.dev/nefervox/internal/adapters/recorder"
 	"bnema.dev/nefervox/internal/adapters/sink/clipboard"
 	"bnema.dev/nefervox/internal/adapters/sink/vkbd"
@@ -81,6 +84,20 @@ func run(log *slog.Logger, args []string) error {
 			return errors.New("usage: nefervox command")
 		}
 		return toggle(log, cfg, paths, core.KindCommand)
+	case "agent":
+		if len(args) != 2 {
+			return errors.New("usage: nefervox agent TEXT")
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		res, err := newAgent(cfg, log).Submit(ctx, domain.ModeHeadless, domain.Normalize(args[1]))
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			Summary  string `json:"summary"`
+			Artifact string `json:"artifact"`
+		}{Summary: res.Summary, Artifact: res.Artifact})
 	case "cancel":
 		if err := control.Send(paths, domain.CommandCancel); err != nil && !errors.Is(err, control.ErrNotRunning) {
 			return err
@@ -119,7 +136,7 @@ func run(log *slog.Logger, args []string) error {
 	case "providers":
 		return listProviders(cfg)
 	case "-h", "--help", "help":
-		fmt.Println("usage: nefervox [toggle|command|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT|version]")
+		fmt.Println("usage: nefervox [toggle|command|agent TEXT|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT|version]")
 		return nil
 	}
 	return fmt.Errorf("unknown command %q", cmd)
@@ -209,7 +226,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		}
 		s.Sink, s.Fallback = nil, nil
 		s.Kind, s.Mode, s.Window, s.Log, s.Start = core.KindCommand, mode, cfg.CommandWindow(), log, start
-		s.Command = commandsink.Pending{Log: log}
+		s.Command = newAgent(cfg, log)
 		return runSession(ctx, log, cfg, s, srv, "command")
 	}
 	s.Streamer, _ = tr.(ports.StreamTranscriber)
@@ -219,6 +236,29 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		s.Focus = focus.Watcher{}
 	}
 	return runSession(ctx, log, cfg, s, srv, "dictation")
+}
+
+func newAgent(cfg *config.Config, log *slog.Logger) *core.Agent {
+	p, err := planner.New(planner.Config{
+		Provider: cfg.AgentProvider(), Model: cfg.AgentModel(), Store: fileStore(), Log: log,
+	})
+	if err != nil {
+		panic(err) // AgentProvider resolves to one of the two supported providers.
+	}
+	modePath, pathErr := modestate.DefaultPath()
+	var resultDir string
+	if pathErr == nil {
+		resultDir = filepath.Join(filepath.Dir(modePath), "results")
+	}
+	return &core.Agent{
+		Planner: p,
+		Workspaces: &headless.Workspaces{Opts: headless.Options{
+			ResultDir: resultDir, ResultDirErr: pathErr, Size: "1024x640",
+			TTL: cfg.Agent.Timeout + 30*time.Second, Log: log,
+		}},
+		Limits: domain.AgentLimits{Timeout: cfg.Agent.Timeout},
+		Log:    log,
+	}
 }
 
 // runSession runs s until it ends and logs its stats, never text.
