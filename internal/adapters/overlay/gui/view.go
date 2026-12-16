@@ -50,7 +50,7 @@ func (m *model) animate(now time.Time) bool {
 			m.levels[bars-1] = 0.3*m.levels[bars-2] + 0.7*l
 		}
 		return true
-	case domain.PhaseTranscribing:
+	case domain.PhaseTranscribing, domain.PhaseWorking:
 		return true
 	}
 	return false
@@ -93,20 +93,37 @@ func view(f *nefergui.Frame, m *model, now time.Time) {
 		}
 		el := int(now.Sub(m.v.Started).Seconds())
 		pill.Text(fmt.Sprintf("%d:%02d", el/60, el%60), nefergui.Key("time"), nefergui.Inline(cssTime))
-	case domain.PhaseTranscribing:
+	case domain.PhaseTranscribing, domain.PhaseWorking:
 		for i := range 3 {
 			a := 0.35 + 0.65*math.Max(0, math.Sin(t*2*math.Pi-float64(i)*0.9))
 			pill.Box(nefergui.Key(tdotKeys[i]), nefergui.Inline(cssDot("#f2f2f2", a)))
 		}
-		pill.Text("Transcribing", nefergui.Key("label"), nefergui.Inline(cssLabel))
+		pill.Text(phaseLabel(m.v.Phase), nefergui.Key("label"), nefergui.Inline(cssLabel))
 	case domain.PhaseDone:
-		pill.Text("✓", nefergui.Key("label"), nefergui.Inline(cssLabel))
+		pill.Text(doneLabel(m.v.Message), nefergui.Key("label"), nefergui.Inline(cssLabel))
 	case domain.PhaseError:
 		pill.Box(nefergui.Key("dot"), nefergui.Inline(cssDot("#ff8a80", 1)))
 		pill.Text(oneLine(m.v.Message), nefergui.Key("label"), nefergui.Inline(cssError))
 	default:
 		pill.Text(" ", nefergui.Key("label"))
 	}
+}
+
+func phaseLabel(phase domain.Phase) string {
+	switch phase {
+	case domain.PhaseTranscribing:
+		return "Transcribing"
+	case domain.PhaseWorking:
+		return "Working"
+	}
+	return ""
+}
+
+func doneLabel(msg string) string {
+	if msg == "" {
+		return "✓"
+	}
+	return "✓ " + oneLine(msg)
 }
 
 // modeLabel is the pill label of a command mode; dictation has none.

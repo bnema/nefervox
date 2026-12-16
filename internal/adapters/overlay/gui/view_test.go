@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,4 +31,15 @@ const (
 // The recording pill with the widest label must fit the surface.
 func TestRecordingPillFitsSurface(t *testing.T) {
 	assert.LessOrEqual(t, recordingMax, surfaceW)
+}
+
+func TestPhaseLabel(t *testing.T) {
+	assert.Equal(t, "Transcribing", phaseLabel(domain.PhaseTranscribing))
+	assert.Equal(t, "Working", phaseLabel(domain.PhaseWorking))
+}
+
+func TestDoneLabel(t *testing.T) {
+	assert.Equal(t, "✓", doneLabel(""))
+	assert.Equal(t, "✓ Note written", doneLabel("Note\nwritten"))
+	assert.Equal(t, "✓ "+strings.Repeat("é", 59)+"…", doneLabel(strings.Repeat("é", 100)))
 }
