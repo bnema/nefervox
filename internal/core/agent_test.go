@@ -468,3 +468,36 @@ func TestAgentOpenFailureCancelsActiveTurn(t *testing.T) {
 		require.Zero(t, time.Since(start), "Open failure should not wait for timeout or retry")
 	})
 }
+
+func TestAgentClassifiesActionDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		actionTimeout time.Duration
+		want, notWant error
+	}{
+		{"task expires", 5 * time.Second, domain.ErrAgentLimit, domain.ErrSessionLost},
+		{"request expires", time.Second, domain.ErrSessionLost, domain.ErrAgentLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newAgentFixture(t)
+				f.ready()
+				f.a.Limits.Timeout = 3 * time.Second
+				f.ws.EXPECT().Type(mock.Anything, "note").RunAndReturn(func(ctx context.Context, _ string) (domain.Observation, error) {
+					request, cancel := context.WithTimeout(ctx, tc.actionTimeout)
+					defer cancel()
+					<-request.Done()
+					return domain.Observation{}, errors.Join(domain.ErrSessionLost, request.Err())
+				}).Once()
+				f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+					require.True(t, act(domain.ToolCall{Name: "type_text", Args: []byte(`{"text":"note"}`)}).IsError)
+					return 1, nil
+				})
+				_, err := f.submit(context.Background())
+				require.ErrorIs(t, err, tc.want)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.NotErrorIs(t, err, tc.notWant)
+			})
+		})
+	}
+}

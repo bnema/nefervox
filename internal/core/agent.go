@@ -176,9 +176,6 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				shots++
 			}
 			res, err = executeAgentAction(turnCtx, ws, action, res)
-			if errors.Is(err, domain.ErrSessionLost) {
-				return abort(err)
-			}
 			if ctxErr := runError(); ctxErr != nil {
 				return abort(ctxErr)
 			}
