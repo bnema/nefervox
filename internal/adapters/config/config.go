@@ -44,6 +44,7 @@ type Config struct {
 	// Load clamps it to MinCommandWindowMS..MaxCommandWindowMS.
 	CommandWindowMS int `kv:"command-window-ms"`
 	OpenAI          OpenAI
+	Agent           AgentConfig `kv:"agent"`
 }
 
 // Bounds and default of CommandWindowMS.
@@ -81,6 +82,37 @@ type OpenAI struct {
 	APIKeyEnv string `kv:"openai.api-key-env"`
 }
 
+// AgentConfig configures headless commands.
+type AgentConfig struct {
+	Provider string        `kv:"provider" oneof:"chatgpt|anthropic"`
+	Model    string        `kv:"model"`
+	Timeout  time.Duration `kv:"timeout" min:"10s" max:"10m"`
+}
+
+// AgentProvider resolves the chat provider independently of speech-to-text.
+func (c *Config) AgentProvider() string {
+	if c.Agent.Provider != "" {
+		return c.Agent.Provider
+	}
+	switch c.Provider {
+	case "chatgpt", "anthropic":
+		return c.Provider
+	default:
+		return "chatgpt"
+	}
+}
+
+// AgentModel returns the configured model or the provider's default.
+func (c *Config) AgentModel() string {
+	if c.Agent.Model != "" {
+		return c.Agent.Model
+	}
+	if c.AgentProvider() == "anthropic" {
+		return "claude-sonnet-5-5"
+	}
+	return "gpt-5.5"
+}
+
 // SetDefaults is called by kvconf before decoding.
 func (c *Config) SetDefaults() {
 	c.Live = true
@@ -94,6 +126,7 @@ func (c *Config) SetDefaults() {
 	c.TrailingSpace = true
 	c.Position = "bottom"
 	c.CommandWindowMS = DefaultCommandWindowMS
+	c.Agent.Timeout = 2 * time.Minute
 }
 
 // Load reads the config file; a missing file gives the defaults.

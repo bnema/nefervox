@@ -92,3 +92,39 @@ func TestCommandWindowDefaultWithoutFile(t *testing.T) {
 	require.Empty(t, warns)
 	require.Equal(t, 400*time.Millisecond, cfg.CommandWindow())
 }
+
+func TestAgentConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, provider, model string
+		timeout                     time.Duration
+		warn                        bool
+	}{
+		{"defaults", "", "chatgpt", "gpt-5.5", 2 * time.Minute, false},
+		{"inherit anthropic", "provider = anthropic\n", "anthropic", "claude-sonnet-5-5", 2 * time.Minute, false},
+		{"openai fallback", "provider = openai\n", "chatgpt", "gpt-5.5", 2 * time.Minute, false},
+		{"override", "agent.provider = anthropic\nagent.model = m\nagent.timeout = 30s\n", "anthropic", "m", 30 * time.Second, false},
+		// kvconf rejects 1h and retains the 2m default.
+		{"out of range", "agent.timeout = 1h\n", "chatgpt", "gpt-5.5", 2 * time.Minute, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			if tc.file != "" {
+				path := filepath.Join(dir, "nefervox", "config")
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+				require.NoError(t, os.WriteFile(path, []byte(tc.file), 0600))
+			}
+			cfg, warns, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.provider, cfg.AgentProvider())
+			require.Equal(t, tc.model, cfg.AgentModel())
+			require.Equal(t, tc.timeout, cfg.Agent.Timeout)
+			if tc.warn {
+				require.Len(t, warns, 1)
+				require.Equal(t, "agent.timeout", warns[0].Key)
+			} else {
+				require.Empty(t, warns)
+			}
+		})
+	}
+}
