@@ -501,3 +501,26 @@ func TestAgentClassifiesActionDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentPreservesKeepCleanupFailureOnCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAgentFixture(t)
+		f.ready()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cleanupErr := errors.New("staging cleanup failed")
+		f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+			require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+			return 1, nil
+		})
+		f.ws.EXPECT().Keep(mock.Anything).RunAndReturn(func(ctx context.Context) (string, error) {
+			cancel()
+			return "", errors.Join(ctx.Err(), cleanupErr)
+		}).Once()
+
+		res, err := f.submit(ctx)
+		require.Empty(t, res)
+		require.ErrorIs(t, err, domain.ErrCanceled)
+		require.ErrorIs(t, err, cleanupErr)
+	})
+}

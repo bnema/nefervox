@@ -227,7 +227,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	artifact, err := ws.Keep(ctx)
 	if err != nil {
 		if ctxErr := runError(); ctxErr != nil {
-			return domain.CommandResult{}, ctxErr
+			return domain.CommandResult{}, errors.Join(ctxErr, err)
 		}
 		return domain.CommandResult{}, err
 	}
