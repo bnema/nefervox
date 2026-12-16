@@ -105,3 +105,16 @@ type FocusWatch interface {
 	Changed() <-chan struct{}
 	Close() error
 }
+
+// ModeStore persists the command mode between sessions. Load returns the
+// stored mode, or domain.ModeDesktop when none was saved.
+type ModeStore interface {
+	Load() (domain.CommandMode, error)
+	Save(domain.CommandMode) error
+}
+
+// CommandSink receives the transcript of a command session. It is the only
+// output of a command session.
+type CommandSink interface {
+	Submit(ctx context.Context, mode domain.CommandMode, text string) error
+}

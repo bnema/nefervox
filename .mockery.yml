@@ -25,6 +25,8 @@ packages:
       Authenticator:
       FocusWatcher:
       FocusWatch:
+      ModeStore:
+      CommandSink:
   bnema.dev/nefervox/internal/adapters/sink/vkbd:
     config:
       dir: internal/mocks/vkbd
