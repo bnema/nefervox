@@ -47,6 +47,8 @@ type Session struct {
 	Timeout time.Duration
 	// ErrorLinger is how long an error stays on screen.
 	ErrorLinger time.Duration
+	// SuccessLinger keeps a command summary visible; zero uses three seconds.
+	SuccessLinger time.Duration
 	// TrailingSpace appends a space so the next dictation does not stick
 	// to this one.
 	TrailingSpace bool
@@ -478,7 +480,16 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 			return err
 		}
 		s.stats.StopToFinal = time.Since(decided)
+		stopWatch()
+		<-watchDone // Hand key presses back to linger before showing the summary.
 		s.Overlay.Show(domain.View{Phase: domain.PhaseDone, Message: res.Summary})
+		if res.Summary != "" {
+			d := s.SuccessLinger
+			if d == 0 {
+				d = 3 * time.Second
+			}
+			linger(ctx, d, cmds)
+		}
 		return nil
 	}
 	if err := s.Sink.Insert(pctx, text); err != nil {
@@ -539,7 +550,7 @@ func stop(rec ports.Recording) (domain.Audio, time.Time, error) {
 	return a, decided, nil
 }
 
-// linger keeps an error on screen for d, or until the next command.
+// linger keeps a result or error on screen for d, or until the next command.
 func linger(ctx context.Context, d time.Duration, cmds <-chan domain.Press) {
 	if d <= 0 {
 		return

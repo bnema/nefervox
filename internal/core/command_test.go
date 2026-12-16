@@ -379,3 +379,53 @@ func TestCommandShowsWorkingThenSummary(t *testing.T) {
 		assert.Equal(t, "done", f.views[len(f.views)-1].Message)
 	})
 }
+
+func TestCommandSummaryLinger(t *testing.T) {
+	for _, dismiss := range []string{"timer", "press", "cancel"} {
+		t.Run(dismiss, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newCmdFixture(t)
+				f.s.Mode = domain.ModeHeadless
+				f.modes.EXPECT().Save(domain.ModeHeadless).Return(nil).Once()
+				f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
+				f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
+				f.command.EXPECT().Submit(mock.Anything, domain.ModeHeadless, "note").Return(domain.CommandResult{Summary: "done"}, nil).Once()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				cmds := presses(at(domain.CommandPress, 700))
+				done := make(chan error, 1)
+				start := time.Now()
+				go func() { done <- f.s.Run(ctx, cmds) }()
+				synctest.Wait()
+				require.NotEmpty(t, f.views)
+				require.Equal(t, domain.PhaseDone, f.views[len(f.views)-1].Phase)
+				f.overlay.AssertNotCalled(t, "Close")
+				switch dismiss {
+				case "press":
+					cmds <- at(domain.CommandPress, 800)
+				case "cancel":
+					cancel()
+				}
+				require.NoError(t, <-done)
+				want := time.Duration(0)
+				if dismiss == "timer" {
+					want = 3 * time.Second
+				}
+				require.Equal(t, want, time.Since(start))
+			})
+		})
+	}
+}
+
+func TestDictationDoesNotUseSuccessLinger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.s.SuccessLinger = 3 * time.Second
+		f.rec.EXPECT().Stop().Return(f.audio(), nil).Once()
+		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
+		f.sink.EXPECT().Insert(mock.Anything, "note").Return(nil).Once()
+		start := time.Now()
+		require.NoError(t, f.s.Run(context.Background(), toggled()))
+		require.Zero(t, time.Since(start))
+	})
+}
