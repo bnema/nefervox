@@ -15,6 +15,9 @@ var ErrCanceled = errors.New("dictation canceled")
 // ErrNoSpeech reports a transcript without text.
 var ErrNoSpeech = errors.New("no speech recognized")
 
+// ErrCommandUnavailable reports that commands cannot be executed yet.
+var ErrCommandUnavailable = errors.New("commands are not available yet")
+
 // The capture format is signed 16-bit little-endian mono PCM. Both the raw
 // PCM reader and the WAV returned by a recording use this format.
 const (
@@ -48,6 +51,8 @@ type View struct {
 	Message string
 	Level   func() float64
 	Started time.Time
+	// Mode is the command mode shown on the pill. ModeNone shows no label.
+	Mode CommandMode
 }
 
 // Command is a request from another process (the second key press).
@@ -56,6 +61,8 @@ type Command uint8
 const (
 	CommandToggle Command = iota + 1
 	CommandCancel
+	// CommandPress is a press of the command shortcut.
+	CommandPress
 )
 
 // Normalize turns a transcript into one line: line breaks and tabs become
