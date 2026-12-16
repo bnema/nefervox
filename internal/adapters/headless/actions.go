@@ -55,8 +55,12 @@ func observe(s control.State) domain.Observation {
 }
 
 func (w *workspace) Document(ctx context.Context) (string, error) {
-	if _, err := w.client.Key(ctx, "F2", control.Timeout(requestTimeout)); err != nil {
-		return "", mapErr(err)
+	obs, err := w.Key(ctx, "F2")
+	if err != nil {
+		return "", err
+	}
+	if !obs.EditorFocused {
+		return "", domain.ErrUnexpectedState
 	}
 	if err := waitSignal(ctx, w.fifo, w.events, "saved", 5*time.Second); err != nil {
 		return "", mapErr(err)
@@ -99,21 +103,35 @@ func (w *workspace) Keep(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(w.resultDir, time.Now().UTC().Format("20060102-150405")+"-"+w.id)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", mapErr(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "document.txt"), []byte(doc), 0o600); err != nil {
-		return "", mapErr(err)
-	}
+	var png []byte
 	if w.capture {
-		png, err := w.Look(ctx)
+		png, err = w.Look(ctx)
 		if err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "screen.png"), png, 0o600); err != nil {
-			return "", mapErr(err)
+	}
+	if err := os.MkdirAll(w.resultDir, 0o700); err != nil {
+		return "", fmt.Errorf("%w: create result directory: %w", domain.ErrActionFailed, err)
+	}
+	staging, err := os.MkdirTemp(w.resultDir, ".staging-")
+	if err != nil {
+		return "", fmt.Errorf("%w: stage result: %w", domain.ErrActionFailed, err)
+	}
+	defer os.RemoveAll(staging)
+	if err := os.WriteFile(filepath.Join(staging, "document.txt"), []byte(doc), 0o600); err != nil {
+		return "", fmt.Errorf("%w: write document: %w", domain.ErrActionFailed, err)
+	}
+	if w.capture {
+		if err := os.WriteFile(filepath.Join(staging, "screen.png"), png, 0o600); err != nil {
+			return "", fmt.Errorf("%w: write screenshot: %w", domain.ErrActionFailed, err)
 		}
+	}
+	dir := filepath.Join(w.resultDir, time.Now().UTC().Format("20060102-150405")+"-"+w.id)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(staging, dir); err != nil {
+		return "", fmt.Errorf("%w: publish result: %w", domain.ErrActionFailed, err)
 	}
 	return dir, nil
 }

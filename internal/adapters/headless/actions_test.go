@@ -76,7 +76,7 @@ func scriptSave(srv *controltest.Server, w *workspace, text string) {
 		if _, err := w.fifo.WriteString("saved\n"); err != nil {
 			return control.Reply{ErrorCode: "bad-request", Detail: err.Error()}
 		}
-		return control.Reply{OK: true, Done: control.Presented}
+		return control.Reply{OK: true, Done: control.Presented, State: control.State{Window: &control.Window{ID: 1, Marks: []string{editorMark}}}}
 	})
 }
 
@@ -125,4 +125,44 @@ func TestWorkspaceKeepReturnsResultPathError(t *testing.T) {
 	require.Empty(t, dir)
 	require.Equal(t, pathErr, err)
 	require.ErrorIs(t, err, pathErr)
+}
+
+func TestWorkspaceDocumentRejectsUnexpectedFocus(t *testing.T) {
+	w, srv := testWorkspace(t)
+	srv.Handle(control.OpInject, func(control.Request) control.Reply {
+		return control.Reply{OK: true, Done: control.Presented, State: control.State{Window: &control.Window{ID: 2}}}
+	})
+	text, err := w.Document(context.Background())
+	require.ErrorIs(t, err, domain.ErrUnexpectedState)
+	require.Empty(t, text)
+}
+
+func TestWorkspaceKeepCanceledDuringShot(t *testing.T) {
+	w, srv := testWorkspace(t)
+	scriptSave(srv, w, "note\n")
+	require.NoError(t, os.Mkdir(w.resultDir, 0o700))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv.Handle(control.OpShot, func(control.Request) control.Reply {
+		cancel()
+		return control.Reply{OK: true, Done: control.Presented, Shots: []control.Shot{{PNG: []byte("shot")}}}
+	})
+	dir, err := w.Keep(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, dir)
+	entries, err := os.ReadDir(w.resultDir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestWorkspaceKeepLocalFailure(t *testing.T) {
+	w, srv := testWorkspace(t)
+	scriptSave(srv, w, "note\n")
+	w.capture = false
+	// A file at the result directory path prevents any artifact writes.
+	require.NoError(t, os.WriteFile(w.resultDir, nil, 0o600))
+	dir, err := w.Keep(context.Background())
+	require.ErrorIs(t, err, domain.ErrActionFailed)
+	require.NotErrorIs(t, err, domain.ErrSessionLost)
+	require.Empty(t, dir)
 }
