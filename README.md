@@ -11,7 +11,8 @@ Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows t
 
 ```sh
 nefervox                 # start, or stop and type
-nefervox cancel          # discard the running dictation
+nefervox command         # start a command, or press again (see Commands)
+nefervox cancel          # discard the running dictation or command
 nefervox login [P]       # log in to provider P (default: the configured one)
 nefervox logout P
 nefervox providers       # providers and login state (* = configured)
@@ -27,7 +28,19 @@ NeferWL binds:
 ```ini
 bind.cmd+v = spawn nefervox
 bind.shift+cmd+v = spawn nefervox cancel
+bind.cmd+shift+space = spawn nefervox command
 ```
+
+## Commands
+
+`nefervox command` starts a voice command in a Desktop or Headless mode. The pill shows the mode. Presses of the same shortcut then drive it:
+
+- One press starts recording in the last mode used (Desktop on the first run).
+- Quick presses, each within `command_window_ms` (default 400, range 150–1500) of the previous one, switch between Desktop and Headless.
+- A press after a longer pause finishes the command and sends it for transcription. The mode shown at that point is saved and used next time.
+- `nefervox cancel` discards the command and keeps the saved mode.
+
+Commands are not executed yet: the pill reports "Commands are not available yet". The transcript is never typed or copied. A dictation shortcut pressed during a command, or the command shortcut during a dictation, is ignored. The mode is stored in `~/.local/state/nefervox/command-mode`.
 
 Logs: `~/.local/state/nefervox/nefervox.log` (never the transcript).
 

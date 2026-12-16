@@ -142,7 +142,7 @@ func TestCommandSubmitFailureKeepsSavedMode(t *testing.T) {
 		assert.Equal(t, []string{"save", "stop", "submit"}, f.events)
 		last := f.views[len(f.views)-1]
 		assert.Equal(t, domain.PhaseError, last.Phase)
-		assert.Equal(t, domain.ErrCommandUnavailable.Error(), last.Message)
+		assert.Equal(t, "Commands are not available yet", last.Message)
 	})
 }
 

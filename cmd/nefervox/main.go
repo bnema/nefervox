@@ -3,7 +3,9 @@
 // text into the focused window.
 //
 //	nefervox [toggle]       start, or stop and transcribe
-//	nefervox cancel         discard the running dictation
+//	nefervox command        start a command; quick presses switch Desktop/Headless,
+//	                        a press after a pause finishes it
+//	nefervox cancel         discard the running dictation or command
 //	nefervox transcribe F   transcribe a WAV file and print the text
 //	nefervox type TEXT      type TEXT into the focused window
 //	nefervox login [P]      log in to provider P (default: the configured one)
@@ -24,10 +26,12 @@ import (
 	"syscall"
 	"time"
 
+	"bnema.dev/nefervox/internal/adapters/commandsink"
 	"bnema.dev/nefervox/internal/adapters/config"
 	"bnema.dev/nefervox/internal/adapters/control"
 	"bnema.dev/nefervox/internal/adapters/credentials/filestore"
 	"bnema.dev/nefervox/internal/adapters/focus"
+	"bnema.dev/nefervox/internal/adapters/modestate"
 	"bnema.dev/nefervox/internal/adapters/overlay/gui"
 	"bnema.dev/nefervox/internal/adapters/recorder"
 	"bnema.dev/nefervox/internal/adapters/sink/clipboard"
@@ -71,7 +75,9 @@ func run(log *slog.Logger, args []string) error {
 	paths := control.DefaultPaths()
 	switch cmd {
 	case "toggle":
-		return toggle(log, cfg, paths)
+		return toggle(log, cfg, paths, core.KindDictation)
+	case "command":
+		return toggle(log, cfg, paths, core.KindCommand)
 	case "cancel":
 		if err := control.Send(paths, domain.CommandCancel); err != nil && !errors.Is(err, control.ErrNotRunning) {
 			return err
@@ -110,7 +116,7 @@ func run(log *slog.Logger, args []string) error {
 	case "providers":
 		return listProviders(cfg)
 	case "-h", "--help", "help":
-		fmt.Println("usage: nefervox [toggle|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT|version]")
+		fmt.Println("usage: nefervox [toggle|command|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT|version]")
 		return nil
 	}
 	return fmt.Errorf("unknown command %q", cmd)
@@ -119,14 +125,20 @@ func run(log *slog.Logger, args []string) error {
 // errorLinger is how long an error stays on screen.
 const errorLinger = 2500 * time.Millisecond
 
-// toggle starts a dictation, or stops the running one.
-func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
+// toggle starts a dictation (or a command), or stops the running dictation.
+// With kind command, a call while an instance runs is one more press of the
+// command shortcut.
+func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core.Kind) error {
+	press := domain.CommandToggle
+	if kind == core.KindCommand {
+		press = domain.CommandPress
+	}
 	srv, first, err := control.Listen(paths)
 	if err != nil {
 		return err
 	}
 	if !first {
-		err := control.Send(paths, domain.CommandToggle)
+		err := control.Send(paths, press)
 		if !errors.Is(err, control.ErrNotRunning) {
 			return err
 		}
@@ -135,7 +147,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 			return err
 		}
 		if !first {
-			return control.Send(paths, domain.CommandToggle)
+			return control.Send(paths, press)
 		}
 	}
 	defer srv.Close()
@@ -177,16 +189,33 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths) error {
 		ErrorLinger:   errorLinger,
 		TrailingSpace: cfg.TrailingSpace,
 	}
+	if kind == core.KindCommand {
+		// A command never types: no sink, streaming or live typing.
+		modes := modestate.New()
+		mode, merr := modes.Load()
+		if merr != nil {
+			log.Warn("command mode", "err", merr)
+		}
+		s.Sink, s.Fallback = nil, nil
+		s.Kind, s.Mode, s.Window, s.Log = core.KindCommand, mode, cfg.CommandWindow(), log
+		s.Modes, s.Command = modes, commandsink.Pending{Log: log}
+		return runSession(ctx, log, cfg, s, srv, "command")
+	}
 	s.Streamer, _ = tr.(ports.StreamTranscriber)
 	if cfg.Live && cfg.Output == "type" && s.Streamer != nil {
 		live := typer(cfg)
 		s.Live, s.TypeDelay = live, live.Delay
 		s.Focus = focus.Watcher{}
 	}
+	return runSession(ctx, log, cfg, s, srv, "dictation")
+}
+
+// runSession runs s until it ends and logs its stats, never text.
+func runSession(ctx context.Context, log *slog.Logger, cfg *config.Config, s *core.Session, srv *control.Server, what string) error {
 	start := time.Now()
-	err = s.Run(ctx, srv.Commands())
+	err := s.Run(ctx, srv.Commands())
 	st := s.Stats()
-	log.Info("dictation", "provider", cfg.Provider, "took", time.Since(start).Round(time.Millisecond),
+	log.Info(what, "provider", cfg.Provider, "took", time.Since(start).Round(time.Millisecond),
 		"source", st.Source, "fallback", st.Fallback,
 		"first_text", st.FirstText.Round(time.Millisecond), "stop_to_final", st.StopToFinal.Round(time.Millisecond),
 		"skipped", st.Skipped, "max_backspaces", st.MaxBackspaces, "interim_backspaces_total", st.InterimBackspaces,

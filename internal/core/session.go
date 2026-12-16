@@ -111,7 +111,11 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	s.stats = Stats{}
 	defer func() {
 		if err != nil && !errors.Is(err, domain.ErrCanceled) && !errors.Is(err, context.Canceled) {
-			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: err.Error()})
+			msg := err.Error()
+			if errors.Is(err, domain.ErrCommandUnavailable) {
+				msg = "Commands are not available yet"
+			}
+			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
 			linger(ctx, s.ErrorLinger, cmds)
 		}
 		err = errors.Join(err, s.Overlay.Close())
