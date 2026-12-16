@@ -1,0 +1,126 @@
+package planner
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	"bnema.dev/libnefer/ai"
+	"bnema.dev/nefervox/internal/domain"
+	aimocks "bnema.dev/nefervox/internal/mocks/ai"
+)
+
+func eventStream(events ...ai.Event) <-chan ai.Event {
+	ch := make(chan ai.Event, len(events))
+	for _, event := range events {
+		ch <- event
+	}
+	close(ch)
+	return ch
+}
+
+func TestCheckAndBeginAreOffline(t *testing.T) {
+	p := Planner{Chat: aimocks.NewMockChat(t), Provider: ai.ChatGPT, CLIName: "chatgpt"}
+	p.Matrix = ai.Matrix{ai.ChatGPT: {ai.Tools: ai.No}}
+	_, err := p.Check()
+	require.ErrorIs(t, err, domain.ErrCapabilityMissing)
+	p.Matrix = ai.Matrix{ai.ChatGPT: {ai.Tools: ai.Yes, ai.Images: ai.No}}
+	vision, err := p.Check()
+	require.NoError(t, err)
+	require.False(t, vision)
+	require.NotNil(t, p.Begin("note", vision))
+	p.LoggedIn = func() error { return ai.ErrLoginExpired }
+	_, err = p.Check()
+	require.ErrorIs(t, err, domain.ErrUnauthorized)
+}
+
+func TestConversationToolsAndRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		vision bool
+		count  int
+	}{{"text", false, 4}, {"vision", true, 5}} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := aimocks.NewMockChat(t)
+			p := Planner{Chat: chat, Model: "model", CLIName: "chatgpt"}
+			conv := p.Begin("write a note", tc.vision)
+			ctx := context.Background()
+			initial := ai.Message{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Transcript (final): write a note\nWorkspace: an empty text document is open in an editor, cursor at the start, in insert mode."}}}
+			first := ai.ToolCall{ID: "1", Name: "read_document", Args: []byte(`{}`)}
+			second := ai.ToolCall{ID: "2", Name: "press_key", Args: []byte(`{"key":"Return"}`)}
+			if tc.vision {
+				first = ai.ToolCall{ID: "1", Name: "look", Args: []byte(`{}`)}
+			}
+			var request ai.ChatRequest
+			chat.EXPECT().Stream(ctx, mock.Anything).RunAndReturn(func(_ context.Context, req ai.ChatRequest) (<-chan ai.Event, error) {
+				require.Equal(t, "model", req.Model)
+				require.Equal(t, systemPrompt, req.System)
+				require.Equal(t, 2048, req.MaxTokens)
+				require.Equal(t, []ai.Message{initial}, req.Messages)
+				require.Len(t, req.Tools, tc.count)
+				for i, spec := range domain.Tools(tc.vision) {
+					require.Equal(t, ai.Tool{Name: string(spec.Name), Description: spec.Description, Schema: spec.Schema}, req.Tools[i])
+				}
+				request = req
+				return eventStream(ai.TextDelta{Text: "Checking "}, ai.ToolCallEvent{Call: first}, ai.TextDelta{Text: "now"}, ai.ToolCallEvent{Call: second}, ai.Done{}), nil
+			}).Once()
+			var got []domain.ToolCall
+			var image []byte
+			if tc.vision {
+				image = []byte("png")
+			}
+			calls, err := conv.Turn(ctx, func(call domain.ToolCall) domain.ToolResult {
+				got = append(got, call)
+				if call.ID == "1" {
+					return domain.ToolResult{CallID: call.ID, Text: "first result", Image: image}
+				}
+				return domain.ToolResult{CallID: call.ID, Text: "refused", IsError: true}
+			})
+			require.NoError(t, err)
+			require.Equal(t, 2, calls)
+			require.Equal(t, []domain.ToolCall{{ID: first.ID, Name: first.Name, Args: first.Args}, {ID: second.ID, Name: second.Name, Args: second.Args}}, got)
+
+			parts := []ai.Part{
+				ai.ToolResult{CallID: "1", Parts: []ai.Part{ai.Text{Text: "first result"}}},
+				ai.ToolResult{CallID: "2", Parts: []ai.Part{ai.Text{Text: "refused"}}, IsError: true},
+			}
+			if tc.vision {
+				parts = append(parts, ai.Image{MIME: "image/png", Data: image})
+			}
+			request.Messages = []ai.Message{initial,
+				{Role: ai.RoleAssistant, Parts: []ai.Part{ai.Text{Text: "Checking now"}, first, second}},
+				{Role: ai.RoleUser, Parts: parts},
+			}
+			chat.EXPECT().Stream(ctx, request).Return(nil, &ai.HTTPError{Status: 429}).Once()
+			calls, err = conv.Turn(ctx, nil)
+			require.ErrorIs(t, err, domain.ErrModelTransient)
+			require.Zero(t, calls)
+
+			chat.EXPECT().Stream(ctx, request).Return(eventStream(ai.Done{}), nil).Once()
+			calls, err = conv.Turn(ctx, nil)
+			require.NoError(t, err)
+			require.Zero(t, calls)
+		})
+	}
+}
+
+func TestConversationErrors(t *testing.T) {
+	chat := aimocks.NewMockChat(t)
+	p := Planner{Chat: chat, CLIName: "chatgpt"}
+	ctx := context.Background()
+	chat.EXPECT().Stream(ctx, mock.Anything).Return(nil, ai.ErrLoginExpired).Once()
+	calls, err := p.Begin("note", false).Turn(ctx, nil)
+	require.ErrorIs(t, err, domain.ErrUnauthorized)
+	require.Zero(t, calls)
+
+	call := ai.ToolCall{ID: "1", Name: "read_document", Args: []byte(`{}`)}
+	chat.EXPECT().Stream(ctx, mock.Anything).Return(eventStream(ai.ToolCallEvent{Call: call}, ai.Done{Err: ai.ErrIncomplete}), nil).Once()
+	calls, err = p.Begin("note", false).Turn(ctx, func(c domain.ToolCall) domain.ToolResult {
+		require.Equal(t, domain.ToolCall{ID: call.ID, Name: call.Name, Args: call.Args}, c)
+		return domain.ToolResult{CallID: c.ID}
+	})
+	require.ErrorIs(t, err, domain.ErrModelTransient)
+	require.Equal(t, 1, calls)
+}
