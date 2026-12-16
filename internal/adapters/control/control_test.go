@@ -299,28 +299,40 @@ func TestCloseAbortsPushAndJoinsBeforeUnlock(t *testing.T) {
 	require.NoError(t, s2.Close())
 }
 
-// A press applied right at the server's age limit is still acknowledged: the
-// client's deadline started before the accept and has a margin for the reply.
+// A press applied right at the server's age limit, after waiting for room in
+// the queue, is still acknowledged: the client's deadline started before the
+// accept (200 ms, under clientMargin) and has a margin for the push and reply.
 func TestPressJustUnderTheLimitIsAppliedAndAcknowledged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newServer(nil, nil, "", hooks{})
+		for range queueSize {
+			s.cmds <- domain.Press{Cmd: domain.CommandToggle} // the consumer is stalled
+		}
 		srv, cli := net.Pipe()
 		defer cli.Close()
+		clientStart := time.Now()
 		result := make(chan error, 1)
-		go func() { result <- exchange(cli, "command") }() // the client's clock starts now
+		go func() { result <- exchange(cli, "command") }()
 
-		time.Sleep(300 * time.Millisecond) // the client waited before the accept
+		time.Sleep(200 * time.Millisecond) // the accept delay, under clientMargin
 		s.enqueue(srv)
 		time.Sleep(exchangeTimeout - pushTimeout) // the request is at the limit
 		s.wg.Go(s.drain)
+		synctest.Wait() // the push waits for room
+		time.Sleep(pushTimeout - time.Millisecond)
+		<-s.cmds // room, just before the push gives up
 		synctest.Wait()
 
 		require.NoError(t, <-result, "the client must still be waiting")
-		got := <-s.Commands()
-		assert.Equal(t, domain.CommandPress, got.Cmd)
-		// The client started 1.05 s ago: with a bare exchangeTimeout deadline it
-		// would have given up before this reply.
-		assert.Greater(t, time.Since(got.At)+300*time.Millisecond, exchangeTimeout)
+		// The client has waited over exchangeTimeout: a deadline without the
+		// margin would have expired before this reply.
+		assert.Greater(t, time.Since(clientStart), exchangeTimeout)
+		assert.Less(t, time.Since(clientStart), clientTimeout)
+		var last domain.Press
+		for len(s.cmds) > 0 {
+			last = <-s.cmds
+		}
+		assert.Equal(t, domain.CommandPress, last.Cmd, "the press was queued")
 		require.NoError(t, s.Close())
 	})
 }

@@ -462,6 +462,10 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		return nil
 	}
 	if command {
+		// Defensive: the watcher goroutine above aborts pctx on a cancel
+		// command that arrived after resolvePending drained the channel.
+		// Nothing runs between that point and here that a test could use to
+		// reach this check deterministically, so it has no test of its own.
 		if pctx.Err() != nil {
 			return canceled()
 		}

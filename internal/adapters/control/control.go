@@ -37,8 +37,10 @@ const (
 	// press (see handle).
 	exchangeTimeout = time.Second
 	// clientMargin is how much longer than exchangeTimeout a client waits.
-	// Its deadline starts before the server accepts, and the reply still has
-	// to be written: a press applied at the limit must still be acknowledged.
+	// The client's deadline starts before the server accepts, and the reply
+	// still has to be written. The margin covers both, as long as the accept
+	// delay (dial, accept) plus the reply write stay under clientMargin: then
+	// a press applied at the limit is still acknowledged.
 	clientMargin  = 250 * time.Millisecond
 	clientTimeout = exchangeTimeout + clientMargin
 	// maxFrame bounds a request or a reply line, newline included.
