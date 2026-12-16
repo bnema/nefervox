@@ -119,8 +119,8 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 	defer func() {
 		if err != nil && !errors.Is(err, domain.ErrCanceled) && !errors.Is(err, context.Canceled) {
 			msg := err.Error()
-			if errors.Is(err, domain.ErrCommandUnavailable) {
-				msg = "Desktop commands are not available yet"
+			if s.Kind == KindCommand {
+				msg = domain.CommandErrorMessage(err)
 			}
 			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
 			linger(ctx, s.ErrorLinger, cmds)
@@ -234,7 +234,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		}
 		modeSaved = true
 		if err := s.Modes.Save(m); err != nil {
-			s.log().Warn("command mode not saved", "err", err)
+			s.log().Warn("command mode not saved", "err", domain.ErrorClass(err))
 		}
 	}
 	// onCmd reports whether a command stops the recording. Cancel is handled

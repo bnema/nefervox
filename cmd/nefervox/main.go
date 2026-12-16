@@ -48,18 +48,48 @@ import (
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
+var (
+	errAgentUsage   = errors.New("usage: nefervox agent TEXT")
+	errCommandUsage = errors.New("usage: nefervox command")
+)
+
 func main() {
 	log := newLogger()
 	if err := run(log, os.Args[1:]); err != nil {
 		if !errors.Is(err, domain.ErrCanceled) {
-			log.Error("nefervox", "err", err)
-			fmt.Fprintln(os.Stderr, "nefervox:", err)
+			if isCommand(os.Args[1:]) && !errors.Is(err, errAgentUsage) && !errors.Is(err, errCommandUsage) {
+				fmt.Fprintln(os.Stderr, "nefervox:", domain.CommandErrorMessage(err))
+			} else {
+				fmt.Fprintln(os.Stderr, "nefervox:", err)
+			}
 			os.Exit(1)
 		}
 	}
 }
 
+func isCommand(args []string) bool {
+	return len(args) > 0 && (args[0] == "agent" || args[0] == "command")
+}
+
 func run(log *slog.Logger, args []string) error {
+	return runWithAgent(log, args, func(cfg *config.Config, log *slog.Logger) ports.CommandSink {
+		return newAgent(cfg, log)
+	})
+}
+
+func runWithAgent(log *slog.Logger, args []string, agent func(*config.Config, *slog.Logger) ports.CommandSink) error {
+	err := dispatch(log, args, agent)
+	if err != nil && !errors.Is(err, domain.ErrCanceled) {
+		var logged any = err
+		if isCommand(args) {
+			logged = domain.ErrorClass(err)
+		}
+		log.Error("nefervox", "err", logged)
+	}
+	return err
+}
+
+func dispatch(log *slog.Logger, args []string, agent func(*config.Config, *slog.Logger) ports.CommandSink) error {
 	cmd := "toggle"
 	if len(args) > 0 {
 		cmd = args[0]
@@ -81,16 +111,16 @@ func run(log *slog.Logger, args []string) error {
 		return toggle(log, cfg, paths, core.KindDictation)
 	case "command":
 		if len(args) > 1 {
-			return errors.New("usage: nefervox command")
+			return errCommandUsage
 		}
 		return toggle(log, cfg, paths, core.KindCommand)
 	case "agent":
 		if len(args) != 2 {
-			return errors.New("usage: nefervox agent TEXT")
+			return errAgentUsage
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		res, err := newAgent(cfg, log).Submit(ctx, domain.ModeHeadless, domain.Normalize(args[1]))
+		res, err := agent(cfg, log).Submit(ctx, domain.ModeHeadless, domain.Normalize(args[1]))
 		if err != nil {
 			return err
 		}
@@ -181,14 +211,22 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 	defer func() {
 		_ = overlay.Close() // no-op once closed; Err waits for it
 		if oerr := overlay.Err(); oerr != nil {
-			log.Warn("overlay", "err", oerr)
+			var logged any = oerr
+			if kind == core.KindCommand {
+				logged = domain.ErrorClass(oerr)
+			}
+			log.Warn("overlay", "err", logged)
 		}
 	}()
 	// Fail early on a bad provider or a missing login, before the
 	// microphone opens. The compositor started us: show why on screen.
 	tr, err := transcriber(cfg, log)
 	if err != nil {
-		overlay.Show(domain.View{Phase: domain.PhaseError, Message: err.Error()})
+		msg := err.Error()
+		if kind == core.KindCommand {
+			msg = domain.CommandErrorMessage(err)
+		}
+		overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
 		select {
 		case <-ctx.Done():
 		case <-srv.Commands():
@@ -216,18 +254,18 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		mode := domain.DefaultCommandMode
 		if modes, perr := modestate.New(); perr != nil {
 			// No safe place to keep the mode: run without saving it.
-			log.Warn("command mode", "err", perr)
+			log.Warn("command mode", "err", domain.ErrorClass(perr))
 		} else {
 			var lerr error
 			if mode, lerr = modes.Load(); lerr != nil {
-				log.Warn("command mode", "err", lerr)
+				log.Warn("command mode", "err", domain.ErrorClass(lerr))
 			}
 			s.Modes = modes
 		}
 		s.Sink, s.Fallback = nil, nil
 		s.Kind, s.Mode, s.Window, s.Log, s.Start = core.KindCommand, mode, cfg.CommandWindow(), log, start
 		s.Command = newAgent(cfg, log)
-		return runSession(ctx, log, cfg, s, srv, "command")
+		return runSession(ctx, log, cfg, s, srv.Commands(), "command")
 	}
 	s.Streamer, _ = tr.(ports.StreamTranscriber)
 	if cfg.Live && cfg.Output == "type" && s.Streamer != nil {
@@ -235,7 +273,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		s.Live, s.TypeDelay = live, live.Delay
 		s.Focus = focus.Watcher{}
 	}
-	return runSession(ctx, log, cfg, s, srv, "dictation")
+	return runSession(ctx, log, cfg, s, srv.Commands(), "dictation")
 }
 
 func newAgent(cfg *config.Config, log *slog.Logger) *core.Agent {
@@ -262,16 +300,20 @@ func newAgent(cfg *config.Config, log *slog.Logger) *core.Agent {
 }
 
 // runSession runs s until it ends and logs its stats, never text.
-func runSession(ctx context.Context, log *slog.Logger, cfg *config.Config, s *core.Session, srv *control.Server, what string) error {
+func runSession(ctx context.Context, log *slog.Logger, cfg *config.Config, s *core.Session, cmds <-chan domain.Press, what string) error {
 	start := time.Now()
-	err := s.Run(ctx, srv.Commands())
+	err := s.Run(ctx, cmds)
+	var logged any = err
+	if s.Kind == core.KindCommand {
+		logged = domain.ErrorClass(err)
+	}
 	st := s.Stats()
 	log.Info(what, "provider", cfg.Provider, "took", time.Since(start).Round(time.Millisecond),
 		"source", st.Source, "fallback", st.Fallback,
 		"first_text", st.FirstText.Round(time.Millisecond), "stop_to_final", st.StopToFinal.Round(time.Millisecond),
 		"skipped", st.Skipped, "max_backspaces", st.MaxBackspaces, "interim_backspaces_total", st.InterimBackspaces,
 		"typed_runes", st.TypedRunes, "final_runes", st.FinalRunes, "prefix_runes", st.PrefixRunes, "suffix_runes", st.SuffixRunes,
-		"final_backspaces", st.FinalBackspaces, "final_insert_runes", st.FinalInsertRunes, "err", err)
+		"final_backspaces", st.FinalBackspaces, "final_insert_runes", st.FinalInsertRunes, "err", logged)
 	return err
 }
 

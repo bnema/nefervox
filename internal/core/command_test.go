@@ -210,7 +210,8 @@ func TestCommandSaveErrorIsLoggedNotFatal(t *testing.T) {
 		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "salut").Return(domain.CommandResult{}, nil).Once()
 
 		require.NoError(t, f.s.Run(context.Background(), presses(at(domain.CommandPress, 700))))
-		assert.Contains(t, f.logs.String(), "disk full")
+		assert.Contains(t, f.logs.String(), "command mode not saved")
+		assert.NotContains(t, f.logs.String(), "disk full")
 	})
 }
 
