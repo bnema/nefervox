@@ -24,6 +24,7 @@ import (
 const editorMark = "nvx-doc"
 
 type Options struct {
+	ResultDirErr         error // Reported by Keep if the result path could not be resolved.
 	Bin, ResultDir, Size string
 	TTL                  time.Duration
 	Log                  *slog.Logger
@@ -103,6 +104,7 @@ func (w *Workspaces) Open(ctx context.Context, vision bool) (_ ports.Workspace, 
 	}
 	ws := newWorkspace(c, s, fifo, doc, w.Opts.ResultDir, slices.Contains(hello.Caps, "capture"))
 	ws.id = s.ID
+	ws.resultDirErr = w.Opts.ResultDirErr
 	if err := waitSignal(ctx, fifo, ws.events, "ready", 10*time.Second); err != nil {
 		return nil, fmt.Errorf("headless: waiting for editor: %w", err)
 	}

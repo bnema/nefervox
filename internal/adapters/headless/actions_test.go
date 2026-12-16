@@ -2,6 +2,7 @@ package headless
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,4 +116,13 @@ func TestWorkspaceKeepAndClose(t *testing.T) {
 	}
 	require.NoError(t, w.Close())
 	require.NoError(t, w.Close())
+}
+
+func TestWorkspaceKeepReturnsResultPathError(t *testing.T) {
+	pathErr := errors.New("no state directory")
+	w := &workspace{resultDirErr: pathErr}
+	dir, err := w.Keep(context.Background())
+	require.Empty(t, dir)
+	require.Equal(t, pathErr, err)
+	require.ErrorIs(t, err, pathErr)
 }

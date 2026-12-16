@@ -30,6 +30,7 @@ type workspace struct {
 	fifo               *os.File
 	events             *bufio.Reader
 	id, doc, resultDir string
+	resultDirErr       error
 	capture            bool
 	closeOnce          sync.Once
 	closeErr           error
@@ -88,6 +89,9 @@ func (w *workspace) Look(ctx context.Context) ([]byte, error) {
 }
 
 func (w *workspace) Keep(ctx context.Context) (string, error) {
+	if w.resultDirErr != nil {
+		return "", w.resultDirErr
+	}
 	if w.resultDir == "" {
 		return "", fmt.Errorf("%w: no result directory", domain.ErrActionFailed)
 	}
