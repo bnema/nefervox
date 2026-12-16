@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"bnema.dev/libnefer/control"
 	"bnema.dev/libnefer/control/controltest"
@@ -165,4 +166,43 @@ func TestWorkspaceKeepLocalFailure(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrActionFailed)
 	require.NotErrorIs(t, err, domain.ErrSessionLost)
 	require.Empty(t, dir)
+}
+
+func TestWorkspaceSilentServerDeadline(t *testing.T) {
+	w, srv := testWorkspace(t)
+	srv.SetBehavior(control.OpInject, controltest.Behavior{Silent: true})
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout+5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := w.Type(ctx, "note")
+	require.ErrorIs(t, err, domain.ErrSessionLost)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), requestTimeout+2*time.Second)
+	_, err = w.Key(context.Background(), "Return")
+	require.ErrorIs(t, err, control.ErrClosed)
+}
+
+func TestWorkspaceUncertainSaveDoesNotReuseAcknowledgement(t *testing.T) {
+	w, srv := testWorkspace(t)
+	srv.Handle(control.OpInject, func(control.Request) control.Reply {
+		_, err := w.fifo.WriteString("saved\n")
+		if err != nil {
+			return control.Reply{ErrorCode: "bad-request", Detail: err.Error()}
+		}
+		return control.Reply{ErrorCode: "timeout"}
+	})
+	_, err := w.Document(context.Background())
+	require.ErrorIs(t, err, domain.ErrActionUncertain)
+	// A successful control reply without a second acknowledgement must not
+	// let Document return the previously saved contents.
+	require.NoError(t, os.WriteFile(w.doc, []byte("old"), 0o600))
+	srv.Handle(control.OpInject, func(control.Request) control.Reply {
+		return control.Reply{OK: true, Done: control.Presented, State: control.State{Window: &control.Window{ID: 1, Marks: []string{editorMark}}}}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	text, err := w.Document(ctx)
+	require.Error(t, err)
+	require.Empty(t, text)
+	require.Len(t, srv.Requests(), 3) // hello and two distinct F2 requests
 }

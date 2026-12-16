@@ -32,6 +32,7 @@ type workspace struct {
 	id, doc, resultDir string
 	resultDirErr       error
 	capture            bool
+	savePending        bool
 	closeOnce          sync.Once
 	closeErr           error
 }
@@ -41,11 +42,15 @@ func newWorkspace(c *control.Client, sess io.Closer, fifo *os.File, doc, resultD
 }
 
 func (w *workspace) Type(ctx context.Context, text string) (domain.Observation, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	rep, err := w.client.Type(ctx, text, control.Timeout(requestTimeout))
 	return observe(rep.State), mapErr(err)
 }
 
 func (w *workspace) Key(ctx context.Context, key string) (domain.Observation, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	rep, err := w.client.Key(ctx, key, control.Timeout(requestTimeout))
 	return observe(rep.State), mapErr(err)
 }
@@ -55,16 +60,27 @@ func observe(s control.State) domain.Observation {
 }
 
 func (w *workspace) Document(ctx context.Context) (string, error) {
+	// An uncertain F2 may still write its acknowledgement. Consume it before
+	// sending another F2; if it never arrives, fail closed without saving again.
+	if w.savePending {
+		if err := waitSignal(ctx, w.fifo, w.events, "saved", 5*time.Second); err != nil {
+			return "", mapErr(err)
+		}
+		w.savePending = false
+	}
 	obs, err := w.Key(ctx, "F2")
 	if err != nil {
+		w.savePending = errors.Is(err, domain.ErrActionUncertain)
 		return "", err
 	}
+	w.savePending = true
 	if !obs.EditorFocused {
 		return "", domain.ErrUnexpectedState
 	}
 	if err := waitSignal(ctx, w.fifo, w.events, "saved", 5*time.Second); err != nil {
 		return "", mapErr(err)
 	}
+	w.savePending = false
 	f, err := os.Open(w.doc)
 	if err != nil {
 		return "", mapErr(err)
@@ -82,6 +98,8 @@ func (w *workspace) Document(ctx context.Context) (string, error) {
 }
 
 func (w *workspace) Look(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	shots, err := w.client.Shot(ctx, nil, true, requestTimeout)
 	if err != nil {
 		return nil, mapErr(err)
@@ -144,7 +162,7 @@ func (w *workspace) Close() error {
 func mapErr(err error) error {
 	var reply *control.Error
 	switch {
-	case err == nil, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case err == nil, errors.Is(err, context.Canceled):
 		return err
 	case errors.Is(err, control.ErrTimeout):
 		return fmt.Errorf("%w: %w", domain.ErrActionUncertain, control.ErrTimeout)

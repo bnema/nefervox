@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +26,6 @@ type Options struct {
 	ResultDirErr         error // Reported by Keep if the result path could not be resolved.
 	Bin, ResultDir, Size string
 	TTL                  time.Duration
-	Log                  *slog.Logger
 }
 
 type Workspaces struct{ Opts Options }
@@ -74,9 +72,11 @@ func (w *Workspaces) Open(ctx context.Context, vision bool) (_ ports.Workspace, 
 			err = errors.Join(err, s.Close())
 		}
 	}()
-	c, err = s.Dial(ctx)
+	dialCtx, cancelDial := context.WithTimeout(ctx, requestTimeout)
+	c, err = s.Dial(dialCtx)
+	cancelDial()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("headless: dial session: %w", mapErr(err))
 	}
 	hello := c.Hello()
 	if err := checkCaps(hello, vision); err != nil {
@@ -98,9 +98,13 @@ func (w *Workspaces) Open(ctx context.Context, vision bool) (_ ports.Workspace, 
 	if err := os.WriteFile(rc, []byte(editorRC(fifoPath)), 0o600); err != nil {
 		return nil, err
 	}
-	if _, err := c.Do(ctx, "spawn --mark "+editorMark+" foot -e nvim -u "+rc+" --noplugin -i NONE -n -c startinsert "+doc,
-		control.WithUntil(control.WindowMappedMark(editorMark)), control.Timeout(20*time.Second)); err != nil {
-		return nil, fmt.Errorf("headless: spawn editor: %w", err)
+	const spawnTimeout = 20 * time.Second
+	spawnCtx, cancelSpawn := context.WithTimeout(ctx, spawnTimeout)
+	_, err = c.Do(spawnCtx, "spawn --mark "+editorMark+" foot -e nvim -u "+rc+" --noplugin -i NONE -n -c startinsert "+doc,
+		control.WithUntil(control.WindowMappedMark(editorMark)), control.Timeout(spawnTimeout))
+	cancelSpawn()
+	if err != nil {
+		return nil, fmt.Errorf("headless: spawn editor: %w", mapErr(err))
 	}
 	ws := newWorkspace(c, s, fifo, doc, w.Opts.ResultDir, slices.Contains(hello.Caps, "capture"))
 	ws.id = s.ID
