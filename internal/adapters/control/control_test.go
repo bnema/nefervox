@@ -1,6 +1,7 @@
 package control
 
 import (
+	"io"
 	"net"
 	"path/filepath"
 	"testing"
@@ -25,9 +26,9 @@ func TestSingleInstanceAndCommands(t *testing.T) {
 	assert.False(t, ok, "second instance must not get the lock")
 
 	require.NoError(t, Send(p, domain.CommandToggle))
-	assert.Equal(t, domain.CommandToggle, <-s.Commands())
+	assert.Equal(t, domain.CommandToggle, (<-s.Commands()).Cmd)
 	require.NoError(t, Send(p, domain.CommandCancel))
-	assert.Equal(t, domain.CommandCancel, <-s.Commands())
+	assert.Equal(t, domain.CommandCancel, (<-s.Commands()).Cmd)
 
 	require.NoError(t, s.Close())
 	s2, ok, err := Listen(p)
@@ -58,7 +59,7 @@ func TestCommandVerbAndOrder(t *testing.T) {
 	for i, w := range want {
 		select {
 		case got := <-s.Commands():
-			assert.Equal(t, w, got, "press %d", i)
+			assert.Equal(t, w, got.Cmd, "press %d", i)
 		default:
 			t.Fatalf("press %d lost", i)
 		}
@@ -70,10 +71,10 @@ func TestUnknownVerb(t *testing.T) {
 	_, ok := parse("bogus")
 	assert.False(t, ok)
 
-	s := &Server{cmds: make(chan domain.Command, queueSize)}
+	s := newServer(nil, nil, "")
 	srv, cli := net.Pipe()
 	defer cli.Close()
-	go s.handle(srv)
+	go s.handle(srv, time.Now())
 	err := exchange(cli, "bogus")
 	assert.Error(t, err)
 	assert.NotErrorIs(t, err, ErrBusy)
@@ -82,13 +83,13 @@ func TestUnknownVerb(t *testing.T) {
 
 func TestFullQueueReportsBusy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := &Server{cmds: make(chan domain.Command, queueSize)}
+		s := newServer(nil, nil, "")
 		for range queueSize {
-			s.cmds <- domain.CommandPress // the consumer is stalled
+			s.cmds <- domain.Press{Cmd: domain.CommandPress} // the consumer is stalled
 		}
 		srv, cli := net.Pipe()
 		defer cli.Close()
-		go s.handle(srv)
+		go s.handle(srv, time.Now())
 
 		start := time.Now()
 		err := exchange(cli, "command")
@@ -96,5 +97,44 @@ func TestFullQueueReportsBusy(t *testing.T) {
 		assert.ErrorIs(t, err, ErrBusy)
 		assert.Equal(t, pushTimeout, time.Since(start))
 		assert.Len(t, s.cmds, queueSize)
+	})
+}
+
+// A press accepted while the handler is busy with a slow connection keeps its
+// accept-time stamp. Connections are in-memory pipes: enqueue is the stamping
+// step accept runs for every accepted connection.
+func TestPressKeepsAcceptTimeWhileHandlerIsBlocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newServer(nil, nil, "")
+		go s.drain()
+		defer close(s.pending)
+
+		// A client that never sends a line holds the handler until readTimeout.
+		slowSrv, slowCli := net.Pipe()
+		defer slowCli.Close()
+		go func() { _, _ = io.Copy(io.Discard, slowCli) }() // takes the "unknown" reply
+		s.enqueue(slowSrv)
+		synctest.Wait()
+
+		time.Sleep(100 * time.Millisecond)
+		arrived := time.Now()
+		fastSrv, fastCli := net.Pipe()
+		defer fastCli.Close()
+		s.enqueue(fastSrv)
+		go func() { _ = exchange(fastCli, "command") }()
+		synctest.Wait() // the handler is still blocked on the slow client
+
+		select {
+		case <-s.Commands():
+			t.Fatal("delivered before the slow connection finished")
+		default:
+		}
+		time.Sleep(readTimeout) // the slow read times out; the fast press is handled
+		synctest.Wait()
+
+		got := <-s.Commands()
+		assert.Equal(t, domain.CommandPress, got.Cmd)
+		assert.Equal(t, arrived, got.At, "stamped at accept, not at handling")
+		assert.True(t, time.Now().After(got.At))
 	})
 }

@@ -64,7 +64,7 @@ func TestStreamCancel(t *testing.T) {
 				defer func() { _ = reader.Close() }() // io.Pipe Close never fails
 				defer func() { _ = writer.Close() }()
 				f.rec.EXPECT().PCM().Return(reader)
-				cmds := make(chan domain.Command, 1)
+				cmds := make(chan domain.Press, 1)
 				joined := make(chan struct{})
 				f.s.Streamer = newStreamer(t, func(ctx context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
 					defer close(joined)
@@ -75,12 +75,12 @@ func TestStreamCancel(t *testing.T) {
 					return "must not insert", nil
 				})
 				if waiting {
-					cmds <- domain.CommandToggle
+					cmds <- domain.Press{Cmd: domain.CommandToggle}
 					f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
 				} else {
 					f.rec.EXPECT().Cancel().Run(func() { _ = writer.Close() })
 				}
-				go func() { synctest.Wait(); cmds <- domain.CommandCancel }()
+				go func() { synctest.Wait(); cmds <- domain.Press{Cmd: domain.CommandCancel} }()
 				require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
 				select {
 				case <-joined:
@@ -160,7 +160,7 @@ func TestStreamContextCancelJoined(t *testing.T) {
 			return "discard", nil
 		})
 		go func() { synctest.Wait(); cancel() }()
-		require.ErrorIs(t, f.s.Run(ctx, make(chan domain.Command)), domain.ErrCanceled)
+		require.ErrorIs(t, f.s.Run(ctx, make(chan domain.Press)), domain.ErrCanceled)
 		select {
 		case <-joined:
 		default:
@@ -217,7 +217,7 @@ func TestBufferedFinalPendingCancel(t *testing.T) {
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		stopped := make(chan struct{})
 		cmds := toggled()
-		f.rec.EXPECT().Stop().Run(func() { close(stopped); synctest.Wait(); cmds <- domain.CommandCancel }).Return(f.audio(), nil)
+		f.rec.EXPECT().Stop().Run(func() { close(stopped); synctest.Wait(); cmds <- domain.Press{Cmd: domain.CommandCancel} }).Return(f.audio(), nil)
 		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
 			<-stopped
 			_, _ = io.ReadAll(r)
@@ -233,8 +233,8 @@ func TestEarlyStreamUsesFullRecording(t *testing.T) {
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		f.rec.EXPECT().Stop().Return(f.audio(), nil)
 		f.s.Streamer = newStreamer(t, func(context.Context, io.Reader, string, func(string)) (string, error) { return "early", nil })
-		cmds := make(chan domain.Command, 1)
-		go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
+		cmds := make(chan domain.Press, 1)
+		go func() { synctest.Wait(); cmds <- domain.Press{Cmd: domain.CommandToggle} }()
 		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").RunAndReturn(func(context.Context, domain.Audio, string) (string, error) {
 			time.Sleep(3 * time.Second) // asserted in StopToFinal
 			return "full recording", nil
@@ -256,12 +256,12 @@ func TestBlockParentCancellationMapping(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFixture(t)
 			ctx, cancel := context.WithCancel(context.Background())
-			cmds := make(chan domain.Command, 1)
+			cmds := make(chan domain.Press, 1)
 			if recording {
 				f.rec.EXPECT().Cancel().Return()
 				go func() { synctest.Wait(); cancel() }()
 			} else {
-				cmds <- domain.CommandToggle
+				cmds <- domain.Press{Cmd: domain.CommandToggle}
 				f.rec.EXPECT().Stop().Return(f.audio(), nil)
 				f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").RunAndReturn(func(ctx context.Context, _ domain.Audio, _ string) (string, error) {
 					cancel()
@@ -285,7 +285,7 @@ func TestInsertSuccessAfterCancelUnchanged(t *testing.T) {
 		f.rec.EXPECT().Stop().Return(f.audio(), nil)
 		f.stt.EXPECT().Transcribe(mock.Anything, f.audio(), "").Return("text", nil)
 		f.sink.EXPECT().Insert(mock.Anything, "text").RunAndReturn(func(ctx context.Context, _ string) error {
-			cmds <- domain.CommandCancel
+			cmds <- domain.Press{Cmd: domain.CommandCancel}
 			<-ctx.Done()
 			return nil
 		})
@@ -322,7 +322,7 @@ func TestBufferedEmptyFinalPendingCancel(t *testing.T) {
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		stopped := make(chan struct{})
 		cmds := toggled()
-		f.rec.EXPECT().Stop().Run(func() { close(stopped); synctest.Wait(); cmds <- domain.CommandCancel }).Return(f.audio(), nil)
+		f.rec.EXPECT().Stop().Run(func() { close(stopped); synctest.Wait(); cmds <- domain.Press{Cmd: domain.CommandCancel} }).Return(f.audio(), nil)
 		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, _ func(string)) (string, error) {
 			<-stopped
 			_, _ = io.ReadAll(r)

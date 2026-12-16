@@ -66,8 +66,9 @@ type Session struct {
 	// Log receives save failures and ignored presses; nil uses slog.Default.
 	Log *slog.Logger
 
-	// now is the press clock; nil uses time.Now.
-	now func() time.Time
+	// Start is when the first press arrived, the start of the press cycle.
+	// Zero means the start of Run.
+	Start time.Time
 
 	stats Stats
 }
@@ -107,8 +108,12 @@ func (s *Session) Stats() Stats { return s.stats }
 
 // Run records until a toggle command, transcribes and delivers the text. A
 // cancel command or ctx ends it early. The overlay is closed on return.
-func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err error) {
+func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error) {
 	s.stats = Stats{}
+	start := s.Start
+	if start.IsZero() {
+		start = time.Now()
+	}
 	defer func() {
 		if err != nil && !errors.Is(err, domain.ErrCanceled) && !errors.Is(err, context.Canceled) {
 			msg := err.Error()
@@ -214,21 +219,21 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 		if mode == domain.ModeNone {
 			mode = domain.ModeDesktop
 		}
-		cycle = domain.NewPressCycle(mode, s.clock(), s.Window)
+		cycle = domain.NewPressCycle(mode, start, s.Window)
 		view.Mode = mode
 	}
 	s.Overlay.Show(view)
 	// onCmd reports whether a command stops the recording. Cancel is handled
 	// by waitStop.
-	onCmd := func(c domain.Command) bool {
+	onCmd := func(p domain.Press) bool {
 		if !command {
-			return c == domain.CommandToggle
+			return p.Cmd == domain.CommandToggle
 		}
-		if c != domain.CommandPress {
+		if p.Cmd != domain.CommandPress {
 			s.log().Debug("toggle ignored during a command session")
 			return false
 		}
-		r := cycle.Press(s.clock())
+		r := cycle.Press(p.At)
 		switch r.Kind {
 		case domain.PressToggled:
 			view.Mode = r.Mode
@@ -283,7 +288,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 					cmds = nil
 					return nil
 				}
-				if c == domain.CommandCancel {
+				if c.Cmd == domain.CommandCancel {
 					return canceled()
 				}
 			default:
@@ -308,7 +313,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 					cmds = nil
 					continue
 				}
-				if c == domain.CommandCancel {
+				if c.Cmd == domain.CommandCancel {
 					return result{err: canceled()}, true
 				}
 			}
@@ -392,7 +397,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 				if !ok {
 					return
 				}
-				if c == domain.CommandCancel {
+				if c.Cmd == domain.CommandCancel {
 					cancelCapture()
 					abort()
 					return
@@ -467,13 +472,6 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Command) (err erro
 	return nil
 }
 
-func (s *Session) clock() time.Time {
-	if s.now != nil {
-		return s.now()
-	}
-	return time.Now()
-}
-
 func (s *Session) log() *slog.Logger {
 	if s.Log != nil {
 		return s.Log
@@ -484,7 +482,7 @@ func (s *Session) log() *slog.Logger {
 // waitStop waits for a command that stops the recording (onCmd returns true),
 // cancel, or for the recorder to end on its own (time limit or failure). It
 // also returns when the stop was decided, before the recording is finalized.
-func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Command, cancelStream context.CancelFunc, onCmd func(domain.Command) bool) (domain.Audio, time.Time, error) {
+func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Press, cancelStream context.CancelFunc, onCmd func(domain.Press) bool) (domain.Audio, time.Time, error) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -492,7 +490,7 @@ func waitStop(ctx context.Context, rec ports.Recording, cmds <-chan domain.Comma
 			rec.Cancel()
 			return domain.Audio{}, time.Time{}, ctx.Err()
 		case c := <-cmds:
-			if c == domain.CommandCancel {
+			if c.Cmd == domain.CommandCancel {
 				cancelStream()
 				rec.Cancel()
 				return domain.Audio{}, time.Time{}, domain.ErrCanceled
@@ -516,7 +514,7 @@ func stop(rec ports.Recording) (domain.Audio, time.Time, error) {
 }
 
 // linger keeps an error on screen for d, or until the next command.
-func linger(ctx context.Context, d time.Duration, cmds <-chan domain.Command) {
+func linger(ctx context.Context, d time.Duration, cmds <-chan domain.Press) {
 	if d <= 0 {
 		return
 	}

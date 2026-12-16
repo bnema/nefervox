@@ -39,7 +39,7 @@ func TestStatsLiveSkipAndDivergentFinal(t *testing.T) {
 		f.rec.EXPECT().PCM().Return(reader)
 		// Finalizing the recording takes 300ms after the stop decision.
 		f.rec.EXPECT().Stop().Run(func() { time.Sleep(300 * time.Millisecond); _ = writer.Close() }).Return(f.audio(), nil)
-		cmds := make(chan domain.Command, 1)
+		cmds := make(chan domain.Press, 1)
 		f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, update func(string)) (string, error) {
 			update(" ") // blank: not the first text
 			synctest.Wait()
@@ -49,7 +49,7 @@ func TestStatsLiveSkipAndDivergentFinal(t *testing.T) {
 				update(s)
 				synctest.Wait() // the typer handled s
 			}
-			cmds <- domain.CommandToggle
+			cmds <- domain.Press{Cmd: domain.CommandToggle}
 			_, _ = io.ReadAll(r)
 			return final, nil
 		})
@@ -126,7 +126,7 @@ func TestStatsLiveFinalBeforePendingCancel(t *testing.T) {
 		live.EXPECT().Set(mock.Anything, "final").RunAndReturn(func(ctx context.Context, s string) error {
 			time.Sleep(100 * time.Millisecond) // asserted in StopToFinal
 			err := apply(ctx, s)
-			cmds <- domain.CommandCancel
+			cmds <- domain.Press{Cmd: domain.CommandCancel}
 			synctest.Wait() // the cancel is pending when the final succeeds
 			return err
 		}).Once()
@@ -190,14 +190,14 @@ func TestStatsCountedAfterInFlightInterim(t *testing.T) {
 		f.s.Live = newLiveSink(t, live, nil)
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		f.rec.EXPECT().Cancel().Return().Once()
-		cmds := make(chan domain.Command, 1)
+		cmds := make(chan domain.Press, 1)
 		f.s.Streamer = newStreamer(t, func(ctx context.Context, _ io.Reader, _ string, update func(string)) (string, error) {
 			time.Sleep(time.Second) // asserted as FirstText
 			update("ab")
 			synctest.Wait()
 			update("ax")
 			synctest.Wait() // "ax" is in flight
-			cmds <- domain.CommandCancel
+			cmds <- domain.Press{Cmd: domain.CommandCancel}
 			<-ctx.Done()
 			return "", ctx.Err()
 		})

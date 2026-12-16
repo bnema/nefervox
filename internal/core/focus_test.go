@@ -48,7 +48,7 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 				defer func() { _ = reader.Close() }() // io.Pipe Close never fails
 				defer func() { _ = writer.Close() }()
 				f.rec.EXPECT().PCM().Return(reader)
-				cmds := make(chan domain.Command, 1)
+				cmds := make(chan domain.Press, 1)
 				if phase == "cancel" {
 					f.rec.EXPECT().Cancel().Run(func() { _ = writer.Close() })
 				} else {
@@ -63,9 +63,9 @@ func TestFocusChangeStopsTyping(t *testing.T) {
 				go func() {
 					synctest.Wait()
 					if phase == "cancel" {
-						cmds <- domain.CommandCancel
+						cmds <- domain.Press{Cmd: domain.CommandCancel}
 					} else {
-						cmds <- domain.CommandToggle
+						cmds <- domain.Press{Cmd: domain.CommandToggle}
 					}
 				}()
 				err := f.s.Run(context.Background(), cmds)
@@ -192,8 +192,8 @@ func TestFocusChangeInterruptsCleanupErase(t *testing.T) {
 			<-ctx.Done()
 			return "", ctx.Err()
 		})
-		cmds := make(chan domain.Command, 1)
-		cmds <- domain.CommandCancel
+		cmds := make(chan domain.Press, 1)
+		cmds <- domain.Press{Cmd: domain.CommandCancel}
 		err := f.s.Run(context.Background(), cmds)
 		require.NoError(t, eraseCtxErr, "erase must start with a live context")
 		require.NoError(t, watchErr, "focus watch must outlive the erase start")

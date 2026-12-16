@@ -48,9 +48,9 @@ func (f *fixture) audio() domain.Audio {
 	return domain.Audio{Data: []byte("RIFF"), Filename: "x.wav", MIMEType: "audio/wav"}
 }
 
-func toggled() chan domain.Command {
-	c := make(chan domain.Command, 1)
-	c <- domain.CommandToggle
+func toggled() chan domain.Press {
+	c := make(chan domain.Press, 1)
+	c <- domain.Press{Cmd: domain.CommandToggle}
 	return c
 }
 
@@ -83,8 +83,8 @@ func TestCancelDiscards(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
 		f.rec.EXPECT().Cancel().Return()
-		cmds := make(chan domain.Command, 1)
-		cmds <- domain.CommandCancel
+		cmds := make(chan domain.Press, 1)
+		cmds <- domain.Press{Cmd: domain.CommandCancel}
 
 		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
 		assert.Equal(t, []domain.Phase{domain.PhaseRecording}, f.phases)
@@ -99,7 +99,7 @@ func TestRecorderEndStillTranscribes(t *testing.T) {
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("limite", nil)
 		f.sink.EXPECT().Insert(mock.Anything, "limite").Return(nil)
 
-		require.NoError(t, f.s.Run(context.Background(), make(chan domain.Command)))
+		require.NoError(t, f.s.Run(context.Background(), make(chan domain.Press)))
 	})
 }
 
@@ -137,7 +137,7 @@ func TestCancelStopsTyping(t *testing.T) {
 		f.rec.EXPECT().Stop().Return(f.audio(), nil)
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("long texte", nil)
 		f.sink.EXPECT().Insert(mock.Anything, "long texte").RunAndReturn(func(ctx context.Context, _ string) error {
-			cmds <- domain.CommandCancel
+			cmds <- domain.Press{Cmd: domain.CommandCancel}
 			<-ctx.Done()
 			return ctx.Err()
 		})
@@ -156,7 +156,7 @@ func TestCommandEndsErrorLinger(t *testing.T) {
 		start := time.Now()
 		go func() {
 			synctest.Wait() // Run is lingering on the error
-			cmds <- domain.CommandToggle
+			cmds <- domain.Press{Cmd: domain.CommandToggle}
 		}()
 
 		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrNoSpeech)

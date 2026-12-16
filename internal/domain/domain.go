@@ -65,6 +65,13 @@ const (
 	CommandPress
 )
 
+// Press is a Command with the time the control server received it. Press
+// classification uses At, not the time the press is consumed.
+type Press struct {
+	Cmd Command
+	At  time.Time
+}
+
 // Normalize turns a transcript into one line: line breaks and tabs become
 // spaces, so a terminal does not submit half a sentence.
 func Normalize(text string) string {

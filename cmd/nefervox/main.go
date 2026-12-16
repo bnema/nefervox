@@ -137,6 +137,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 	if err != nil {
 		return err
 	}
+	start := time.Now() // the first press, before provider and recorder startup
 	if !first {
 		err := control.Send(paths, press)
 		if !errors.Is(err, control.ErrNotRunning) {
@@ -146,6 +147,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		if srv, first, err = control.Listen(paths); err != nil {
 			return err
 		}
+		start = time.Now()
 		if !first {
 			return control.Send(paths, press)
 		}
@@ -197,7 +199,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 			log.Warn("command mode", "err", merr)
 		}
 		s.Sink, s.Fallback = nil, nil
-		s.Kind, s.Mode, s.Window, s.Log = core.KindCommand, mode, cfg.CommandWindow(), log
+		s.Kind, s.Mode, s.Window, s.Log, s.Start = core.KindCommand, mode, cfg.CommandWindow(), log, start
 		s.Modes, s.Command = modes, commandsink.Pending{Log: log}
 		return runSession(ctx, log, cfg, s, srv, "command")
 	}

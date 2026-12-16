@@ -32,21 +32,17 @@ type cmdFixture struct {
 	views   []domain.View
 	events  []string
 	logs    bytes.Buffer
-	times   []time.Duration // press clock, as offsets from t0; the first is the start
 }
 
 var t0 = time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
 
-func newCmdFixture(t *testing.T, times ...int) *cmdFixture {
+func newCmdFixture(t *testing.T) *cmdFixture {
 	f := &cmdFixture{
 		rec:     portsmocks.NewMockRecording(t),
 		stt:     portsmocks.NewMockTranscriber(t),
 		modes:   portsmocks.NewMockModeStore(t),
 		command: portsmocks.NewMockCommandSink(t),
 		overlay: portsmocks.NewMockOverlay(t),
-	}
-	for _, ms := range times {
-		f.times = append(f.times, time.Duration(ms)*time.Millisecond)
 	}
 	recorder := portsmocks.NewMockRecorder(t)
 	recorder.EXPECT().Start(mock.Anything).Return(f.rec, nil)
@@ -57,12 +53,8 @@ func newCmdFixture(t *testing.T, times ...int) *cmdFixture {
 		Recorder: recorder, Transcriber: f.stt, Overlay: f.overlay, Timeout: time.Second,
 		Sink: portsmocks.NewMockTextSink(t), Fallback: portsmocks.NewMockTextSink(t),
 		Kind: KindCommand, Mode: domain.ModeDesktop, Modes: f.modes, Command: f.command,
-		Log: slog.New(slog.NewTextHandler(&f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		now: func() time.Time {
-			d := f.times[0]
-			f.times = f.times[1:]
-			return t0.Add(d)
-		},
+		Log:   slog.New(slog.NewTextHandler(&f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Start: t0,
 	}
 	return f
 }
@@ -94,8 +86,13 @@ func (f *cmdFixture) modesShown() []domain.CommandMode {
 	return m
 }
 
-func presses(cmds ...domain.Command) chan domain.Command {
-	c := make(chan domain.Command, len(cmds))
+// at is a command that arrived ms milliseconds after the first press (t0).
+func at(cmd domain.Command, ms int) domain.Press {
+	return domain.Press{Cmd: cmd, At: t0.Add(time.Duration(ms) * time.Millisecond)}
+}
+
+func presses(cmds ...domain.Press) chan domain.Press {
+	c := make(chan domain.Press, len(cmds))
 	for _, x := range cmds {
 		c <- x
 	}
@@ -104,10 +101,10 @@ func presses(cmds ...domain.Command) chan domain.Command {
 
 func TestCommandTogglesThenFinishes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// start 0; toggle at 100 and 450; finish at 900.
-		f := newCmdFixture(t, 0, 100, 450, 900)
+		// first press at 0; toggles at 100 and 450; finish at 900.
+		f := newCmdFixture(t)
 		f.expectFinish(domain.ModeDesktop, nil)
-		cmds := presses(domain.CommandPress, domain.CommandPress, domain.CommandPress)
+		cmds := presses(at(domain.CommandPress, 100), at(domain.CommandPress, 450), at(domain.CommandPress, 900))
 
 		require.NoError(t, f.s.Run(context.Background(), cmds))
 
@@ -123,20 +120,20 @@ func TestCommandTogglesThenFinishes(t *testing.T) {
 
 func TestCommandFinishSavesAndSubmitsFinishedMode(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := newCmdFixture(t, 0, 100, 700)
+		f := newCmdFixture(t)
 		f.expectFinish(domain.ModeHeadless, nil)
 
-		require.NoError(t, f.s.Run(context.Background(), presses(domain.CommandPress, domain.CommandPress)))
+		require.NoError(t, f.s.Run(context.Background(), presses(at(domain.CommandPress, 100), at(domain.CommandPress, 700))))
 		assert.Equal(t, []string{"save", "stop", "submit"}, f.events)
 	})
 }
 
 func TestCommandSubmitFailureKeepsSavedMode(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := newCmdFixture(t, 0, 100, 700)
+		f := newCmdFixture(t)
 		f.expectFinish(domain.ModeHeadless, domain.ErrCommandUnavailable)
 
-		err := f.s.Run(context.Background(), presses(domain.CommandPress, domain.CommandPress))
+		err := f.s.Run(context.Background(), presses(at(domain.CommandPress, 100), at(domain.CommandPress, 700)))
 
 		require.ErrorIs(t, err, domain.ErrCommandUnavailable)
 		assert.Equal(t, []string{"save", "stop", "submit"}, f.events)
@@ -148,7 +145,7 @@ func TestCommandSubmitFailureKeepsSavedMode(t *testing.T) {
 
 func TestCommandNeverTypesOrCopies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := newCmdFixture(t, 0, 700)
+		f := newCmdFixture(t)
 		f.modes.EXPECT().Save(domain.ModeDesktop).Return(nil).Once()
 		f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
 		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "ouvre firefox").Return(nil).Once()
@@ -162,17 +159,17 @@ func TestCommandNeverTypesOrCopies(t *testing.T) {
 		f.s.Live = portsmocks.NewMockLiveSink(t)
 		f.s.TrailingSpace = true
 
-		require.NoError(t, f.s.Run(context.Background(), presses(domain.CommandPress)))
+		require.NoError(t, f.s.Run(context.Background(), presses(at(domain.CommandPress, 700))))
 		// Sink and Fallback are mocks without expectations: a call would have failed.
 	})
 }
 
 func TestCommandCancelMidCycle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := newCmdFixture(t, 0, 100)
+		f := newCmdFixture(t)
 		f.rec.EXPECT().Cancel().Return().Once()
 
-		err := f.s.Run(context.Background(), presses(domain.CommandPress, domain.CommandCancel))
+		err := f.s.Run(context.Background(), presses(at(domain.CommandPress, 100), at(domain.CommandCancel, 150)))
 
 		require.ErrorIs(t, err, domain.ErrCanceled)
 		assert.Equal(t, []domain.CommandMode{domain.ModeDesktop, domain.ModeHeadless}, f.modesShown())
@@ -182,10 +179,10 @@ func TestCommandCancelMidCycle(t *testing.T) {
 
 func TestCommandIgnoresToggle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := newCmdFixture(t, 0, 700)
+		f := newCmdFixture(t)
 		f.expectFinish(domain.ModeDesktop, nil)
 
-		require.NoError(t, f.s.Run(context.Background(), presses(domain.CommandToggle, domain.CommandPress)))
+		require.NoError(t, f.s.Run(context.Background(), presses(at(domain.CommandToggle, 50), at(domain.CommandPress, 700))))
 
 		assert.Equal(t, []domain.CommandMode{domain.ModeDesktop}, f.modesShown(), "pill unchanged")
 		assert.Contains(t, f.logs.String(), "toggle ignored")
@@ -194,13 +191,13 @@ func TestCommandIgnoresToggle(t *testing.T) {
 
 func TestCommandSaveErrorIsLoggedNotFatal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := newCmdFixture(t, 0, 700)
+		f := newCmdFixture(t)
 		f.modes.EXPECT().Save(domain.ModeDesktop).Return(errors.New("disk full")).Once()
 		f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("salut", nil).Once()
 		f.command.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "salut").Return(nil).Once()
 
-		require.NoError(t, f.s.Run(context.Background(), presses(domain.CommandPress)))
+		require.NoError(t, f.s.Run(context.Background(), presses(at(domain.CommandPress, 700))))
 		assert.Contains(t, f.logs.String(), "disk full")
 	})
 }
@@ -211,11 +208,58 @@ func TestDictationIgnoresCommandPress(t *testing.T) {
 		f.rec.EXPECT().Stop().Return(f.audio(), nil).Once()
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("ouvre firefox", nil).Once()
 		f.sink.EXPECT().Insert(mock.Anything, "ouvre firefox").Return(nil).Once()
-		cmds := make(chan domain.Command, 2)
-		cmds <- domain.CommandPress
-		cmds <- domain.CommandToggle
+		cmds := make(chan domain.Press, 2)
+		cmds <- domain.Press{Cmd: domain.CommandPress}
+		cmds <- domain.Press{Cmd: domain.CommandToggle}
 
 		require.NoError(t, f.s.Run(context.Background(), cmds))
 		assert.Equal(t, []domain.Phase{domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseDone}, f.phases)
+	})
+}
+
+// A press that arrived 500 ms after the first press finishes the command even
+// when the session consumes it much later (provider and recorder startup).
+func TestCommandLateConsumptionStillFinishes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCmdFixture(t)
+		f.expectFinish(domain.ModeDesktop, nil)
+		time.Sleep(10 * time.Second) // the session starts long after t0
+
+		require.NoError(t, f.s.Run(context.Background(), presses(at(domain.CommandPress, 500))))
+
+		assert.Equal(t, []string{"save", "stop", "submit"}, f.events)
+		assert.Equal(t, []domain.CommandMode{domain.ModeDesktop}, f.modesShown())
+	})
+}
+
+// Presses buffered during startup are classified by their arrival times, not
+// by when they are consumed: 100 ms, then 600 ms later, is toggle then finish.
+func TestCommandBufferedPressesUseArrivalTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCmdFixture(t)
+		f.expectFinish(domain.ModeHeadless, nil)
+		time.Sleep(10 * time.Second)
+
+		cmds := presses(at(domain.CommandPress, 100), at(domain.CommandPress, 700))
+		require.NoError(t, f.s.Run(context.Background(), cmds))
+
+		assert.Equal(t, []string{"save", "stop", "submit"}, f.events)
+		assert.Equal(t, []domain.CommandMode{domain.ModeDesktop, domain.ModeHeadless}, f.modesShown())
+	})
+}
+
+// Without Start, the cycle starts at Run.
+func TestCommandZeroStartUsesRunStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCmdFixture(t)
+		f.s.Start = time.Time{}
+		f.expectFinish(domain.ModeHeadless, nil)
+		now := time.Now()
+
+		cmds := presses(
+			domain.Press{Cmd: domain.CommandPress, At: now.Add(100 * time.Millisecond)},
+			domain.Press{Cmd: domain.CommandPress, At: now.Add(700 * time.Millisecond)})
+		require.NoError(t, f.s.Run(context.Background(), cmds))
+		assert.Equal(t, []string{"save", "stop", "submit"}, f.events)
 	})
 }

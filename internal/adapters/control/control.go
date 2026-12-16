@@ -49,8 +49,21 @@ func DefaultPaths() Paths {
 type Server struct {
 	lock *os.File
 	ln   net.Listener
-	cmds chan domain.Command
-	path string
+	cmds chan domain.Press
+	// pending holds accepted connections, in accept order, with their
+	// arrival time. One goroutine drains it, so presses keep their order.
+	pending chan accepted
+	path    string
+}
+
+type accepted struct {
+	conn net.Conn
+	at   time.Time
+}
+
+func newServer(lock *os.File, ln net.Listener, path string) *Server {
+	return &Server{lock: lock, ln: ln, path: path,
+		cmds: make(chan domain.Press, queueSize), pending: make(chan accepted, queueSize)}
 }
 
 // Listen takes the instance lock. ok is false when another instance holds
@@ -73,29 +86,56 @@ func Listen(p Paths) (s *Server, ok bool, err error) {
 		f.Close()
 		return nil, false, err
 	}
-	s = &Server{lock: f, ln: ln, cmds: make(chan domain.Command, queueSize), path: p.Socket}
-	go s.serve()
+	s = newServer(f, ln, p.Socket)
+	go s.accept()
+	go s.drain()
 	return s, true, nil
 }
 
 // Commands delivers received commands.
-func (s *Server) Commands() <-chan domain.Command { return s.cmds }
+// Each carries the time its connection was accepted.
+func (s *Server) Commands() <-chan domain.Press { return s.cmds }
 
-// serve reads each command in the accept loop, so commands keep the order
-// of their connections. A slow client holds the loop for at most readTimeout.
-func (s *Server) serve() {
+// accept only accepts and stamps: the arrival time is taken before anything
+// can wait, so a slow earlier connection does not delay it. When pending is
+// full the connection gets "busy" at once.
+func (s *Server) accept() {
+	defer close(s.pending)
 	for {
 		c, err := s.ln.Accept()
 		if err != nil {
 			return
 		}
-		s.handle(c)
+		s.enqueue(c)
 	}
 }
 
-// handle reads one command line, queues it and replies. When the queue stays
-// full for pushTimeout it replies "busy": a press is never dropped silently.
-func (s *Server) handle(c net.Conn) {
+// enqueue stamps the arrival time and queues the connection for drain.
+func (s *Server) enqueue(c net.Conn) {
+	at := time.Now()
+	select {
+	case s.pending <- accepted{conn: c, at: at}:
+	default:
+		go func() {
+			defer c.Close()
+			_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+			_, _ = c.Write([]byte(replyBusy + "\n"))
+		}()
+	}
+}
+
+// drain handles accepted connections one at a time, in order. A slow client
+// holds it for at most readTimeout.
+func (s *Server) drain() {
+	for a := range s.pending {
+		s.handle(a.conn, a.at)
+	}
+}
+
+// handle reads one command line, queues it stamped with at and replies. When
+// the queue stays full for pushTimeout it replies "busy": a press is never
+// dropped silently.
+func (s *Server) handle(c net.Conn, at time.Time) {
 	defer c.Close()
 	_ = c.SetReadDeadline(time.Now().Add(readTimeout))
 	line, _ := bufio.NewReader(c).ReadString('\n')
@@ -105,14 +145,14 @@ func (s *Server) handle(c net.Conn) {
 		_, _ = c.Write([]byte(replyUnknown + "\n"))
 		return
 	}
-	if !s.push(cmd) {
+	if !s.push(domain.Press{Cmd: cmd, At: at}) {
 		_, _ = c.Write([]byte(replyBusy + "\n"))
 		return
 	}
 	_, _ = c.Write([]byte(replyOK + "\n"))
 }
 
-func (s *Server) push(cmd domain.Command) bool {
+func (s *Server) push(cmd domain.Press) bool {
 	select {
 	case s.cmds <- cmd:
 		return true

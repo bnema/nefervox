@@ -79,13 +79,13 @@ func TestLiveSessionFinalAndEmpty(t *testing.T) {
 			defer func() { _ = writer.Close() }()
 			f.rec.EXPECT().PCM().Return(reader)
 			f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
-			cmds := make(chan domain.Command, 1)
+			cmds := make(chan domain.Press, 1)
 			f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, update func(string)) (string, error) {
 				update("a b")
 				_, _ = io.ReadAll(r)
 				return final, nil
 			})
-			go func() { synctest.Wait(); cmds <- domain.CommandToggle }()
+			go func() { synctest.Wait(); cmds <- domain.Press{Cmd: domain.CommandToggle} }()
 			err := f.s.Run(context.Background(), cmds)
 			stats := Stats{
 				StopToFinal: 100 * time.Millisecond, Source: "stream",
@@ -127,7 +127,7 @@ func TestLiveTaintFallback(t *testing.T) {
 				defer func() { _ = writer.Close() }()
 				f.rec.EXPECT().PCM().Return(reader)
 				f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
-				cmds := make(chan domain.Command, 1)
+				cmds := make(chan domain.Press, 1)
 				f.s.Streamer = newStreamer(t, func(_ context.Context, r io.Reader, _ string, u func(string)) (string, error) {
 					u("partial")
 					_, _ = io.ReadAll(r)
@@ -139,7 +139,7 @@ func TestLiveTaintFallback(t *testing.T) {
 						close(changed)
 						synctest.Wait()
 					}
-					cmds <- domain.CommandToggle
+					cmds <- domain.Press{Cmd: domain.CommandToggle}
 				}()
 				f.fb.EXPECT().Insert(mock.Anything, "final").RunAndReturn(func(context.Context, string) error {
 					time.Sleep(100 * time.Millisecond) // asserted in StopToFinal
@@ -193,7 +193,7 @@ func TestLiveCancel(t *testing.T) {
 				defer func() { _ = reader.Close() }() // io.Pipe Close never fails
 				defer func() { _ = writer.Close() }()
 				f.rec.EXPECT().PCM().Return(reader)
-				cmds := make(chan domain.Command, 1)
+				cmds := make(chan domain.Press, 1)
 				if phase == "final" {
 					f.rec.EXPECT().Stop().Run(func() { _ = writer.Close() }).Return(f.audio(), nil)
 				} else {
@@ -207,13 +207,13 @@ func TestLiveCancel(t *testing.T) {
 				go func() {
 					synctest.Wait()
 					if phase == "final" {
-						cmds <- domain.CommandToggle
+						cmds <- domain.Press{Cmd: domain.CommandToggle}
 						synctest.Wait()
 					}
 					if phase == "parent" {
 						cancel()
 					} else {
-						cmds <- domain.CommandCancel
+						cmds <- domain.Press{Cmd: domain.CommandCancel}
 					}
 				}()
 				err := f.s.Run(ctx, cmds)
@@ -267,10 +267,10 @@ func TestLiveEraseBoundScalesWithText(t *testing.T) {
 				})
 				f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 				f.rec.EXPECT().Cancel().Return()
-				cmds := make(chan domain.Command, 1)
+				cmds := make(chan domain.Press, 1)
 				go func() {
 					synctest.Wait()
-					cmds <- domain.CommandCancel
+					cmds <- domain.Press{Cmd: domain.CommandCancel}
 				}()
 				err := f.s.Run(context.Background(), cmds)
 				require.Equal(t, tc.want, eraseFor, "erase bound for %d runes at %v delay", tc.runes, tc.delay)
@@ -390,8 +390,8 @@ func TestLiveCleanupErrorsJoinedOnCancel(t *testing.T) {
 		})
 		f.rec.EXPECT().PCM().Return(strings.NewReader(""))
 		f.rec.EXPECT().Cancel().Return()
-		cmds := make(chan domain.Command, 1)
-		cmds <- domain.CommandCancel
+		cmds := make(chan domain.Press, 1)
+		cmds <- domain.Press{Cmd: domain.CommandCancel}
 		err := f.s.Run(context.Background(), cmds)
 		require.ErrorIs(t, err, domain.ErrCanceled)
 		require.ErrorIs(t, err, eraseErr)
@@ -420,7 +420,7 @@ func TestLiveFallbackCancel(t *testing.T) {
 			cmds := toggled()
 			f.fb.EXPECT().Insert(mock.Anything, "final").RunAndReturn(func(ctx context.Context, _ string) error {
 				time.Sleep(100 * time.Millisecond) // asserted in StopToFinal
-				cmds <- domain.CommandCancel
+				cmds <- domain.Press{Cmd: domain.CommandCancel}
 				if blocking {
 					<-ctx.Done()
 					return ctx.Err()
