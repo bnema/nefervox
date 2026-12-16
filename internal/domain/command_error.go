@@ -28,7 +28,7 @@ func WithCommandLoginProvider(err error, provider string) error {
 		return err
 	}
 	switch provider {
-	case "chatgpt", "anthropic":
+	case "chatgpt", "anthropic", "openai":
 		return &commandLoginError{error: err, provider: provider}
 	default:
 		return err
