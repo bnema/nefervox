@@ -64,7 +64,9 @@ A control round trip takes about 0.02 ms and a 1280×800 screenshot about 24 ms
 in the reference measurements; Headless sessions here are 1024×640. Model
 turns typically dominate at 1–5 s. The session starts while the first turn
 streams, and each validated tool call runs as soon as it is complete. The
-planner checks text with `read_document` before using `look` for an image.
+planner asks the model to check the document text first and use a screenshot
+only when needed. Document contents returned by `read_document` and screenshots
+requested through `look` are sent to the configured model provider.
 
 The command log in `~/.local/state/nefervox/nefervox.log` records `turns`,
 `actions`, `shots`, `open_ms`, `first_action_ms`, `total_ms`, and `err`, not the
