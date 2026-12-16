@@ -26,6 +26,10 @@ packages:
       FocusWatch:
       ModeStore:
       CommandSink:
+      Planner:
+      PlanConversation:
+      Workspaces:
+      Workspace:
   bnema.dev/nefervox/internal/adapters/sink/vkbd:
     config:
       dir: internal/mocks/vkbd
@@ -43,3 +47,4 @@ packages:
       Authenticator:
       Transcriber:
       StreamTranscriber:
+      Chat:

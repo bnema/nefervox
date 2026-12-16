@@ -113,3 +113,39 @@ type ModeStore interface {
 type CommandSink interface {
 	Submit(ctx context.Context, mode domain.CommandMode, text string) error
 }
+
+// Planner asks a chat model for actions. Check and Begin make no network call.
+type Planner interface {
+	// Check reports a provider without tool calls (wraps domain.ErrCapabilityMissing) or without a usable login; vision says whether images are supported.
+	Check() (vision bool, err error)
+	Begin(text string, vision bool) PlanConversation
+}
+
+// PlanConversation is one command's conversation, used from one goroutine.
+type PlanConversation interface {
+	// Turn sends the queued tool results and streams one model turn. act runs on
+	// the calling goroutine for every complete tool call, in order, as soon as it is
+	// assembled; its result is queued for the next Turn. calls is the number of calls
+	// passed to act. When err != nil and calls == 0, the queued results stay queued
+	// and Turn may be called again. Transient provider errors wrap domain.ErrModelTransient.
+	Turn(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (calls int, err error)
+}
+
+// Workspaces opens isolated headless workspaces.
+type Workspaces interface {
+	// Check finds the programs a workspace needs without starting anything.
+	Check() error
+	// Open starts an isolated session with the editor ready; it verifies the session capabilities (capture too when vision) and closes the session on any failure.
+	Open(ctx context.Context, vision bool) (Workspace, error)
+}
+
+// Workspace is one isolated session with the document editor. Errors wrap
+// domain.ErrSessionLost, ErrActionFailed or ErrActionUncertain, or are the context error.
+type Workspace interface {
+	Type(ctx context.Context, text string) (domain.Observation, error)
+	Key(ctx context.Context, key string) (domain.Observation, error)
+	Document(ctx context.Context) (string, error) // saves, then reads at most 64 KiB
+	Look(ctx context.Context) ([]byte, error)     // PNG
+	Keep(ctx context.Context) (string, error)     // saves document.txt and screen.png in a new result dir; returns it
+	Close() error                                 // idempotent; removes the session even after loss
+}
