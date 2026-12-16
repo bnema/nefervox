@@ -76,11 +76,6 @@ type Overlay interface {
 	Close() error
 }
 
-// CredentialSource supplies a fresh token, refreshing it when needed.
-type CredentialSource interface {
-	Credential(ctx context.Context) (domain.Credential, error)
-}
-
 // CredentialStore persists provider credentials. Get returns
 // domain.ErrNotLoggedIn when the provider has none.
 type CredentialStore interface {

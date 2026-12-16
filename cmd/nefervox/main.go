@@ -90,7 +90,7 @@ func run(log *slog.Logger, args []string) error {
 		if len(args) < 2 {
 			return errors.New("usage: nefervox transcribe FILE.wav")
 		}
-		return transcribeFile(cfg, args[1])
+		return transcribeFile(log, cfg, args[1])
 	case "type":
 		if len(args) < 2 {
 			return errors.New("usage: nefervox type TEXT")
@@ -107,7 +107,7 @@ func run(log *slog.Logger, args []string) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		return p.Login(deps(cfg)).Login(ctx)
+		return p.Login(deps(cfg, log)).Login(ctx)
 	case "logout":
 		if len(args) < 2 {
 			return errors.New("usage: nefervox logout PROVIDER")
@@ -169,7 +169,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 	}()
 	// Fail early on a bad provider or a missing login, before the
 	// microphone opens. The compositor started us: show why on screen.
-	tr, err := transcriber(cfg)
+	tr, err := transcriber(cfg, log)
 	if err != nil {
 		overlay.Show(domain.View{Phase: domain.PhaseError, Message: err.Error()})
 		select {
@@ -235,12 +235,12 @@ func runSession(ctx context.Context, log *slog.Logger, cfg *config.Config, s *co
 	return err
 }
 
-func transcribeFile(cfg *config.Config, path string) error {
+func transcribeFile(log *slog.Logger, cfg *config.Config, path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	tr, err := transcriber(cfg)
+	tr, err := transcriber(cfg, log)
 	if err != nil {
 		return err
 	}
@@ -264,16 +264,16 @@ func fileStore() ports.CredentialStore {
 	return &aibridge.CredentialStore{Inner: aibridge.NewFileStore(aibridge.DefaultPath())}
 }
 
-func deps(cfg *config.Config) stt.Deps {
-	return stt.Deps{Config: cfg, Store: fileStore(), In: os.Stdin, Out: os.Stderr, OpenBrowser: openBrowser}
+func deps(cfg *config.Config, log *slog.Logger) stt.Deps {
+	return stt.Deps{Config: cfg, Store: fileStore(), In: os.Stdin, Out: os.Stderr, OpenBrowser: openBrowser, Log: log}
 }
 
-func transcriber(cfg *config.Config) (ports.Transcriber, error) {
+func transcriber(cfg *config.Config, log *slog.Logger) (ports.Transcriber, error) {
 	p, err := stt.Lookup(cfg.Provider)
 	if err != nil {
 		return nil, err
 	}
-	return p.New(deps(cfg))
+	return p.New(deps(cfg, log))
 }
 
 func listProviders(cfg *config.Config) error {

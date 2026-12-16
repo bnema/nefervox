@@ -1,6 +1,7 @@
 package stt
 
 import (
+	"log/slog"
 	"testing"
 
 	"bnema.dev/libnefer/ai"
@@ -97,6 +98,7 @@ func TestAnthropicLoginCheckedOffline(t *testing.T) {
 }
 
 func TestOAuthProvidersUseAIModuleThroughAibridge(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
 	for _, name := range []string{"anthropic", "chatgpt"} {
 		store := portsmocks.NewMockCredentialStore(t)
 		login, ok := Providers[name].Login(Deps{Store: store}).(*aibridge.Authenticator)
@@ -109,7 +111,7 @@ func TestOAuthProvidersUseAIModuleThroughAibridge(t *testing.T) {
 			}
 		}
 		store.EXPECT().Get(name).Return(domain.StoredCredential{OAuth: &domain.OAuthToken{AccessToken: "a"}}, nil).Once()
-		transcriber, err := Providers[name].New(Deps{Store: store})
+		transcriber, err := Providers[name].New(Deps{Store: store, Log: logger})
 		require.NoError(t, err, name)
 		tr, ok := transcriber.(*aibridge.StreamingTranscriber)
 		require.True(t, ok, name)
@@ -126,6 +128,7 @@ func TestOAuthProvidersUseAIModuleThroughAibridge(t *testing.T) {
 		source, ok := src.(*oauth.Source)
 		if assert.True(t, ok, name) {
 			assert.Equal(t, "nefervox", source.AppName)
+			assert.Same(t, logger, source.Log)
 			assert.Equal(t, aibridge.AIProvider(name), source.Provider)
 		}
 	}

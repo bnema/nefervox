@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,11 +33,8 @@ const (
 )
 
 var (
-	_ ports.Transcriber       = (*Transcriber)(nil)
-	_ ports.StreamTranscriber = (*StreamTranscriber)(nil)
-	_ ports.CredentialSource  = (*CredentialSource)(nil)
-	_ ports.CredentialStore   = (*CredentialStore)(nil)
-	_ ports.Authenticator     = (*Authenticator)(nil)
+	_ ports.CredentialStore = (*CredentialStore)(nil)
+	_ ports.Authenticator   = (*Authenticator)(nil)
 )
 
 // mappedError keeps the ai error text and matches both the ai cause and the
@@ -107,33 +105,6 @@ func MapErrorFor(err error, cli string) error {
 	return err
 }
 
-// Audio converts a recording to the ai type.
-func Audio(a domain.Audio) ai.Audio {
-	return ai.Audio{Data: a.Data, Filename: a.Filename, MIMEType: a.MIMEType, Duration: a.Duration}
-}
-
-// Transcriber implements ports.Transcriber over an ai.Transcriber.
-type Transcriber struct {
-	Inner   ai.Transcriber
-	CLIName string // see MapErrorFor
-}
-
-func (t *Transcriber) Transcribe(ctx context.Context, audio domain.Audio, language string) (string, error) {
-	text, err := t.Inner.Transcribe(ctx, Audio(audio), language)
-	return text, MapErrorFor(err, t.CLIName)
-}
-
-// StreamTranscriber implements ports.StreamTranscriber over an ai.StreamTranscriber.
-type StreamTranscriber struct {
-	Inner   ai.StreamTranscriber
-	CLIName string // see MapErrorFor
-}
-
-func (t *StreamTranscriber) Stream(ctx context.Context, pcm io.Reader, language string, update func(text string)) (string, error) {
-	text, err := t.Inner.Stream(ctx, pcm, language, update)
-	return text, MapErrorFor(err, t.CLIName)
-}
-
 // StreamingTranscriber is a provider that transcribes a finished recording
 // and live PCM; it implements both ports.
 type StreamingTranscriber struct {
@@ -150,25 +121,14 @@ var (
 )
 
 func (t *StreamingTranscriber) Transcribe(ctx context.Context, audio domain.Audio, language string) (string, error) {
-	return (&Transcriber{Inner: t.Inner, CLIName: t.CLIName}).Transcribe(ctx, audio, language)
+	in := ai.Audio{Data: audio.Data, Filename: audio.Filename, MIMEType: audio.MIMEType, Duration: audio.Duration}
+	text, err := t.Inner.Transcribe(ctx, in, language)
+	return text, MapErrorFor(err, t.CLIName)
 }
 
 func (t *StreamingTranscriber) Stream(ctx context.Context, pcm io.Reader, language string, update func(text string)) (string, error) {
-	return (&StreamTranscriber{Inner: t.Inner, CLIName: t.CLIName}).Stream(ctx, pcm, language, update)
-}
-
-// CredentialSource implements ports.CredentialSource over an ai.CredentialSource.
-type CredentialSource struct {
-	Inner   ai.CredentialSource
-	CLIName string // see MapErrorFor
-}
-
-func (s *CredentialSource) Credential(ctx context.Context) (domain.Credential, error) {
-	c, err := s.Inner.Credential(ctx)
-	if err != nil {
-		return domain.Credential{}, MapErrorFor(err, s.CLIName)
-	}
-	return domain.Credential{AccessToken: c.AccessToken, AccountID: c.AccountID}, nil
+	text, err := t.Inner.Stream(ctx, pcm, language, update)
+	return text, MapErrorFor(err, t.CLIName)
 }
 
 // Authenticator implements ports.Authenticator over an ai.Authenticator.
@@ -257,12 +217,14 @@ func oauthClient(p ai.Provider) (oauth.Client, error) {
 
 // NewSource builds the OAuth credential source of ai.Claude or ai.ChatGPT.
 // Share one per provider and store.
-func NewSource(store ai.CredentialStore, p ai.Provider) (*oauth.Source, error) {
+//
+// log receives refresh failures (never secrets); nil means slog.Default.
+func NewSource(store ai.CredentialStore, p ai.Provider, log *slog.Logger) (*oauth.Source, error) {
 	c, err := oauthClient(p)
 	if err != nil {
 		return nil, err
 	}
-	return &oauth.Source{Store: store, Provider: p, Client: c, AppName: AppName}, nil
+	return &oauth.Source{Store: store, Provider: p, Client: c, AppName: AppName, Log: log}, nil
 }
 
 // NewLogin builds the browser login of ai.Claude or ai.ChatGPT.

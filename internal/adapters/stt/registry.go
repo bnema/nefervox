@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -30,6 +31,8 @@ type Deps struct {
 	In          io.Reader
 	Out         io.Writer
 	OpenBrowser func(url string) error
+	// Log receives provider diagnostics such as token refresh failures; nil means slog.Default.
+	Log *slog.Logger
 }
 
 // Provider is one speech-to-text service.
@@ -76,7 +79,7 @@ func oauthProvider(name, kind string, p ai.Provider, transcriber func(ai.Credent
 	return Provider{
 		LoginKind: kind,
 		New: func(d Deps) (ports.Transcriber, error) {
-			src, err := aibridge.NewSource(&aibridge.AIStore{Inner: d.Store}, p)
+			src, err := aibridge.NewSource(&aibridge.AIStore{Inner: d.Store}, p, d.Log)
 			if err != nil {
 				return nil, err
 			}

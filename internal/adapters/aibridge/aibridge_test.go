@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,57 +71,6 @@ func TestMapErrorTypedStillReachable(t *testing.T) {
 	assert.Equal(t, "c", he.Code)
 }
 
-func TestAudio(t *testing.T) {
-	in := domain.Audio{Data: []byte{1, 2, 3}, Filename: "a.wav", MIMEType: "audio/wav", Duration: 3 * time.Second}
-	assert.Equal(t, ai.Audio{Data: []byte{1, 2, 3}, Filename: "a.wav", MIMEType: "audio/wav", Duration: 3 * time.Second}, Audio(in))
-}
-
-func TestTranscriber(t *testing.T) {
-	inner := aimocks.NewMockTranscriber(t)
-	in := domain.Audio{Data: []byte{9}, Filename: "f.wav", MIMEType: "audio/wav", Duration: time.Second}
-	inner.EXPECT().Transcribe(mock.Anything, ai.Audio{Data: []byte{9}, Filename: "f.wav", MIMEType: "audio/wav", Duration: time.Second}, "fr").Return("bonjour", nil).Once()
-	text, err := (&Transcriber{Inner: inner}).Transcribe(context.Background(), in, "fr")
-	require.NoError(t, err)
-	assert.Equal(t, "bonjour", text)
-
-	inner.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("", ai.ErrLoginExpired).Once()
-	_, err = (&Transcriber{Inner: inner}).Transcribe(context.Background(), in, "")
-	assert.ErrorIs(t, err, domain.ErrUnauthorized)
-}
-
-func TestStreamTranscriber(t *testing.T) {
-	inner := aimocks.NewMockStreamTranscriber(t)
-	pcm := strings.NewReader("pcm")
-	var got []string
-	inner.EXPECT().Stream(mock.Anything, pcm, "en", mock.Anything).RunAndReturn(
-		func(_ context.Context, _ io.Reader, _ string, update func(string)) (string, error) {
-			update("hel")
-			update("hello")
-			return "hello", nil
-		}).Once()
-	text, err := (&StreamTranscriber{Inner: inner}).Stream(context.Background(), pcm, "en", func(s string) { got = append(got, s) })
-	require.NoError(t, err)
-	assert.Equal(t, "hello", text)
-	assert.Equal(t, []string{"hel", "hello"}, got)
-
-	inner.EXPECT().Stream(mock.Anything, mock.Anything, "", mock.Anything).Return("", &ai.HTTPError{Status: 401}).Once()
-	_, err = (&StreamTranscriber{Inner: inner}).Stream(context.Background(), pcm, "", nil)
-	assert.ErrorIs(t, err, domain.ErrUnauthorized)
-}
-
-func TestCredentialSource(t *testing.T) {
-	inner := aimocks.NewMockCredentialSource(t)
-	inner.EXPECT().Credential(mock.Anything).Return(ai.Credential{Provider: ai.ChatGPT, AccessToken: "tok", AccountID: "acc"}, nil).Once()
-	c, err := (&CredentialSource{Inner: inner}).Credential(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, domain.Credential{AccessToken: "tok", AccountID: "acc"}, c)
-
-	inner.EXPECT().Credential(mock.Anything).Return(ai.Credential{}, ai.ErrNotLoggedIn).Once()
-	c, err = (&CredentialSource{Inner: inner}).Credential(context.Background())
-	assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
-	assert.Equal(t, domain.Credential{}, c)
-}
-
 func TestAuthenticator(t *testing.T) {
 	inner := aimocks.NewMockAuthenticator(t)
 	inner.EXPECT().Login(mock.Anything).Return(nil).Once()
@@ -158,7 +108,9 @@ func TestCredentialStoreMapping(t *testing.T) {
 func TestNewSourceAndLogin(t *testing.T) {
 	store := aimocks.NewMockCredentialStore(t)
 	for _, p := range []ai.Provider{ai.Claude, ai.ChatGPT} {
-		src, err := NewSource(store, p)
+		logger := slog.New(slog.DiscardHandler)
+		src, err := NewSource(store, p, logger)
+		assert.Same(t, logger, src.Log)
 		require.NoError(t, err)
 		assert.Equal(t, "nefervox", src.AppName)
 		assert.Equal(t, p, src.Provider)
@@ -167,7 +119,7 @@ func TestNewSourceAndLogin(t *testing.T) {
 		assert.Equal(t, "nefervox", login.AppName)
 		assert.Equal(t, p, login.Provider)
 	}
-	_, err := NewSource(store, "openai")
+	_, err := NewSource(store, "openai", nil)
 	assert.ErrorIs(t, err, ErrUnknownProvider)
 	_, err = NewLogin(store, "openai", nil, io.Discard)
 	assert.ErrorIs(t, err, ErrUnknownProvider)
@@ -224,10 +176,8 @@ func TestLoginHintUsesCLIName(t *testing.T) {
 		{"anthropic", "unauthorized: not logged in: run nefervox login anthropic"},
 		{"chatgpt", "unauthorized: not logged in: run nefervox login chatgpt"},
 	} {
-		src := aimocks.NewMockCredentialSource(t)
 		// What oauth.Source returns for ai.Claude is "run nefervox login claude".
-		src.EXPECT().Credential(mock.Anything).Return(ai.Credential{}, fmt.Errorf("%w: run nefervox login claude", ai.ErrNotLoggedIn)).Once()
-		_, err := (&CredentialSource{Inner: src, CLIName: tt.cli}).Credential(context.Background())
+		err := MapErrorFor(fmt.Errorf("%w: run nefervox login claude", ai.ErrNotLoggedIn), tt.cli)
 		assert.EqualError(t, err, tt.want)
 		assert.ErrorIs(t, err, domain.ErrNotLoggedIn)
 		assert.ErrorIs(t, err, domain.ErrUnauthorized)
@@ -248,6 +198,35 @@ func TestExpiredHintUsesCLIName(t *testing.T) {
 type bothPorts struct {
 	*aimocks.MockTranscriber
 	*aimocks.MockStreamTranscriber
+}
+
+func TestStreamingTranscriberConvertsAudio(t *testing.T) {
+	inner := &bothPorts{MockTranscriber: aimocks.NewMockTranscriber(t), MockStreamTranscriber: aimocks.NewMockStreamTranscriber(t)}
+	in := domain.Audio{Data: []byte{1, 2, 3}, Filename: "a.wav", MIMEType: "audio/wav", Duration: 3 * time.Second}
+	inner.MockTranscriber.EXPECT().Transcribe(mock.Anything, ai.Audio{Data: []byte{1, 2, 3}, Filename: "a.wav", MIMEType: "audio/wav", Duration: 3 * time.Second}, "fr").Return("bonjour", nil).Once()
+	text, err := (&StreamingTranscriber{Inner: inner}).Transcribe(context.Background(), in, "fr")
+	require.NoError(t, err)
+	assert.Equal(t, "bonjour", text)
+
+	pcm := strings.NewReader("pcm")
+	var got []string
+	inner.MockStreamTranscriber.EXPECT().Stream(mock.Anything, pcm, "en", mock.Anything).RunAndReturn(
+		func(_ context.Context, _ io.Reader, _ string, update func(string)) (string, error) {
+			update("hel")
+			update("hello")
+			return "hello", nil
+		}).Once()
+	text, err = (&StreamingTranscriber{Inner: inner}).Stream(context.Background(), pcm, "en", func(s string) { got = append(got, s) })
+	require.NoError(t, err)
+	assert.Equal(t, "hello", text)
+	assert.Equal(t, []string{"hel", "hello"}, got)
+}
+
+func TestStreamingTranscriberMapsHTTP401(t *testing.T) {
+	inner := &bothPorts{MockTranscriber: aimocks.NewMockTranscriber(t), MockStreamTranscriber: aimocks.NewMockStreamTranscriber(t)}
+	inner.MockStreamTranscriber.EXPECT().Stream(mock.Anything, mock.Anything, "", mock.Anything).Return("", &ai.HTTPError{Status: 401}).Once()
+	_, err := (&StreamingTranscriber{Inner: inner}).Stream(context.Background(), strings.NewReader(""), "", nil)
+	assert.ErrorIs(t, err, domain.ErrUnauthorized)
 }
 
 func TestStreamingTranscriberMapsBothPorts(t *testing.T) {

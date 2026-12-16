@@ -81,13 +81,6 @@ func Normalize(text string) string {
 // ErrUnauthorized reports rejected or missing provider credentials.
 var ErrUnauthorized = errors.New("unauthorized")
 
-// Credential is a bearer token for a speech-to-text provider.
-type Credential struct {
-	AccessToken string
-	// AccountID is the ChatGPT account, sent with ChatGPT requests.
-	AccountID string
-}
-
 // ErrNotLoggedIn reports a provider without stored credentials.
 var ErrNotLoggedIn = fmt.Errorf("%w: not logged in", ErrUnauthorized)
 
@@ -98,12 +91,6 @@ type OAuthToken struct {
 	Expiry       time.Time `json:"expiry,omitzero"`
 	IDToken      string    `json:"id_token,omitempty"`
 	AccountID    string    `json:"account_id,omitempty"`
-}
-
-// Expired reports whether the token is past expiry, with a one minute
-// margin. A zero expiry never expires.
-func (t OAuthToken) Expired(now time.Time) bool {
-	return !t.Expiry.IsZero() && now.After(t.Expiry.Add(-time.Minute))
 }
 
 // StoredCredential is what a login saves for one provider: an API key or

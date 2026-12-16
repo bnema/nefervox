@@ -20,7 +20,6 @@ packages:
       LiveSink:
       LiveText:
       Overlay:
-      CredentialSource:
       CredentialStore:
       Authenticator:
       FocusWatcher:
@@ -40,7 +39,6 @@ packages:
       pkgname: aimocks
       filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
     interfaces:
-      CredentialSource:
       CredentialStore:
       Authenticator:
       Transcriber:
