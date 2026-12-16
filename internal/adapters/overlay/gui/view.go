@@ -64,6 +64,7 @@ const (
 	cssWave  = "display:flex;flex-direction:row;align-items:center;gap:3px;height:22px"
 	cssTime  = "color:rgba(242,242,242,0.7);font-size:13px;width:34px;text-align:right"
 	cssLabel = "color:#f2f2f2"
+	cssMode  = "color:#f2f2f2;font-size:13px;font-weight:600;width:64px"
 	cssError = "color:#ff8a80"
 )
 
@@ -83,6 +84,9 @@ func view(f *nefergui.Frame, m *model, now time.Time) {
 	case domain.PhaseRecording:
 		// A slow red pulse says "listening" even in silence.
 		pill.Box(nefergui.Key("dot"), nefergui.Inline(cssDot("#ff4d4f", 0.65+0.35*math.Cos(t*math.Pi))))
+		if label := modeLabel(m.v.Mode); label != "" {
+			pill.Text(label, nefergui.Key("mode"), nefergui.Inline(cssMode))
+		}
 		wave := pill.Row(nefergui.Key("wave"), nefergui.Inline(cssWave))
 		for i, l := range m.levels {
 			wave.Box(nefergui.Key(barKeys[i]), nefergui.Inline(cssBar(3+math.Pow(l, 1.6)*19)))
@@ -103,6 +107,17 @@ func view(f *nefergui.Frame, m *model, now time.Time) {
 	default:
 		pill.Text(" ", nefergui.Key("label"))
 	}
+}
+
+// modeLabel is the pill label of a command mode; dictation has none.
+func modeLabel(m domain.CommandMode) string {
+	switch m {
+	case domain.ModeDesktop:
+		return "Desktop"
+	case domain.ModeHeadless:
+		return "Headless"
+	}
+	return ""
 }
 
 func oneLine(s string) string {

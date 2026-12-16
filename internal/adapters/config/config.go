@@ -3,6 +3,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"time"
 
@@ -36,7 +37,37 @@ type Config struct {
 	TrailingSpace bool `kv:"trailing-space"`
 	// Position is the overlay edge: bottom or top.
 	Position string `kv:"overlay.position" oneof:"bottom|top"`
-	OpenAI   OpenAI
+	// CommandWindowMS is the longest gap in milliseconds between two command
+	// presses that still toggles the mode; a longer gap finishes the command.
+	// Load clamps it to MinCommandWindowMS..MaxCommandWindowMS.
+	CommandWindowMS int `kv:"command_window_ms"`
+	OpenAI          OpenAI
+}
+
+// Bounds and default of CommandWindowMS.
+const (
+	MinCommandWindowMS     = 150
+	MaxCommandWindowMS     = 1500
+	DefaultCommandWindowMS = 400
+)
+
+// CommandWindow is the press window as a duration.
+func (c *Config) CommandWindow() time.Duration {
+	return time.Duration(c.CommandWindowMS) * time.Millisecond
+}
+
+// clampCommandWindow forces CommandWindowMS into range and reports it.
+func (c *Config) clampCommandWindow() []kvconf.Warning {
+	lo, hi := MinCommandWindowMS, MaxCommandWindowMS
+	switch {
+	case c.CommandWindowMS < lo:
+		c.CommandWindowMS = lo
+	case c.CommandWindowMS > hi:
+		c.CommandWindowMS = hi
+	default:
+		return nil
+	}
+	return []kvconf.Warning{{Key: "command_window_ms", Msg: fmt.Sprintf("must be between %d and %d, using %d", lo, hi, c.CommandWindowMS)}}
 }
 
 // OpenAI configures the openai provider (and compatible endpoints).
@@ -58,6 +89,7 @@ func (c *Config) SetDefaults() {
 	c.TypeDelay = 2 * time.Millisecond
 	c.TrailingSpace = true
 	c.Position = "bottom"
+	c.CommandWindowMS = DefaultCommandWindowMS
 }
 
 // Load reads the config file; a missing file gives the defaults.
@@ -71,6 +103,9 @@ func Load() (*Config, []kvconf.Warning, error) {
 		c = &Config{}
 		c.SetDefaults()
 		return c, nil, nil
+	}
+	if c != nil {
+		warns = append(warns, c.clampCommandWindow()...)
 	}
 	return c, warns, err
 }

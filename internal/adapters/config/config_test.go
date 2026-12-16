@@ -48,3 +48,45 @@ func TestLiveDefaultAndOverride(t *testing.T) {
 	require.Empty(t, warnings)
 	require.False(t, cfg.Live)
 }
+
+func TestCommandWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		file  string
+		want  int
+		warns bool
+	}{
+		{"default", "", 400, false},
+		{"in range", "command_window_ms = 700\n", 700, false},
+		{"lower bound", "command_window_ms = 150\n", 150, false},
+		{"upper bound", "command_window_ms = 1500\n", 1500, false},
+		{"below range", "command_window_ms = 50\n", 150, true},
+		{"above range", "command_window_ms = 5000\n", 1500, true},
+		{"negative", "command_window_ms = -1\n", 150, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "nefervox"), 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "nefervox", "config"), []byte(tc.file), 0600))
+			cfg, warns, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.CommandWindowMS)
+			require.Equal(t, time.Duration(tc.want)*time.Millisecond, cfg.CommandWindow())
+			if !tc.warns {
+				require.Empty(t, warns)
+				return
+			}
+			require.Len(t, warns, 1)
+			require.Equal(t, "command_window_ms", warns[0].Key)
+		})
+	}
+}
+
+func TestCommandWindowDefaultWithoutFile(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cfg, warns, err := Load()
+	require.NoError(t, err)
+	require.Empty(t, warns)
+	require.Equal(t, 400*time.Millisecond, cfg.CommandWindow())
+}

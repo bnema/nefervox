@@ -1,0 +1,33 @@
+package gui
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"bnema.dev/nefervox/internal/domain"
+)
+
+func TestModeLabel(t *testing.T) {
+	assert.Equal(t, "Desktop", modeLabel(domain.ModeDesktop))
+	assert.Equal(t, "Headless", modeLabel(domain.ModeHeadless))
+	assert.Empty(t, modeLabel(domain.ModeNone), "dictation shows no label")
+}
+
+// Widths of the recording pill in logical pixels, from the CSS above. The
+// view test checks the sum against surfaceW.
+const (
+	pillPadding  = 2 * 16
+	pillBorder   = 2 * 2
+	pillGap      = 10
+	dotWidth     = 10
+	waveWidth    = bars*4 + (bars-1)*3
+	timeWidth    = 34
+	modeWidth    = 64
+	recordingMax = pillPadding + pillBorder + dotWidth + modeWidth + waveWidth + timeWidth + 4*pillGap
+)
+
+// The recording pill with the widest label must fit the surface.
+func TestRecordingPillFitsSurface(t *testing.T) {
+	assert.LessOrEqual(t, recordingMax, surfaceW)
+}
