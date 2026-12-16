@@ -206,3 +206,25 @@ func TestWorkspaceUncertainSaveDoesNotReuseAcknowledgement(t *testing.T) {
 	require.Empty(t, text)
 	require.Len(t, srv.Requests(), 3) // hello and two distinct F2 requests
 }
+
+func TestWorkspaceKeepReportsPublicationAndCleanupFailures(t *testing.T) {
+	w, srv := testWorkspace(t)
+	scriptSave(srv, w, "note\n")
+	w.capture = false
+	publishErr := errors.New("publication failed")
+	cleanupErr := errors.New("cleanup failed")
+	var staged string
+	dir, err := w.keep(context.Background(), func(from, _ string) error {
+		staged = from
+		require.FileExists(t, filepath.Join(from, "document.txt"))
+		return publishErr
+	}, func(path string) error {
+		require.NotEmpty(t, staged)
+		require.Equal(t, staged, path)
+		return cleanupErr
+	})
+	require.Empty(t, dir)
+	require.ErrorIs(t, err, domain.ErrActionFailed)
+	require.ErrorIs(t, err, publishErr)
+	require.ErrorIs(t, err, cleanupErr)
+}

@@ -111,6 +111,10 @@ func (w *workspace) Look(ctx context.Context) ([]byte, error) {
 }
 
 func (w *workspace) Keep(ctx context.Context) (string, error) {
+	return w.keep(ctx, os.Rename, os.RemoveAll)
+}
+
+func (w *workspace) keep(ctx context.Context, rename func(string, string) error, removeAll func(string) error) (_ string, err error) {
 	if w.resultDirErr != nil {
 		return "", w.resultDirErr
 	}
@@ -135,7 +139,14 @@ func (w *workspace) Keep(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: stage result: %w", domain.ErrActionFailed, err)
 	}
-	defer os.RemoveAll(staging)
+	published := false
+	defer func() {
+		if !published {
+			if cleanupErr := removeAll(staging); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("%w: remove staged result: %w", domain.ErrActionFailed, cleanupErr))
+			}
+		}
+	}()
 	if err := os.WriteFile(filepath.Join(staging, "document.txt"), []byte(doc), 0o600); err != nil {
 		return "", fmt.Errorf("%w: write document: %w", domain.ErrActionFailed, err)
 	}
@@ -148,9 +159,10 @@ func (w *workspace) Keep(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := os.Rename(staging, dir); err != nil {
+	if err := rename(staging, dir); err != nil {
 		return "", fmt.Errorf("%w: publish result: %w", domain.ErrActionFailed, err)
 	}
+	published = true
 	return dir, nil
 }
 
