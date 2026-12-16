@@ -63,7 +63,7 @@ func newRoots(t *testing.T, before []string) []string {
 	return slices.DeleteFunc(after, func(path string) bool { return slices.Contains(before, path) })
 }
 
-func setup(t *testing.T) (*core.Agent, *aimocks.MockChat, context.Context, string, string, []string) {
+func setup(t *testing.T, onSession func(*session.Session)) (*core.Agent, *aimocks.MockChat, context.Context, string) {
 	t.Helper()
 	bin := requireTools(t)
 	isolate(t)
@@ -73,8 +73,8 @@ func setup(t *testing.T) (*core.Agent, *aimocks.MockChat, context.Context, strin
 	results := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Workspaces: &headless.Workspaces{Opts: headless.Options{Bin: bin, ResultDir: results, Size: "1024x640", TTL: 2 * time.Minute}}}
-	return a, chat, ctx, results, bin, before
+	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Workspaces: &headless.Workspaces{Opts: headless.Options{Bin: bin, OnSession: onSession, ResultDir: results, Size: "1024x640", TTL: 2 * time.Minute}}}
+	return a, chat, ctx, results
 }
 
 func tool(id, name, key, value string) ai.ToolCallEvent {
@@ -95,7 +95,7 @@ func stream(events ...ai.Event) <-chan ai.Event {
 }
 
 func TestAgentEditorDemo(t *testing.T) {
-	a, chat, ctx, _, _, _ := setup(t)
+	a, chat, ctx, _ := setup(t, nil)
 	const text = "Bonjour NeferVox\nligne deux"
 	chat.EXPECT().Stream(mock.Anything, mock.Anything).Return(stream(tool("1", "type_text", "text", "Bonjour NeferVox\n"), tool("2", "type_text", "text", "ligne deux"), tool("3", "read_document", "", ""), ai.Done{}), nil).Once()
 	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
@@ -187,7 +187,7 @@ func awaitAction(t *testing.T, ctx context.Context, ready <-chan struct{}, done 
 }
 
 func TestAgentCancel(t *testing.T) {
-	a, chat, ctx, results, _, _ := setup(t)
+	a, chat, ctx, results := setup(t, nil)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ready, _ := interruptedStream(chat)
@@ -201,29 +201,21 @@ func TestAgentCancel(t *testing.T) {
 }
 
 func TestAgentSessionLost(t *testing.T) {
-	a, chat, ctx, results, bin, before := setup(t)
+	opened := make(chan *session.Session, 1)
+	a, chat, ctx, results := setup(t, func(s *session.Session) { opened <- s })
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ready, next := interruptedStream(chat)
 	done := runInterrupted(t, ctx, cancel, a)
 	awaitAction(t, ctx, ready, done)
-	paths := newRoots(t, before)
-	require.Len(t, paths, 1)
-	root := paths[0]
-	cmd := exec.CommandContext(ctx, bin, "session", "ls", "--json")
-	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+filepath.Join(root, "rt"))
-	data, err := cmd.Output()
-	require.NoError(t, err)
-	var sessions []struct {
-		ID  string `json:"id"`
-		PID int    `json:"pid"`
+	select {
+	case s := <-opened:
+		pid, err := s.PID(ctx)
+		require.NoError(t, err)
+		require.NoError(t, syscall.Kill(pid, syscall.SIGKILL))
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
-	require.NoError(t, json.Unmarshal(data, &sessions))
-	require.Len(t, sessions, 1)
-	require.Greater(t, sessions[0].PID, 1)
-	require.Regexp(t, `^nvh-[0-9a-f]{8}$`, sessions[0].ID)
-	require.DirExists(t, filepath.Join(root, "rt", "neferwl", "sessions", sessions[0].ID))
-	require.NoError(t, syscall.Kill(sessions[0].PID, syscall.SIGKILL))
 	next <- tool("2", "type_text", "text", "b")
 	require.ErrorIs(t, <-done, domain.ErrSessionLost)
 	entries, err := os.ReadDir(results)

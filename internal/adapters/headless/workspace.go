@@ -23,6 +23,8 @@ import (
 const editorMark = "nvx-doc"
 
 type Options struct {
+	// OnSession observes a ready session; ownership remains with the workspace.
+	OnSession            func(*session.Session)
 	ResultDirErr         error // Reported by Keep if the result path could not be resolved.
 	Bin, ResultDir, Size string
 	TTL                  time.Duration
@@ -111,6 +113,9 @@ func (w *Workspaces) Open(ctx context.Context, vision bool) (_ ports.Workspace, 
 	ws.resultDirErr = w.Opts.ResultDirErr
 	if err := waitSignal(ctx, fifo, ws.events, "ready", 10*time.Second); err != nil {
 		return nil, fmt.Errorf("headless: waiting for editor: %w", err)
+	}
+	if w.Opts.OnSession != nil {
+		w.Opts.OnSession(s)
 	}
 	return ws, nil
 }
