@@ -24,7 +24,7 @@ var ErrNotRunning = errors.New("no nefervox instance is running")
 
 // ErrBusy means the instance's command queue stayed full, or the request
 // waited too long to be applied before the client gave up.
-var ErrBusy = errors.New("nefervox is busy: command queue full")
+var ErrBusy = errors.New("nefervox is busy")
 
 // ErrRejected means the instance answered, and refused the command.
 var ErrRejected = errors.New("instance rejected the command")
@@ -33,9 +33,14 @@ const (
 	queueSize   = 32
 	readTimeout = 250 * time.Millisecond
 	pushTimeout = 250 * time.Millisecond
-	// exchangeTimeout is how long a client waits for its reply. The server
-	// applies a press only while the client is still waiting (see handle).
+	// exchangeTimeout is the age after which the server no longer applies a
+	// press (see handle).
 	exchangeTimeout = time.Second
+	// clientMargin is how much longer than exchangeTimeout a client waits.
+	// Its deadline starts before the server accepts, and the reply still has
+	// to be written: a press applied at the limit must still be acknowledged.
+	clientMargin  = 250 * time.Millisecond
+	clientTimeout = exchangeTimeout + clientMargin
 	// maxFrame bounds a request or a reply line, newline included.
 	maxFrame = 64
 
@@ -150,11 +155,12 @@ func (s *Server) enqueue(c net.Conn) {
 	select {
 	case s.pending <- accepted{conn: c, at: at}:
 	default:
-		go func() {
+		// mu is held and closed is false, so Close has not started waiting.
+		s.wg.Go(func() {
 			defer c.Close()
 			_ = c.SetWriteDeadline(time.Now().Add(time.Second))
 			_, _ = c.Write([]byte(replyBusy + "\n"))
-		}()
+		})
 	}
 }
 
@@ -350,7 +356,7 @@ func Send(p Paths, cmd domain.Command) error {
 // (timeout, closed connection, partial reply) is wrapped and is not an
 // explicit rejection: the press may or may not have been applied.
 func exchange(c net.Conn, name string) error {
-	_ = c.SetDeadline(time.Now().Add(exchangeTimeout))
+	_ = c.SetDeadline(time.Now().Add(clientTimeout))
 	if _, err := c.Write([]byte(name + "\n")); err != nil {
 		return fmt.Errorf("send command: %w", err)
 	}

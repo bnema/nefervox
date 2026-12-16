@@ -269,8 +269,11 @@ func TestCloseAbortsPushAndJoinsBeforeUnlock(t *testing.T) {
 		pushBlocked: func() { close(blocked) },
 		beforeUnlock: func() {
 			// The goroutines are joined; the lock must still be held.
-			_, ok, err := Listen(p)
+			s2, ok, err := Listen(p)
 			lockHeldAtUnlock = err == nil && !ok
+			if s2 != nil {
+				_ = s2.Close()
+			}
 		},
 	}
 	s, ok, err := listen(p, h)
@@ -294,4 +297,54 @@ func TestCloseAbortsPushAndJoinsBeforeUnlock(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok, "lock is free once Close returned")
 	require.NoError(t, s2.Close())
+}
+
+// A press applied right at the server's age limit is still acknowledged: the
+// client's deadline started before the accept and has a margin for the reply.
+func TestPressJustUnderTheLimitIsAppliedAndAcknowledged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newServer(nil, nil, "", hooks{})
+		srv, cli := net.Pipe()
+		defer cli.Close()
+		result := make(chan error, 1)
+		go func() { result <- exchange(cli, "command") }() // the client's clock starts now
+
+		time.Sleep(300 * time.Millisecond) // the client waited before the accept
+		s.enqueue(srv)
+		time.Sleep(exchangeTimeout - pushTimeout) // the request is at the limit
+		s.wg.Go(s.drain)
+		synctest.Wait()
+
+		require.NoError(t, <-result, "the client must still be waiting")
+		got := <-s.Commands()
+		assert.Equal(t, domain.CommandPress, got.Cmd)
+		// The client started 1.05 s ago: with a bare exchangeTimeout deadline it
+		// would have given up before this reply.
+		assert.Greater(t, time.Since(got.At)+300*time.Millisecond, exchangeTimeout)
+		require.NoError(t, s.Close())
+	})
+}
+
+// With pending full, the busy reply is written by a goroutine Close joins.
+func TestCloseJoinsBusyWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newServer(nil, nil, "", hooks{})
+		for range queueSize { // no drain: pending stays full
+			srv, cli := net.Pipe()
+			defer cli.Close()
+			s.enqueue(srv)
+		}
+		srv, cli := net.Pipe()
+		defer cli.Close()
+		s.enqueue(srv) // over the limit: a busy writer starts, nobody reads
+		synctest.Wait()
+
+		start := time.Now()
+		require.NoError(t, s.Close())
+
+		// Close waited for the writer, which gave up at its write deadline.
+		assert.Equal(t, time.Second, time.Since(start))
+		_, err := cli.Read(make([]byte, 1))
+		assert.ErrorIs(t, err, io.EOF)
+	})
 }
