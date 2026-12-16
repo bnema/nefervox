@@ -46,10 +46,20 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 		const artifact = "/results/note"
 		opening, releaseOpen := make(chan struct{}), make(chan struct{})
 		firstAct := make(chan struct{})
-		plannerCheck := planner.EXPECT().Check().Return(false, nil).Once()
-		wsCheck := workspaces.EXPECT().Check().Return(nil).Once()
-		begin := planner.EXPECT().Begin(transcript, false).Return(conv).Once()
-		open := workspaces.EXPECT().Open(mock.Anything, false).RunAndReturn(func(ctx context.Context, _ bool) (ports.Workspace, error) {
+		var sequence []string // Only the Submit goroutine records these events.
+		planner.EXPECT().Check().RunAndReturn(func() (bool, error) {
+			sequence = append(sequence, "planner check")
+			return false, nil
+		}).Once()
+		workspaces.EXPECT().Check().RunAndReturn(func() error {
+			sequence = append(sequence, "workspace check")
+			return nil
+		}).Once()
+		planner.EXPECT().Begin(transcript, false).RunAndReturn(func(string, bool) ports.PlanConversation {
+			sequence = append(sequence, "begin")
+			return conv
+		}).Once()
+		workspaces.EXPECT().Open(mock.Anything, false).RunAndReturn(func(ctx context.Context, _ bool) (ports.Workspace, error) {
 			close(opening)
 			select {
 			case <-releaseOpen:
@@ -58,8 +68,6 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 				return nil, ctx.Err()
 			}
 		}).Once()
-		mock.InOrder(plannerCheck, wsCheck, begin)
-		open.NotBefore(wsCheck)
 
 		// Release Open only after the first callback has started and is blocked.
 		go func() {
@@ -70,13 +78,29 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 		}()
 
 		obs := domain.Observation{EditorFocused: true, Windows: 1}
-		typed := ws.EXPECT().Type(mock.Anything, "Note").Return(obs, nil).Once()
-		key := ws.EXPECT().Key(mock.Anything, "Return").Return(obs, nil).Once()
-		doc := ws.EXPECT().Document(mock.Anything).Return("Note\n", nil).Once()
-		keep := ws.EXPECT().Keep(mock.Anything).Return(artifact, nil).Once()
-		closed := ws.EXPECT().Close().Return(nil).Once()
+		ws.EXPECT().Type(mock.Anything, "Note").RunAndReturn(func(context.Context, string) (domain.Observation, error) {
+			sequence = append(sequence, "type")
+			return obs, nil
+		}).Once()
+		ws.EXPECT().Key(mock.Anything, "Return").RunAndReturn(func(context.Context, string) (domain.Observation, error) {
+			sequence = append(sequence, "key")
+			return obs, nil
+		}).Once()
+		ws.EXPECT().Document(mock.Anything).RunAndReturn(func(context.Context) (string, error) {
+			sequence = append(sequence, "document")
+			return "Note\n", nil
+		}).Once()
+		ws.EXPECT().Keep(mock.Anything).RunAndReturn(func(context.Context) (string, error) {
+			sequence = append(sequence, "keep")
+			return artifact, nil
+		}).Once()
+		ws.EXPECT().Close().RunAndReturn(func() error {
+			sequence = append(sequence, "close")
+			return nil
+		}).Once()
 		var pending []domain.ToolResult
-		turn1 := conv.EXPECT().Turn(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+		conv.EXPECT().Turn(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+			sequence = append(sequence, "turn 1")
 			<-opening
 			close(firstAct)
 			for _, call := range []domain.ToolCall{
@@ -88,7 +112,8 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 			}
 			return 3, nil
 		}).Once()
-		turn2 := conv.EXPECT().Turn(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+		conv.EXPECT().Turn(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+			sequence = append(sequence, "turn 2")
 			require.Equal(t, []domain.ToolResult{
 				{CallID: "1", Text: "ok: editor focused, 1 window(s)"},
 				{CallID: "2", Text: "ok: editor focused, 1 window(s)"},
@@ -99,10 +124,10 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 			}))
 			return 1, nil
 		}).Once()
-		mock.InOrder(begin, turn1, typed, key, doc, turn2, keep, closed)
 
 		res, err := a.Submit(context.Background(), domain.ModeHeadless, transcript)
 		require.NoError(t, err)
+		require.Equal(t, []string{"planner check", "workspace check", "begin", "turn 1", "type", "key", "document", "turn 2", "keep", "close"}, sequence)
 		require.Equal(t, domain.CommandResult{Summary: "Note written", Artifact: artifact}, res)
 	})
 }
