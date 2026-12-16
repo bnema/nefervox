@@ -18,6 +18,7 @@ import (
 	"bnema.dev/libnefer/control"
 	"bnema.dev/libnefer/session"
 	"bnema.dev/nefervox/internal/domain"
+	"bnema.dev/nefervox/internal/ports"
 )
 
 const editorMark = "nvx-doc"
@@ -29,15 +30,6 @@ type Options struct {
 }
 
 type Workspaces struct{ Opts Options }
-
-type workspace struct {
-	client         *control.Client
-	sess           *session.Session
-	fifo           *os.File
-	events         *bufio.Reader
-	doc, resultDir string
-	capture        bool
-}
 
 func (w *Workspaces) Check() error {
 	bin := w.Opts.Bin
@@ -59,7 +51,7 @@ func (w *Workspaces) Check() error {
 	return nil
 }
 
-func (w *Workspaces) Open(ctx context.Context, vision bool) (_ *workspace, err error) {
+func (w *Workspaces) Open(ctx context.Context, vision bool) (_ ports.Workspace, err error) {
 	size := w.Opts.Size
 	if size == "" {
 		size = "1024x640"
@@ -109,11 +101,12 @@ func (w *Workspaces) Open(ctx context.Context, vision bool) (_ *workspace, err e
 		control.WithUntil(control.WindowMappedMark(editorMark)), control.Timeout(20*time.Second)); err != nil {
 		return nil, fmt.Errorf("headless: spawn editor: %w", err)
 	}
-	events := bufio.NewReader(fifo)
-	if err := waitSignal(ctx, fifo, events, "ready", 10*time.Second); err != nil {
+	ws := newWorkspace(c, s, fifo, doc, w.Opts.ResultDir, slices.Contains(hello.Caps, "capture"))
+	ws.id = s.ID
+	if err := waitSignal(ctx, fifo, ws.events, "ready", 10*time.Second); err != nil {
 		return nil, fmt.Errorf("headless: waiting for editor: %w", err)
 	}
-	return &workspace{client: c, sess: s, fifo: fifo, events: events, doc: doc, resultDir: w.Opts.ResultDir, capture: slices.Contains(hello.Caps, "capture")}, nil
+	return ws, nil
 }
 
 func checkCaps(hello control.Hello, vision bool) error {

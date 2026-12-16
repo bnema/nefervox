@@ -1,0 +1,118 @@
+package headless
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"bnema.dev/libnefer/control"
+	"bnema.dev/libnefer/control/controltest"
+	"bnema.dev/libnefer/control/unixsock"
+	"github.com/stretchr/testify/require"
+
+	"bnema.dev/nefervox/internal/domain"
+	iomocks "bnema.dev/nefervox/internal/mocks/io"
+)
+
+func testWorkspace(t *testing.T) (*workspace, *controltest.Server) {
+	t.Helper()
+	srv := controltest.NewServer(t, "demo")
+	c, err := unixsock.Dial(context.Background(), "demo", control.WithRuntimeDir(srv.RuntimeDir()))
+	require.NoError(t, err)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.fifo")
+	require.NoError(t, syscall.Mkfifo(path, 0o600))
+	fifo, err := os.OpenFile(path, os.O_RDWR, 0)
+	require.NoError(t, err)
+	sess := iomocks.NewMockCloser(t)
+	sess.EXPECT().Close().Return(nil).Once()
+	w := newWorkspace(c, sess, fifo, filepath.Join(dir, "document.txt"), filepath.Join(dir, "results"), true)
+	w.id = "demo"
+	t.Cleanup(func() { require.NoError(t, w.Close()) })
+	return w, srv
+}
+
+func TestWorkspaceInput(t *testing.T) {
+	w, srv := testWorkspace(t)
+	ctx := context.Background()
+	for _, marks := range [][]string{{editorMark}, nil} {
+		win := control.Window{ID: 1, Marks: marks}
+		srv.Handle(control.OpInject, func(control.Request) control.Reply {
+			return control.Reply{OK: true, Done: control.Presented, State: control.State{Window: &win, Windows: []control.Window{win}}}
+		})
+		obs, err := w.Type(ctx, "note")
+		require.NoError(t, err)
+		require.Equal(t, domain.Observation{EditorFocused: marks != nil, Windows: 1}, obs)
+		obs, err = w.Key(ctx, "Return")
+		require.NoError(t, err)
+		require.Equal(t, domain.Observation{EditorFocused: marks != nil, Windows: 1}, obs)
+	}
+	for _, tc := range []struct {
+		code string
+		want error
+	}{{"timeout", domain.ErrActionUncertain}, {"bad-request", domain.ErrActionFailed}} {
+		srv.Handle(control.OpInject, func(control.Request) control.Reply { return control.Reply{ErrorCode: tc.code} })
+		_, err := w.Type(ctx, "note")
+		require.ErrorIs(t, err, tc.want)
+	}
+	srv.SetBehavior(control.OpInject, controltest.Behavior{Garbage: true})
+	_, err := w.Type(ctx, "note")
+	require.ErrorIs(t, err, domain.ErrSessionLost)
+	_, err = w.Key(ctx, "Return")
+	require.ErrorIs(t, err, domain.ErrSessionLost)
+}
+
+// The wire server's handler runs in its own goroutine and signals only after
+// the document is written, like the editor's BufWritePost callback.
+func scriptSave(srv *controltest.Server, w *workspace, text string) {
+	srv.Handle(control.OpInject, func(control.Request) control.Reply {
+		if err := os.WriteFile(w.doc, []byte(text), 0o600); err != nil {
+			return control.Reply{ErrorCode: "bad-request", Detail: err.Error()}
+		}
+		if _, err := w.fifo.WriteString("saved\n"); err != nil {
+			return control.Reply{ErrorCode: "bad-request", Detail: err.Error()}
+		}
+		return control.Reply{OK: true, Done: control.Presented}
+	})
+}
+
+func TestWorkspaceDocument(t *testing.T) {
+	w, srv := testWorkspace(t)
+	scriptSave(srv, w, "note\n")
+	text, err := w.Document(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "note\n", text)
+	scriptSave(srv, w, strings.Repeat("x", 64*1024+1))
+	_, err = w.Document(context.Background())
+	require.ErrorIs(t, err, domain.ErrActionFailed)
+}
+
+func TestWorkspaceKeepAndClose(t *testing.T) {
+	w, srv := testWorkspace(t)
+	scriptSave(srv, w, "note\n")
+	png := []byte("inline screenshot")
+	srv.Handle(control.OpShot, func(control.Request) control.Reply {
+		return control.Reply{OK: true, Done: control.Presented, Shots: []control.Shot{{PNG: png}}}
+	})
+	dir, err := w.Keep(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, w.resultDir, filepath.Dir(dir))
+	require.Regexp(t, `^\d{8}-\d{6}-demo$`, filepath.Base(dir))
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	for name, want := range map[string][]byte{"document.txt": []byte("note\n"), "screen.png": png} {
+		path := filepath.Join(dir, name)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, want, data)
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+	require.NoError(t, w.Close())
+	require.NoError(t, w.Close())
+}

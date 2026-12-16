@@ -48,3 +48,10 @@ packages:
       Transcriber:
       StreamTranscriber:
       Chat:
+  io:
+    config:
+      dir: internal/mocks/io
+      pkgname: iomocks
+      filename: '{{.InterfaceName | snakecase}}_mock.go'
+    interfaces:
+      Closer:
