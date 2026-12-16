@@ -12,6 +12,7 @@ Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows t
 ```sh
 nefervox                 # start, or stop and type
 nefervox command         # start a command, or press again (see Commands)
+nefervox agent "TEXT"    # run a typed command in the headless editor
 nefervox cancel          # discard the running dictation or command
 nefervox login [P]       # log in to provider P (default: the configured one)
 nefervox logout P
@@ -40,9 +41,34 @@ bind.cmd+shift+space = spawn nefervox command
 - A press after a longer pause finishes the command and sends it for transcription. The mode shown at that point is saved and used next time.
 - `nefervox cancel` discards the command and keeps the saved mode.
 
-Commands are not executed yet: the pill reports "Commands are not available yet". The transcript is never typed or copied. A dictation shortcut pressed during a command, or the command shortcut during a dictation, is ignored. The mode is stored in `$XDG_STATE_HOME/nefervox/command-mode` (default `~/.local/state/nefervox/command-mode`).
+Headless mode sends only the final transcript to the agent. Each command runs
+in a private NeferWL session with a text editor. The agent edits that document
+through a fixed set of tools and does not type into the focused desktop window
+or copy the transcript to the clipboard. The pill shows progress and the final
+summary. Results are saved in `$XDG_STATE_HOME/nefervox/results/` (default
+`~/.local/state/nefervox/results/`) as `document.txt` and, when capture is
+available, `screen.png`.
 
-Logs: `~/.local/state/nefervox/nefervox.log` (never the transcript).
+Desktop commands are not available yet. A dictation shortcut pressed during a
+command, or the command shortcut during a dictation, is ignored. The mode is
+stored in `$XDG_STATE_HOME/nefervox/command-mode` (default
+`~/.local/state/nefervox/command-mode`).
+
+Use `nefervox agent "TEXT"` to run a Headless command directly, without
+recording. It prints one JSON line with `summary` and `artifact` (the result
+directory). Log in to the configured agent provider with `nefervox login <name>`.
+
+### Latency
+
+A control round trip takes about 0.02 ms and a 1280×800 screenshot about 24 ms
+in the reference measurements; Headless sessions here are 1024×640. Model
+turns typically dominate at 1–5 s. The session starts while the first turn
+streams, and each validated tool call runs as soon as it is complete. The
+planner checks text with `read_document` before using `look` for an image.
+
+The command log in `~/.local/state/nefervox/nefervox.log` records `turns`,
+`actions`, `shots`, `open_ms`, `first_action_ms`, `total_ms`, and `err`, not the
+transcript.
 
 ## Providers
 
@@ -86,25 +112,32 @@ prompt =                      # vocabulary hint (openai)
 openai.model = gpt-4o-transcribe
 openai.base-url = https://api.openai.com/v1
 openai.api-key-env = OPENAI_API_KEY
+# agent.provider = chatgpt   # follows provider for chatgpt/anthropic; otherwise chatgpt
+# agent.model = gpt-5.5      # defaults to gpt-5.5 or claude-sonnet-5-5 by provider
+agent.timeout = 2m            # total agent timeout (10s–10m)
 # recorder = cmd,arg,...      # must write raw s16le mono 24 kHz to stdout
 ```
 
 ## Architecture
 
-Hexagonal: `internal/core` runs a dictation through the interfaces in `internal/ports`; types live in `internal/domain`; `internal/adapters` implement the ports.
+Hexagonal: `internal/core` runs dictation and headless commands through the interfaces in `internal/ports`; types live in `internal/domain`; `internal/adapters` implement the ports.
 
 Adding a provider: a package under `internal/adapters/stt/` implementing `ports.Transcriber` (multipart APIs reuse `stt/upload`), plus one `stt.Providers` entry giving its transcriber and its `ports.Authenticator` (`credentials/apikey` covers API keys). The ChatGPT and Claude subscription logins and transcribers come from [`bnema.dev/libnefer/ai`](https://bnema.dev/libnefer/ai), adapted to the ports by `internal/adapters/aibridge`.
 
 ## Development
 
 ```sh
-make check        # vet + race tests
+make check        # build, vet, tests and lint
+make race         # race detector
+make e2e          # isolated headless integration tests
 make mocks        # regenerate port mocks (mockery)
 make install      # ~/.local/bin/nefervox
 make go-install   # $GOBIN, or $GOPATH/bin
 ```
 
 Requires Go 1.27, `pw-record`, Vulkan with DMA-BUF (NeferGUI), and a compositor with `zwp_virtual_keyboard_v1` and `zwlr_layer_shell_v1`.
+
+Headless commands also require `neferwl`, `foot`, and `nvim`.
 
 ## License
 
