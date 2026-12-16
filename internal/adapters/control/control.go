@@ -20,6 +20,19 @@ import (
 // ErrNotRunning means no instance answered.
 var ErrNotRunning = errors.New("no nefervox instance is running")
 
+// ErrBusy means the instance's command queue stayed full.
+var ErrBusy = errors.New("nefervox is busy: command queue full")
+
+const (
+	queueSize   = 32
+	readTimeout = 250 * time.Millisecond
+	pushTimeout = 250 * time.Millisecond
+
+	replyOK      = "ok"
+	replyBusy    = "busy"
+	replyUnknown = "unknown"
+)
+
 // Paths are the lock and socket files.
 type Paths struct{ Lock, Socket string }
 
@@ -60,7 +73,7 @@ func Listen(p Paths) (s *Server, ok bool, err error) {
 		f.Close()
 		return nil, false, err
 	}
-	s = &Server{lock: f, ln: ln, cmds: make(chan domain.Command, 4), path: p.Socket}
+	s = &Server{lock: f, ln: ln, cmds: make(chan domain.Command, queueSize), path: p.Socket}
 	go s.serve()
 	return s, true, nil
 }
@@ -68,24 +81,50 @@ func Listen(p Paths) (s *Server, ok bool, err error) {
 // Commands delivers received commands.
 func (s *Server) Commands() <-chan domain.Command { return s.cmds }
 
+// serve reads each command in the accept loop, so commands keep the order
+// of their connections. A slow client holds the loop for at most readTimeout.
 func (s *Server) serve() {
 	for {
 		c, err := s.ln.Accept()
 		if err != nil {
 			return
 		}
-		go func() {
-			defer c.Close()
-			_ = c.SetDeadline(time.Now().Add(time.Second))
-			line, _ := bufio.NewReader(c).ReadString('\n')
-			if cmd, ok := parse(strings.TrimSpace(line)); ok {
-				select {
-				case s.cmds <- cmd:
-					_, _ = c.Write([]byte("ok\n"))
-				default:
-				}
-			}
-		}()
+		s.handle(c)
+	}
+}
+
+// handle reads one command line, queues it and replies. When the queue stays
+// full for pushTimeout it replies "busy": a press is never dropped silently.
+func (s *Server) handle(c net.Conn) {
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(readTimeout))
+	line, _ := bufio.NewReader(c).ReadString('\n')
+	_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+	cmd, ok := parse(strings.TrimSpace(line))
+	if !ok {
+		_, _ = c.Write([]byte(replyUnknown + "\n"))
+		return
+	}
+	if !s.push(cmd) {
+		_, _ = c.Write([]byte(replyBusy + "\n"))
+		return
+	}
+	_, _ = c.Write([]byte(replyOK + "\n"))
+}
+
+func (s *Server) push(cmd domain.Command) bool {
+	select {
+	case s.cmds <- cmd:
+		return true
+	default:
+	}
+	t := time.NewTimer(pushTimeout)
+	defer t.Stop()
+	select {
+	case s.cmds <- cmd:
+		return true
+	case <-t.C:
+		return false
 	}
 }
 
@@ -95,21 +134,39 @@ func (s *Server) Close() error {
 	return errors.Join(err, s.lock.Close())
 }
 
+// verbs maps wire names to commands, for both the server and Send.
+var verbs = []struct {
+	name string
+	cmd  domain.Command
+}{
+	{"toggle", domain.CommandToggle},
+	{"cancel", domain.CommandCancel},
+	{"command", domain.CommandPress},
+}
+
 func parse(s string) (domain.Command, bool) {
-	switch s {
-	case "toggle":
-		return domain.CommandToggle, true
-	case "cancel":
-		return domain.CommandCancel, true
+	for _, v := range verbs {
+		if v.name == s {
+			return v.cmd, true
+		}
 	}
 	return 0, false
+}
+
+func verbName(cmd domain.Command) (string, bool) {
+	for _, v := range verbs {
+		if v.cmd == cmd {
+			return v.name, true
+		}
+	}
+	return "", false
 }
 
 // Send delivers a command to the running instance. It retries briefly: the
 // instance may hold the lock but not listen yet.
 func Send(p Paths, cmd domain.Command) error {
-	name := map[domain.Command]string{domain.CommandToggle: "toggle", domain.CommandCancel: "cancel"}[cmd]
-	if name == "" {
+	name, ok := verbName(cmd)
+	if !ok {
 		return fmt.Errorf("unknown command %d", cmd)
 	}
 	var last error
@@ -121,15 +178,23 @@ func Send(p Paths, cmd domain.Command) error {
 			continue
 		}
 		defer c.Close()
-		_ = c.SetDeadline(time.Now().Add(time.Second))
-		if _, err := c.Write([]byte(name + "\n")); err != nil {
-			return err
-		}
-		reply, _ := bufio.NewReader(c).ReadString('\n')
-		if strings.TrimSpace(reply) != "ok" {
-			return errors.New("instance did not accept the command")
-		}
-		return nil
+		return exchange(c, name)
 	}
 	return fmt.Errorf("%w: %v", ErrNotRunning, last)
+}
+
+// exchange sends one verb and interprets the reply.
+func exchange(c net.Conn, name string) error {
+	_ = c.SetDeadline(time.Now().Add(time.Second))
+	if _, err := c.Write([]byte(name + "\n")); err != nil {
+		return err
+	}
+	reply, _ := bufio.NewReader(c).ReadString('\n')
+	switch strings.TrimSpace(reply) {
+	case replyOK:
+		return nil
+	case replyBusy:
+		return ErrBusy
+	}
+	return errors.New("instance did not accept the command")
 }
