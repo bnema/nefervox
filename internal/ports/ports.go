@@ -172,8 +172,7 @@ type Confirmer interface {
 type Highlighter interface {
 	Show(ctx context.Context, h domain.Highlight) error
 	Clear() error
-	// ClearAfter removes the highlight after d; a later Show, Clear or Close
+	// ClearAfter removes the highlight after d; a later Show or Clear
 	// cancels the pending removal.
 	ClearAfter(d time.Duration)
-	Close() error
 }
