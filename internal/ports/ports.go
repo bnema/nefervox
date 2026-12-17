@@ -5,6 +5,7 @@ package ports
 import (
 	"context"
 	"io"
+	"time"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -171,5 +172,8 @@ type Confirmer interface {
 type Highlighter interface {
 	Show(ctx context.Context, h domain.Highlight) error
 	Clear() error
+	// ClearAfter removes the highlight after d; a later Show, Clear or Close
+	// cancels the pending removal.
+	ClearAfter(d time.Duration)
 	Close() error
 }

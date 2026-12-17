@@ -13,7 +13,6 @@ import (
 	"bnema.dev/nefergui"
 
 	"bnema.dev/nefervox/internal/domain"
-	"bnema.dev/nefervox/internal/ports"
 )
 
 const padding = 8
@@ -33,7 +32,7 @@ type request struct {
 	reply chan error
 }
 
-var _ ports.Highlighter = (*Highlighter)(nil)
+var _ Surface = (*Highlighter)(nil)
 
 // Start starts the worker. It connects on the first Show; an empty display
 // selects the default Wayland display.

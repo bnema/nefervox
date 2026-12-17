@@ -19,8 +19,12 @@ import (
 	"bnema.dev/nefervox/internal/ports"
 )
 
-// firstResetTimeout bounds the wait for the subscription's first state.
-const firstResetTimeout = 2 * time.Second
+const (
+	// firstResetTimeout bounds the wait for the subscription's first state.
+	firstResetTimeout = 2 * time.Second
+	// defaultLinger matches the agent.highlight default.
+	defaultLinger = 6 * time.Second
+)
 
 // Options configures desktop executors.
 type Options struct {
@@ -33,6 +37,9 @@ type Options struct {
 	Display string
 	// Highlighter draws highlights; nil disables highlight.
 	Highlighter ports.Highlighter
+	// Linger is how long a kept highlight stays after the command; zero
+	// means 6 seconds.
+	Linger time.Duration
 	// Capture captures single windows; nil disables look. It outlives the
 	// executors: the caller closes it.
 	Capture Capturer
@@ -125,7 +132,7 @@ func (e Executors) Open(ctx context.Context, vision bool) (_ ports.Executor, err
 		return nil, err
 	}
 	x := &executor{
-		client: c, log: e.Opts.Log, highlighter: e.Opts.Highlighter,
+		client: c, log: e.Opts.Log, highlighter: e.Opts.Highlighter, linger: e.Opts.Linger,
 		brief: brief(first.State), guard: startGuard(sub, first),
 	}
 	if vision && e.Opts.Capture != nil {
@@ -180,6 +187,7 @@ type executor struct {
 	guard       *guard
 	log         *slog.Logger
 	highlighter ports.Highlighter
+	linger      time.Duration
 	looker      *looker // nil without vision or capturer
 	brief       string
 
@@ -200,7 +208,7 @@ func (x *executor) Lost() <-chan struct{} { return x.guard.lost }
 
 func (x *executor) LossErr() error { return x.guard.lossErr() }
 
-// Keep leaves the current highlight on screen after Close.
+// Keep leaves the current highlight on screen for the linger after Close.
 func (x *executor) Keep(context.Context) (string, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -208,8 +216,8 @@ func (x *executor) Keep(context.Context) (string, error) {
 	return "", nil
 }
 
-// Close ends the subscription and the control connection and clears the
-// highlight unless Keep ran. It is idempotent.
+// Close ends the subscription and the control connection. It clears the
+// highlight at once, or after the linger when Keep ran. It is idempotent.
 func (x *executor) Close() error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -218,7 +226,15 @@ func (x *executor) Close() error {
 	}
 	x.closed = true
 	err := errors.Join(x.guard.close(), x.client.Close())
-	if x.highlighter != nil && !x.kept {
+	switch {
+	case x.highlighter == nil:
+	case x.kept:
+		linger := x.linger
+		if linger <= 0 {
+			linger = defaultLinger
+		}
+		x.highlighter.ClearAfter(linger)
+	default:
 		err = errors.Join(err, x.highlighter.Clear())
 	}
 	x.closeErr = err

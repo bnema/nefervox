@@ -105,14 +105,7 @@ func TestNewAgentWiresDesktopMode(t *testing.T) {
 	require.Equal(t, "/run/user/test", ex.Opts.RuntimeDir)
 	require.Equal(t, "wayland-7", ex.Opts.Display)
 	require.Same(t, res.highlighter, ex.Opts.Highlighter)
+	require.Equal(t, 6*time.Second, ex.Opts.Linger)
 	require.Same(t, res.capture, ex.Opts.Capture)
 	require.Nil(t, a.Confirm)
-}
-
-// No highlight requested: closing starts no Wayland client.
-func TestLazyHighlighterWithoutShow(t *testing.T) {
-	l := &lazyHighlighter{display: "wayland-never"}
-	require.NoError(t, l.Clear())
-	require.NoError(t, l.Close())
-	require.Nil(t, l.h)
 }

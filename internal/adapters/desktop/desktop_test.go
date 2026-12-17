@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"bnema.dev/libnefer/control"
 	"bnema.dev/libnefer/control/controltest"
@@ -132,11 +133,24 @@ func TestOpenAndClose(t *testing.T) {
 
 func TestKeepLeavesHighlight(t *testing.T) {
 	srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
-	h := portsmocks.NewMockHighlighter(t) // no Clear expected
+	h := portsmocks.NewMockHighlighter(t)
+	h.EXPECT().ClearAfter(defaultLinger).Return().Once() // no Clear
 	x, err := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Highlighter: h}}.Open(context.Background(), true)
 	require.NoError(t, err)
 	path, err := x.Keep(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, path)
 	require.NoError(t, x.Close())
+}
+
+func TestKeepUsesConfiguredLinger(t *testing.T) {
+	srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
+	h := portsmocks.NewMockHighlighter(t)
+	h.EXPECT().ClearAfter(3 * time.Second).Return().Once()
+	x, err := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Highlighter: h, Linger: 3 * time.Second}}.Open(context.Background(), false)
+	require.NoError(t, err)
+	_, err = x.Keep(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, x.Close())
+	require.NoError(t, x.Close(), "the linger is scheduled once")
 }

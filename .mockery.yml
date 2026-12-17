@@ -40,6 +40,13 @@ packages:
     interfaces:
       Capturer:
       StateStream:
+  bnema.dev/nefervox/internal/adapters/highlight:
+    config:
+      dir: internal/mocks/highlight
+      pkgname: highlightmocks
+      filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
+    interfaces:
+      Surface:
   bnema.dev/nefervox/internal/adapters/sink/vkbd:
     config:
       dir: internal/mocks/vkbd

@@ -78,6 +78,18 @@ func isCommand(args []string) bool {
 // (nil declines them).
 type agentFactory func(cfg *config.Config, log *slog.Logger, confirm ports.Confirmer) ports.CommandSink
 
+// lingerer is a command sink that can keep the process alive while a
+// highlight is shown.
+type lingerer interface {
+	WaitHighlight(ctx context.Context) error
+}
+
+// agentSink is the real command sink: the agent plus the desktop resources.
+type agentSink struct {
+	*core.Agent
+	*desktopResources
+}
+
 func run(log *slog.Logger, args []string) error {
 	res := newDesktopResources()
 	defer func() {
@@ -88,7 +100,7 @@ func run(log *slog.Logger, args []string) error {
 	return runWithAgent(log, args, func(cfg *config.Config, log *slog.Logger, confirm ports.Confirmer) ports.CommandSink {
 		a := newAgent(cfg, log, res)
 		a.Confirm = confirm
-		return a
+		return agentSink{a, res}
 	})
 }
 
@@ -140,14 +152,22 @@ func dispatch(log *slog.Logger, args []string, agent agentFactory) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		res, err := agentCommand{sink: agent(cfg, log, confirm), provider: cfg.AgentProvider()}.Submit(ctx, mode, domain.Normalize(text))
+		sink := agent(cfg, log, confirm)
+		res, err := agentCommand{sink: sink, provider: cfg.AgentProvider()}.Submit(ctx, mode, domain.Normalize(text))
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(os.Stdout).Encode(struct {
+		if err := json.NewEncoder(os.Stdout).Encode(struct {
 			Summary  string `json:"summary"`
 			Artifact string `json:"artifact"`
-		}{Summary: res.Summary, Artifact: res.Artifact})
+		}{Summary: res.Summary, Artifact: res.Artifact}); err != nil {
+			return err
+		}
+		// Keep the highlight visible for its linger; Ctrl+C ends it early.
+		if l, ok := sink.(lingerer); ok && mode == domain.ModeDesktop {
+			_ = l.WaitHighlight(ctx)
+		}
+		return nil
 	case "cancel":
 		if err := control.Send(paths, domain.CommandCancel); err != nil && !errors.Is(err, control.ErrNotRunning) {
 			return err
@@ -330,7 +350,7 @@ func newAgent(cfg *config.Config, log *slog.Logger, res *desktopResources) *core
 				ResultDir: resultDir, ResultDirErr: pathErr, Size: "1024x640",
 				TTL: cfg.Agent.Timeout + 30*time.Second,
 			}},
-			domain.ModeDesktop: res.executors(string(cfg.Agent.DesktopSession)),
+			domain.ModeDesktop: res.executors(string(cfg.Agent.DesktopSession), cfg.Agent.Highlight),
 		},
 		Limits: domain.AgentLimits{Timeout: cfg.Agent.Timeout},
 		Log:    log,

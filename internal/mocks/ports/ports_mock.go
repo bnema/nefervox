@@ -7,6 +7,7 @@ package portsmocks
 import (
 	"context"
 	"io"
+	"time"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -2918,6 +2919,46 @@ func (_c *MockHighlighter_Clear_Call) Return(err error) *MockHighlighter_Clear_C
 
 func (_c *MockHighlighter_Clear_Call) RunAndReturn(run func() error) *MockHighlighter_Clear_Call {
 	_c.Call.Return(run)
+	return _c
+}
+
+// ClearAfter provides a mock function for the type MockHighlighter
+func (_mock *MockHighlighter) ClearAfter(d time.Duration) {
+	_mock.Called(d)
+	return
+}
+
+// MockHighlighter_ClearAfter_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ClearAfter'
+type MockHighlighter_ClearAfter_Call struct {
+	*mock.Call
+}
+
+// ClearAfter is a helper method to define mock.On call
+//   - d time.Duration
+func (_e *MockHighlighter_Expecter) ClearAfter(d any) *MockHighlighter_ClearAfter_Call {
+	return &MockHighlighter_ClearAfter_Call{Call: _e.mock.On("ClearAfter", d)}
+}
+
+func (_c *MockHighlighter_ClearAfter_Call) Run(run func(d time.Duration)) *MockHighlighter_ClearAfter_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 time.Duration
+		if args[0] != nil {
+			arg0 = args[0].(time.Duration)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockHighlighter_ClearAfter_Call) Return() *MockHighlighter_ClearAfter_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockHighlighter_ClearAfter_Call) RunAndReturn(run func(d time.Duration)) *MockHighlighter_ClearAfter_Call {
+	_c.Run(run)
 	return _c
 }
 
