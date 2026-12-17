@@ -48,8 +48,29 @@ type looker struct {
 	sizes map[uint64]lookSize
 }
 
+// encoderBuffers keeps one PNG encoder buffer set for reuse across looks.
+type encoderBuffers struct{ b *png.EncoderBuffer }
+
+func (p *encoderBuffers) Get() *png.EncoderBuffer  { return p.b }
+func (p *encoderBuffers) Put(b *png.EncoderBuffer) { p.b = b }
+
 func newLooker(c Capturer) *looker {
-	return &looker{c: c, enc: png.Encoder{CompressionLevel: png.BestSpeed}, sizes: make(map[uint64]lookSize)}
+	return &looker{
+		c:     c,
+		enc:   png.Encoder{CompressionLevel: png.BestSpeed, BufferPool: &encoderBuffers{}},
+		sizes: make(map[uint64]lookSize),
+	}
+}
+
+// startFactor is the smallest power-of-two downscale factor whose raw RGBA
+// image is at most 4×maxImageBytes: a PNG rarely compresses screen content
+// better than 4:1, so encoding larger images is wasted work.
+func startFactor(w, h int) int {
+	factor := 1
+	for ceilDiv(w, factor)*ceilDiv(h, factor)*4 > 4*maxImageBytes {
+		factor *= 2
+	}
+	return factor
 }
 
 // look captures window id alone and returns a PNG of at most maxImageBytes.
@@ -68,7 +89,7 @@ func (l *looker) look(ctx context.Context, id uint64) (domain.ToolResult, error)
 	if l.frame.Width <= 0 || l.frame.Height <= 0 {
 		return domain.ToolResult{}, fmt.Errorf("%w: empty window image", domain.ErrActionFailed)
 	}
-	for factor := 1; ; factor *= 2 {
+	for factor := startFactor(l.frame.Width, l.frame.Height); ; factor *= 2 {
 		w, h := ceilDiv(l.frame.Width, factor), ceilDiv(l.frame.Height, factor)
 		l.scaleFrame(factor, w, h)
 		l.buf.Reset()
@@ -87,11 +108,11 @@ func (l *looker) look(ctx context.Context, id uint64) (domain.ToolResult, error)
 
 // findToplevel matches the NeferWL identifier "neferwl-<id>-<gen>".
 func findToplevel(tops []capture.Toplevel, id uint64) (capture.Toplevel, bool) {
-	var prefix [32]byte
-	p := strconv.AppendUint(append(prefix[:0], "neferwl-"...), id, 10)
-	p = append(p, '-')
+	var buf [32]byte
+	p := strconv.AppendUint(append(buf[:0], "neferwl-"...), id, 10)
+	prefix := string(append(p, '-'))
 	for _, t := range tops {
-		if strings.HasPrefix(t.Identifier, string(p)) {
+		if strings.HasPrefix(t.Identifier, prefix) {
 			return t, true
 		}
 	}

@@ -117,6 +117,61 @@ func TestLookDownscalesLargeImages(t *testing.T) {
 	require.Equal(t, lookSize{frameW: 1000, frameH: 800, factor: s.factor}, s)
 }
 
+func TestStartFactor(t *testing.T) {
+	for _, tc := range []struct{ w, h, want int }{
+		{1, 1, 1},
+		{1024, 1024, 1}, // exactly 4×maxImageBytes raw
+		{1025, 1024, 2}, // one column over
+		{3840, 2160, 4}, // 4K: 1920×1080 is still too large
+		{7680, 4320, 8},
+	} {
+		require.Equal(t, tc.want, startFactor(tc.w, tc.h), "%dx%d", tc.w, tc.h)
+		f := tc.want
+		require.LessOrEqual(t, ceilDiv(tc.w, f)*ceilDiv(tc.h, f)*4, 4*maxImageBytes)
+		if f > 1 {
+			require.Greater(t, ceilDiv(tc.w, f/2)*ceilDiv(tc.h, f/2)*4, 4*maxImageBytes, "smallest factor")
+		}
+	}
+}
+
+func TestScaleFrame(t *testing.T) {
+	const formatARGB8888 = 0
+	for _, tc := range []struct {
+		name   string
+		format uint32
+		stride int // bytes per source row; wider than w*4 adds padding
+		want   [4]byte
+	}{
+		// Block of 2×2 pixels B,G,R,A = (0,0,0,0x00) (40,80,120,0x40) x2 rows.
+		{"xrgb ignores alpha", formatXRGB8888, 4 * 4, [4]byte{60, 40, 20, 0xff}},
+		{"argb averages alpha", formatARGB8888, 4 * 4, [4]byte{60, 40, 20, 0x20}},
+		{"argb wider stride", formatARGB8888, 4*4 + 12, [4]byte{60, 40, 20, 0x20}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLooker(nil)
+			const w, h = 4, 2
+			l.frame.Resize(w, h, tc.stride, tc.format)
+			for i := range l.frame.Pix {
+				l.frame.Pix[i] = 0xee // padding must never be read
+			}
+			for y := range h {
+				for x := range w {
+					px := [4]byte{}
+					if x%2 == 1 {
+						px = [4]byte{40, 80, 120, 0x40}
+					}
+					copy(l.frame.Pix[y*tc.stride+x*4:], px[:])
+				}
+			}
+			l.scaleFrame(2, 2, 1)
+			require.Equal(t, 2*4, l.img.Stride)
+			for x := range 2 {
+				require.Equal(t, tc.want[:], l.img.Pix[x*4:x*4+4], "pixel %d", x)
+			}
+		})
+	}
+}
+
 func TestAreaMapping(t *testing.T) {
 	// A 800x600 logical window at scale 1.25 whose buffer is 990x740:
 	// frame/scale = 792x592, so inset = (8, 8)/2 = (4, 4).
