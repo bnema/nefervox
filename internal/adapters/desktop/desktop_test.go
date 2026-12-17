@@ -174,6 +174,7 @@ func TestCheckDisplay(t *testing.T) {
 		{"other display", meta, "wayland-2", "", false},
 		{"other environment", meta, "", "wayland-2", false},
 		{"libwayland default", meta, "", "", false},
+		{"libwayland default matches", `{"id":"desktop","wayland":"wayland-0"}`, "", "", true},
 		{"no meta", "", "wayland-1", "", false},
 		{"bad meta", `{"wayland":"../wayland-1"}`, "wayland-1", "", false},
 	} {

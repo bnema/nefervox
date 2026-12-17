@@ -392,6 +392,7 @@ func TestCommandSummaryLinger(t *testing.T) {
 		{"press", domain.ModeHeadless, 0},
 		{"press", domain.ModeDesktop, 0},
 		{"cancel", domain.ModeHeadless, 0},
+		{"cancel", domain.ModeDesktop, 0},
 	} {
 		t.Run(tc.dismiss+"/"+tc.mode.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
