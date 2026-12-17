@@ -1,0 +1,175 @@
+package gui_test
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	"bnema.dev/neferclient"
+	"bnema.dev/nefergui"
+	"bnema.dev/nefergui/neferguitest"
+	"bnema.dev/zerowrap"
+
+	"bnema.dev/nefervox/internal/adapters/overlay/gui"
+	"bnema.dev/nefervox/internal/domain"
+	overlaymocks "bnema.dev/nefervox/internal/mocks/overlay"
+)
+
+func done(msg string) domain.View { return domain.View{Phase: domain.PhaseDone, Message: msg} }
+
+func renderer(t *testing.T) *nefergui.Renderer {
+	t.Helper()
+	r, err := neferguitest.NewRenderer(nefergui.RendererConfig{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close() })
+	return r
+}
+
+// surface is a bubble surface mock with ID id that tolerates draws.
+func surface(t *testing.T, id neferclient.SurfaceID, r *nefergui.Renderer) *overlaymocks.MockBubbleSurface {
+	s := overlaymocks.NewMockBubbleSurface(t)
+	s.EXPECT().ID().Return(id).Maybe()
+	s.EXPECT().Renderer().Return(r).Maybe()
+	s.EXPECT().Invalidate().Maybe()
+	s.EXPECT().Draw().Return(nil).Maybe()
+	return s
+}
+
+func logger() (zerowrap.Logger, *bytes.Buffer) {
+	var buf bytes.Buffer
+	return zerowrap.Logger{Logger: zerolog.New(&buf).Level(zerolog.InfoLevel)}, &buf
+}
+
+func TestBubbleOpensOnSummaryOnly(t *testing.T) {
+	host := overlaymocks.NewMockBubbleHost(t)
+	log, _ := logger()
+	d := gui.NewBubbleDriver(host, log)
+	now := time.Now()
+
+	d.Show(domain.View{Phase: domain.PhaseWorking}, now)
+	d.Show(done(""), now)
+	assert.False(t, d.Open(), "no summary, no bubble")
+
+	s := surface(t, 7, renderer(t))
+	host.EXPECT().Open(mock.MatchedBy(func(cfg neferclient.LayerConfig) bool {
+		return cfg.Namespace == "nefervox-bubble" && cfg.Width > 0 && cfg.Height > 0
+	})).Return(s, nil).Once()
+	d.Show(done("Firefox est au premier plan."), now)
+	require.True(t, d.Open())
+	d.Show(done("Firefox est au premier plan."), now) // same text: same surface
+	assert.True(t, d.Open())
+}
+
+func TestBubbleReplacedOnNewText(t *testing.T) {
+	host := overlaymocks.NewMockBubbleHost(t)
+	log, _ := logger()
+	d := gui.NewBubbleDriver(host, log)
+	r := renderer(t)
+	first, second := surface(t, 7, r), surface(t, 8, r)
+	host.EXPECT().Open(mock.Anything).Return(first, nil).Once()
+	now := time.Now()
+	d.Show(done("First."), now)
+	d.Draw(now) // the first bubble starts its slide
+	require.True(t, d.Animate(now))
+
+	first.EXPECT().Close().Return(nil).Once()
+	host.EXPECT().Open(mock.Anything).Return(second, nil).Once()
+	d.Show(done("Second, a longer summary."), now)
+	assert.True(t, d.Open())
+	assert.False(t, d.Animate(now), "the new bubble's slide waits for its own first draw")
+	d.Draw(now)
+	assert.True(t, d.Animate(now))
+}
+
+func TestBubbleClosesWhenSummaryGoes(t *testing.T) {
+	for _, next := range []domain.View{done(""), {Phase: domain.PhaseRecording}, {Phase: domain.PhaseError, Message: "boom"}} {
+		host := overlaymocks.NewMockBubbleHost(t)
+		log, _ := logger()
+		d := gui.NewBubbleDriver(host, log)
+		s := surface(t, 7, renderer(t))
+		host.EXPECT().Open(mock.Anything).Return(s, nil).Once()
+		d.Show(done("Done."), time.Now())
+
+		s.EXPECT().Close().Return(nil).Once()
+		d.Show(next, time.Now())
+		assert.False(t, d.Open())
+	}
+}
+
+// The slide starts at the first draw with a renderer and ends; a bubble
+// the compositor closed is dropped and stops animating at once.
+func TestBubbleAnimateAndCompositorClose(t *testing.T) {
+	host := overlaymocks.NewMockBubbleHost(t)
+	log, _ := logger()
+	d := gui.NewBubbleDriver(host, log)
+	s := surface(t, 7, renderer(t))
+	host.EXPECT().Open(mock.Anything).Return(s, nil).Once()
+	start := time.Now()
+	d.Show(done("Done."), start)
+	assert.False(t, d.Animate(start), "not before the surface can draw")
+
+	d.Draw(start)
+	assert.True(t, d.Animate(start.Add(gui.BubbleIn/2)))
+	assert.False(t, d.Animate(start.Add(2*gui.BubbleIn)), "settled")
+
+	d.Closed(99) // another surface: ignored
+	d.Draw(start)
+	assert.True(t, d.Open())
+
+	s.EXPECT().Close().Return(nil).Once()
+	d.Closed(7)
+	d.Draw(start.Add(gui.BubbleIn / 4))
+	assert.False(t, d.Open())
+	assert.False(t, d.Animate(start.Add(gui.BubbleIn/4)), "no bubble, no frames")
+	assert.False(t, d.PillClosed(), "the pill stays")
+}
+
+// A bubble that never got a renderer never animates.
+func TestBubbleNeverConfiguredStill(t *testing.T) {
+	host := overlaymocks.NewMockBubbleHost(t)
+	log, _ := logger()
+	d := gui.NewBubbleDriver(host, log)
+	host.EXPECT().Open(mock.Anything).Return(surface(t, 7, nil), nil).Once()
+	now := time.Now()
+	d.Show(done("Done."), now)
+	d.Draw(now)
+	assert.False(t, d.Animate(now.Add(time.Millisecond)))
+}
+
+// Bubble failures are logged and close the bubble; nothing reaches the
+// pill, and the next summary gets a new bubble.
+func TestBubbleFailuresAreNotFatal(t *testing.T) {
+	host := overlaymocks.NewMockBubbleHost(t)
+	log, buf := logger()
+	d := gui.NewBubbleDriver(host, log)
+
+	host.EXPECT().Open(mock.Anything).Return(nil, errors.New("no layer shell")).Once()
+	d.Show(done("Done."), time.Now())
+	assert.False(t, d.Open())
+	assert.Contains(t, buf.String(), `"message":"overlay bubble"`)
+	assert.NotContains(t, buf.String(), "no layer shell", "error text only at debug level")
+
+	r := renderer(t)
+	s := overlaymocks.NewMockBubbleSurface(t)
+	s.EXPECT().ID().Return(7).Maybe()
+	s.EXPECT().Renderer().Return(r).Maybe()
+	s.EXPECT().Invalidate().Maybe()
+	s.EXPECT().Draw().Return(errors.New("gpu lost")).Once()
+	s.EXPECT().Close().Return(errors.New("already gone")).Once()
+	host.EXPECT().Open(mock.Anything).Return(s, nil).Once()
+	buf.Reset()
+	d.Show(done("Another summary."), time.Now())
+	require.True(t, d.Open())
+	d.Draw(time.Now())
+	assert.False(t, d.Open(), "a failed draw drops the bubble")
+	assert.Equal(t, 2, bytes.Count(buf.Bytes(), []byte(`"overlay bubble"`)), "draw and close failures logged")
+	assert.False(t, d.PillClosed())
+
+	d.Draw(time.Now()) // no bubble: nothing to do
+}
