@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"bnema.dev/libnefer/control"
@@ -128,6 +129,58 @@ func TestRunSendsTargetedActions(t *testing.T) {
 					require.Equal(t, "5s", r.Timeout)
 				}
 			}
+		})
+	}
+}
+
+// lateCancel reports Canceled once canceled is set, without closing Done, so
+// a request sent after that point fails before it is written.
+type lateCancel struct {
+	context.Context
+	canceled atomic.Bool
+}
+
+func (c *lateCancel) Err() error {
+	if c.canceled.Load() {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// A failed focus request must not leave the temporary mark on the window,
+// even when the command was canceled meanwhile.
+func TestFocusWindowDropsMarkOnFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code string // reply to focus-mark; empty: cancel after mark
+		want error
+	}{
+		{"server error", "forbidden", domain.ErrActionFailed},
+		{"server timeout", "timeout", domain.ErrActionUncertain},
+		{"canceled", "", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newActionFixture(t)
+			ctx := &lateCancel{Context: t.Context()}
+			ok := control.Reply{OK: true, Done: control.Settled, Rev: fixtureRev, State: f.st}
+			f.srv.Handle(control.OpDo, func(r control.Request) control.Reply {
+				switch {
+				case strings.HasPrefix(r.Action, "focus-mark"):
+					return control.Reply{ErrorCode: tc.code}
+				case r.Action == "mark nvx-focus" && tc.code == "":
+					ctx.canceled.Store(true)
+				}
+				return ok
+			})
+			_, err := f.x.Run(ctx, domain.Action{Tool: domain.ToolFocusWindow, Window: 11})
+			require.ErrorIs(t, err, tc.want)
+			want := []sent{{"mark nvx-focus", "id:11"}}
+			if tc.code != "" {
+				want = append(want, sent{"focus-mark nvx-focus; unmark nvx-focus", ""})
+			}
+			require.Equal(t, append(want, sent{"unmark nvx-focus", ""}), f.dos())
+			reqs := f.srv.Requests()
+			require.Equal(t, "1s", reqs[len(reqs)-1].Timeout)
 		})
 	}
 }

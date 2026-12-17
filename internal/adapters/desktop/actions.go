@@ -19,6 +19,8 @@ const (
 	revTimeout = 2 * time.Second
 	// focusMark is the temporary mark focus_window moves the focus with.
 	focusMark = "nvx-focus"
+	// cleanupTimeout bounds the removal of focusMark after a failure.
+	cleanupTimeout = time.Second
 )
 
 // Run executes one desktop tool. Window gestures go through targeted control
@@ -32,7 +34,11 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 			if rep, err := x.do(ctx, "mark "+focusMark, control.TargetWindow(a.Window)); err != nil {
 				return rep, err
 			}
-			return x.do(ctx, "focus-mark "+focusMark+"; unmark "+focusMark)
+			rep, err := x.do(ctx, "focus-mark "+focusMark+"; unmark "+focusMark)
+			if err != nil {
+				x.dropFocusMark(ctx)
+			}
+			return rep, err
 		})
 	case domain.ToolToggleFullscreen:
 		return x.targeted(ctx, a.Window, "toggle-fullscreen")
@@ -141,6 +147,17 @@ func (x *executor) gesture(ctx context.Context, id uint64, send func(context.Con
 		return domain.ToolResult{}, err
 	}
 	return domain.ToolResult{Text: deltaText(rep.State, id)}, nil
+}
+
+// dropFocusMark removes the focus mark after a failed focus request, so no
+// stray mark stays on the window. It is best effort and runs even when ctx
+// is already canceled.
+func (x *executor) dropFocusMark(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if _, err := x.client.Do(ctx, "unmark "+focusMark, control.Timeout(cleanupTimeout)); err != nil {
+		x.log.Debug("desktop focus mark cleanup", "err", domain.ErrorClass(err))
+	}
 }
 
 func (x *executor) do(ctx context.Context, action string, opts ...control.ReqOption) (control.Reply, error) {
