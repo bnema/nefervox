@@ -71,13 +71,25 @@ func isCommand(args []string) bool {
 	return len(args) > 0 && (args[0] == "agent" || args[0] == "command")
 }
 
+// agentFactory builds the command sink; confirm answers confirmations
+// (nil declines them).
+type agentFactory func(cfg *config.Config, log *slog.Logger, confirm ports.Confirmer) ports.CommandSink
+
 func run(log *slog.Logger, args []string) error {
-	return runWithAgent(log, args, func(cfg *config.Config, log *slog.Logger) ports.CommandSink {
-		return newAgent(cfg, log)
+	res := newDesktopResources()
+	defer func() {
+		if err := res.Close(); err != nil {
+			log.Warn("desktop", "err", domain.ErrorClass(err))
+		}
+	}()
+	return runWithAgent(log, args, func(cfg *config.Config, log *slog.Logger, confirm ports.Confirmer) ports.CommandSink {
+		a := newAgent(cfg, log, res)
+		a.Confirm = confirm
+		return a
 	})
 }
 
-func runWithAgent(log *slog.Logger, args []string, agent func(*config.Config, *slog.Logger) ports.CommandSink) error {
+func runWithAgent(log *slog.Logger, args []string, agent agentFactory) error {
 	err := dispatch(log, args, agent)
 	if err != nil && !errors.Is(err, domain.ErrCanceled) {
 		var logged any = err
@@ -89,7 +101,7 @@ func runWithAgent(log *slog.Logger, args []string, agent func(*config.Config, *s
 	return err
 }
 
-func dispatch(log *slog.Logger, args []string, agent func(*config.Config, *slog.Logger) ports.CommandSink) error {
+func dispatch(log *slog.Logger, args []string, agent agentFactory) error {
 	cmd := "toggle"
 	if len(args) > 0 {
 		cmd = args[0]
@@ -108,19 +120,19 @@ func dispatch(log *slog.Logger, args []string, agent func(*config.Config, *slog.
 	paths := control.DefaultPaths()
 	switch cmd {
 	case "toggle":
-		return toggle(log, cfg, paths, core.KindDictation)
+		return toggle(log, cfg, paths, core.KindDictation, agent)
 	case "command":
 		if len(args) > 1 {
 			return errCommandUsage
 		}
-		return toggle(log, cfg, paths, core.KindCommand)
+		return toggle(log, cfg, paths, core.KindCommand, agent)
 	case "agent":
 		if len(args) != 2 {
 			return errAgentUsage
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		res, err := agentCommand{sink: agent(cfg, log), provider: cfg.AgentProvider()}.Submit(ctx, domain.ModeHeadless, domain.Normalize(args[1]))
+		res, err := agentCommand{sink: agent(cfg, log, nil), provider: cfg.AgentProvider()}.Submit(ctx, domain.ModeHeadless, domain.Normalize(args[1]))
 		if err != nil {
 			return err
 		}
@@ -178,7 +190,7 @@ const errorLinger = 2500 * time.Millisecond
 // toggle starts a dictation (or a command), or stops the running dictation.
 // With kind command, a call while an instance runs is one more press of the
 // command shortcut.
-func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core.Kind) error {
+func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core.Kind, agent agentFactory) error {
 	press := domain.CommandToggle
 	if kind == core.KindCommand {
 		press = domain.CommandPress
@@ -266,7 +278,9 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		s.Sink, s.Fallback = nil, nil
 		s.Kind, s.Mode, s.Window, s.Log, s.Start = core.KindCommand, mode, cfg.CommandWindow(), log, start
 		s.SpeechProvider = cfg.Provider
-		s.Command = agentCommand{sink: newAgent(cfg, log), provider: cfg.AgentProvider()}
+		// A desktop highlight stays as long as the summary.
+		s.SuccessLinger, s.ConfirmTimeout = cfg.Agent.Highlight, cfg.Agent.ConfirmTimeout
+		s.Command = agentCommand{sink: agent(cfg, log, s), provider: cfg.AgentProvider()}
 		return runSession(ctx, log, cfg, s, srv.Commands(), "command")
 	}
 	s.Streamer, _ = tr.(ports.StreamTranscriber)
@@ -289,7 +303,7 @@ func (a agentCommand) Submit(ctx context.Context, mode domain.CommandMode, text 
 	return res, domain.WithCommandLoginProvider(err, a.provider)
 }
 
-func newAgent(cfg *config.Config, log *slog.Logger) *core.Agent {
+func newAgent(cfg *config.Config, log *slog.Logger, res *desktopResources) *core.Agent {
 	p, err := planner.New(planner.Config{
 		Provider: cfg.AgentProvider(), Model: cfg.AgentModel(), Store: fileStore(), Log: log,
 	})
@@ -308,6 +322,7 @@ func newAgent(cfg *config.Config, log *slog.Logger) *core.Agent {
 				ResultDir: resultDir, ResultDirErr: pathErr, Size: "1024x640",
 				TTL: cfg.Agent.Timeout + 30*time.Second,
 			}},
+			domain.ModeDesktop: res.executors(string(cfg.Agent.DesktopSession)),
 		},
 		Limits: domain.AgentLimits{Timeout: cfg.Agent.Timeout},
 		Log:    log,

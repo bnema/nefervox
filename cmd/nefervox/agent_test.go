@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"bnema.dev/nefervox/internal/adapters/config"
+	"bnema.dev/nefervox/internal/adapters/desktop"
+	"bnema.dev/nefervox/internal/adapters/headless"
 	"bnema.dev/nefervox/internal/core"
 	"bnema.dev/nefervox/internal/domain"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
@@ -48,7 +50,7 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 			agent := &core.Agent{Planner: planner, Log: log, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: portsmocks.NewMockExecutors(t)}}
 			var err error
 			if mode == "agent" {
-				err = runWithAgent(log, []string{"agent", "note"}, func(*config.Config, *slog.Logger) ports.CommandSink { return agent })
+				err = runWithAgent(log, []string{"agent", "note"}, func(*config.Config, *slog.Logger, ports.Confirmer) ports.CommandSink { return agent })
 				require.Contains(t, logs.String(), "msg=nefervox")
 			} else {
 				rec := portsmocks.NewMockRecording(t)
@@ -82,4 +84,35 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 			require.Equal(t, want, domain.CommandErrorMessage(err))
 		})
 	}
+}
+
+func TestNewAgentWiresDesktopMode(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/test")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-7")
+	cfg, _, err := config.Load()
+	require.NoError(t, err)
+	cfg.Agent.DesktopSession = "work"
+	res := newDesktopResources()
+	t.Cleanup(func() { require.NoError(t, res.Close()) })
+
+	a := newAgent(cfg, slog.New(slog.DiscardHandler), res)
+	require.IsType(t, headless.Executors{}, a.Modes[domain.ModeHeadless])
+	ex, ok := a.Modes[domain.ModeDesktop].(desktop.Executors)
+	require.True(t, ok)
+	require.Equal(t, "work", ex.Opts.SessionID)
+	require.Equal(t, "/run/user/test", ex.Opts.RuntimeDir)
+	require.Equal(t, "wayland-7", ex.Opts.Display)
+	require.Same(t, res.highlighter, ex.Opts.Highlighter)
+	require.Same(t, res.capture, ex.Opts.Capture)
+	require.Nil(t, a.Confirm)
+}
+
+// No highlight requested: closing starts no Wayland client.
+func TestLazyHighlighterWithoutShow(t *testing.T) {
+	l := &lazyHighlighter{display: "wayland-never"}
+	require.NoError(t, l.Clear())
+	require.NoError(t, l.Close())
+	require.Nil(t, l.h)
 }
