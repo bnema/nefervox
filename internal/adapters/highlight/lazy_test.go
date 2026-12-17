@@ -145,3 +145,41 @@ func TestLazyFailedShowShowsNothing(t *testing.T) {
 	s.EXPECT().Close().Return(nil).Once()
 	require.NoError(t, l.Close())
 }
+
+// A delayed removal that already started finishes before the next Show
+// reaches the Surface, so it can never remove the newer highlight.
+func TestLazyRemovalAndShowDoNotInterleave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, s, _ := lazyWith(t)
+		s.EXPECT().Show(mock.Anything, ring).Return(nil).Once()
+		require.NoError(t, l.Show(t.Context(), ring))
+		l.ClearAfter(time.Second)
+
+		release := make(chan struct{})
+		var events []string
+		s.EXPECT().Clear().RunAndReturn(func() error {
+			events = append(events, "clear start")
+			<-release
+			events = append(events, "clear end")
+			return nil
+		}).Once()
+		time.Sleep(time.Second)
+		synctest.Wait() // the removal is inside Surface.Clear
+
+		s.EXPECT().Show(mock.Anything, ring).RunAndReturn(func(context.Context, domain.Highlight) error {
+			events = append(events, "show")
+			return nil
+		}).Once()
+		shown := make(chan error, 1)
+		go func() { shown <- l.Show(t.Context(), ring) }()
+		synctest.Wait()
+		require.Equal(t, []string{"clear start"}, events, "Show waits for the removal")
+
+		close(release)
+		require.NoError(t, <-shown)
+		require.Equal(t, []string{"clear start", "clear end", "show"}, events)
+		require.Empty(t, waiting(l), "the new highlight stays")
+		s.EXPECT().Close().Return(nil).Once()
+		require.NoError(t, l.Close())
+	})
+}

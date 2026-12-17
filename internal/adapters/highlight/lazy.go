@@ -21,6 +21,11 @@ type Surface interface {
 // it removes a kept highlight after its linger.
 type Lazy struct {
 	start func() Surface
+	// ops serializes Show, Clear and the delayed removal on the Surface, so
+	// a removal that passed its generation check cannot clear a newer
+	// highlight. A one-slot channel, not a mutex: Close must not wait for
+	// it, and tests see a blocked send as durably blocked.
+	ops chan struct{}
 
 	mu      sync.Mutex
 	s       Surface
@@ -40,10 +45,16 @@ func NewLazy(display string) *Lazy {
 func newLazy(start func() Surface) *Lazy {
 	idle := make(chan struct{})
 	close(idle)
-	return &Lazy{start: start, idle: idle}
+	return &Lazy{start: start, ops: make(chan struct{}, 1), idle: idle}
 }
 
 func (l *Lazy) Show(ctx context.Context, h domain.Highlight) error {
+	select {
+	case l.ops <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-l.ops }()
 	l.mu.Lock()
 	l.cancelLocked()
 	if l.s == nil {
@@ -63,6 +74,8 @@ func (l *Lazy) Show(ctx context.Context, h domain.Highlight) error {
 }
 
 func (l *Lazy) Clear() error {
+	l.ops <- struct{}{}
+	defer func() { <-l.ops }()
 	l.mu.Lock()
 	l.cancelLocked()
 	l.hiddenLocked()
@@ -85,6 +98,8 @@ func (l *Lazy) ClearAfter(d time.Duration) {
 	}
 	gen := l.gen
 	l.timer = time.AfterFunc(d, func() {
+		l.ops <- struct{}{}
+		defer func() { <-l.ops }()
 		l.mu.Lock()
 		if l.gen != gen {
 			l.mu.Unlock()
