@@ -37,8 +37,8 @@ func (executor) Brief() string {
 func (executor) Prompt(domain.Action) string { return "" }
 func (executor) Lost() <-chan struct{}       { return nil }
 func (executor) LossErr() error              { return nil }
-func (executor) Pause()                     {}
-func (executor) Resume()                    {}
+func (executor) Pause()                      {}
+func (executor) Resume()                     {}
 
 func (e executor) Keep(ctx context.Context) (string, error) { return e.ws.Keep(ctx) }
 func (e executor) Close() error                             { return e.ws.Close() }
