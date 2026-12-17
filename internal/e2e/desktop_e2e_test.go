@@ -229,13 +229,21 @@ func isRing(img image.Image, x, y int) bool {
 	return true
 }
 
-// awaitRing shoots the output until the ring's left border shows at the
-// middle of rect; the ring draws after Show returns.
+// ringShots caps the shots awaitRing takes. The ring needed one or two in
+// measured runs.
+const ringShots = 10
+
+// awaitRing checks that the ring's left border shows at the middle of rect.
+// Each shot waits for the next presented frame, but nothing tells when the
+// ring is in one: Show returns once the layer surface exists, the
+// highlighter draws its first frame after configure and dmabuf feedback, and
+// the control state lists no layer surfaces. So it takes up to ringShots
+// shots, one presented frame apart, instead of one.
 func (d *testDesktop) awaitRing(t *testing.T, ctx context.Context, output string, rect domain.Rect) {
 	t.Helper()
 	x, y := rect.X+2, rect.Y+rect.H/2
 	var last string
-	for ctx.Err() == nil {
+	for range ringShots {
 		shots, err := d.c.Shot(ctx, []string{output}, true, 10*time.Second)
 		require.NoError(t, err)
 		require.Len(t, shots, 1)
@@ -246,7 +254,7 @@ func (d *testDesktop) awaitRing(t *testing.T, ctx context.Context, output string
 		}
 		last = fmt.Sprint(img.At(x, y))
 	}
-	t.Fatalf("no ring at %d,%d: last pixel %s: %v", x, y, last, ctx.Err())
+	t.Fatalf("no ring at %d,%d after %d shots: last pixel %s", x, y, ringShots, last)
 }
 
 func TestDesktopMoveHighlight(t *testing.T) {
