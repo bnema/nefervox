@@ -6,6 +6,9 @@
 //	nefervox command        start a command; quick presses switch Desktop/Headless,
 //	                        a press after a pause finishes it
 //	nefervox agent TEXT     run a typed command in an isolated editor
+//	nefervox agent --desktop TEXT
+//	                        run a typed command on the desktop; asks on the
+//	                        terminal before closing a window
 //	nefervox cancel         discard the running dictation or command
 //	nefervox transcribe F   transcribe a WAV file and print the text
 //	nefervox type TEXT      type TEXT into the focused window
@@ -49,7 +52,7 @@ import (
 var version = "dev"
 
 var (
-	errAgentUsage   = errors.New("usage: nefervox agent TEXT")
+	errAgentUsage   = errors.New("usage: nefervox agent [--desktop] TEXT")
 	errCommandUsage = errors.New("usage: nefervox command")
 )
 
@@ -127,12 +130,17 @@ func dispatch(log *slog.Logger, args []string, agent agentFactory) error {
 		}
 		return toggle(log, cfg, paths, core.KindCommand, agent)
 	case "agent":
-		if len(args) != 2 {
-			return errAgentUsage
+		mode, text, err := parseAgentArgs(args[1:])
+		if err != nil {
+			return err
+		}
+		var confirm ports.Confirmer
+		if mode == domain.ModeDesktop {
+			confirm = newTTYConfirmer()
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		res, err := agentCommand{sink: agent(cfg, log, nil), provider: cfg.AgentProvider()}.Submit(ctx, domain.ModeHeadless, domain.Normalize(args[1]))
+		res, err := agentCommand{sink: agent(cfg, log, confirm), provider: cfg.AgentProvider()}.Submit(ctx, mode, domain.Normalize(text))
 		if err != nil {
 			return err
 		}
@@ -178,7 +186,7 @@ func dispatch(log *slog.Logger, args []string, agent agentFactory) error {
 	case "providers":
 		return listProviders(cfg)
 	case "-h", "--help", "help":
-		fmt.Println("usage: nefervox [toggle|command|agent TEXT|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT|version]")
+		fmt.Println("usage: nefervox [toggle|command|agent [--desktop] TEXT|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT|version]")
 		return nil
 	}
 	return fmt.Errorf("unknown command %q", cmd)
