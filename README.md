@@ -101,8 +101,8 @@ The ring stays for `agent.highlight` after the summary.
 
 **Confirmation.** Before `close_window`, the pill shows "Close <app>?" with an
 amber dot. One press of the command shortcut within `agent.confirm-timeout`
-confirms; a timeout or `nefervox cancel` declines, and the agent is told "not
-confirmed". `nefervox agent --desktop` asks on the terminal (`y` confirms) and
+confirms; a timeout declines, and the agent is told "not confirmed".
+`nefervox cancel` stops the whole command. `nefervox agent --desktop` asks on the terminal (`y` confirms) and
 declines when there is no terminal.
 
 **Guard.** The command stops at once, with no further gesture, and clears the
