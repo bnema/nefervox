@@ -26,9 +26,13 @@ type model struct {
 	since   time.Time // when the phase started
 	levels  [bars]float64
 	sampled time.Time
+	top     bool // the overlay sits at the top edge: the bubble goes below the pill
+	// bubbleAt is when the bubble surface could first draw; zero until then.
+	// Its slide and fade run from there.
+	bubbleAt time.Time
 }
 
-func newModel() *model { return &model{} }
+func newModel(top bool) *model { return &model{top: top} }
 
 func (m *model) set(v domain.View, now time.Time) {
 	if v.Phase != m.v.Phase {
@@ -52,8 +56,19 @@ func (m *model) animate(now time.Time) bool {
 		return true
 	case domain.PhaseTranscribing, domain.PhaseWorking:
 		return true
+	case domain.PhaseDone:
+		// One frame past the end settles the bubble in its final place.
+		return m.summary() != "" && (m.bubbleAt.IsZero() || now.Sub(m.bubbleAt) < bubbleIn+tick)
 	}
 	return false
+}
+
+// summary is the text of the bubble, or "" when there is none.
+func (m *model) summary() string {
+	if m.v.Phase != domain.PhaseDone {
+		return ""
+	}
+	return bubbleText(m.v.Message)
 }
 
 const (
@@ -66,6 +81,29 @@ const (
 	cssLabel = "color:#f2f2f2"
 	cssMode  = "color:#f2f2f2;font-size:13px;font-weight:600;width:64px"
 	cssError = "color:#ff8a80"
+
+	// The summary bubble: opaque black, no border, white text. It
+	// shrink-wraps short text and wraps longer text at bubbleMaxW.
+	cssBubble = "box-sizing:border-box;max-width:%dpx;padding:12px 16px;border-radius:14px;" +
+		"background-color:#000000;opacity:%.2f"
+	cssSummary = "color:#ffffff;font-size:15px;line-height:1.4;opacity:%.2f"
+	// The tail is a CSS border triangle pointing at the pill.
+	cssTail = "width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;" +
+		"border-%s:8px solid #000000;opacity:%.2f"
+	cssBubbleRoot = "display:flex;flex-direction:column;align-items:center;padding:%.1fpx 0 %.1fpx 0"
+	// cssBubbleFill keeps the bubble against the pill side when the surface
+	// is taller than the bubble (a size estimated without Measure).
+	cssBubbleFill = ";box-sizing:border-box;width:100%%;height:100%%;justify-content:%s"
+)
+
+const (
+	// bubbleMaxW is the widest bubble, in logical pixels; longer text wraps.
+	bubbleMaxW = 560
+	// bubbleSlide is how far the bubble rises from the pill while it fades
+	// in; it then rests that far from the pill. The surface keeps the room.
+	bubbleSlide = 8
+	// bubbleIn is how long the bubble slides and fades in.
+	bubbleIn = 180 * time.Millisecond
 )
 
 func cssDot(color string, alpha float64) string {
@@ -100,7 +138,8 @@ func view(f *nefergui.Frame, m *model, now time.Time) {
 		}
 		pill.Text(phaseLabel(m.v.Phase), nefergui.Key("label"), nefergui.Inline(cssLabel))
 	case domain.PhaseDone:
-		pill.Text(doneLabel(m.v.Message), nefergui.Key("label"), nefergui.Inline(cssLabel))
+		// A summary goes to the bubble: the pill just confirms.
+		pill.Text("✓", nefergui.Key("label"), nefergui.Inline(cssLabel))
 	case domain.PhaseConfirm:
 		dot, label := confirmPill(m.v.Message)
 		pill.Box(nefergui.Key("dot"), nefergui.Inline(dot))
@@ -127,11 +166,55 @@ func confirmPill(message string) (dot, label string) {
 	return cssDot("#ffb300", 1), oneLine(message)
 }
 
-func doneLabel(msg string) string {
-	if msg == "" {
-		return "✓"
+// bubbleView draws the summary bubble with its tail toward the pill. fill
+// stretches the root over the surface; Measure takes the view without it, so
+// the surface shrink-wraps the bubble.
+func bubbleView(f *nefergui.Frame, m *model, now time.Time, fill bool) {
+	p := 1.0
+	if !m.bubbleAt.IsZero() {
+		p = min(1, max(0, float64(now.Sub(m.bubbleAt))/float64(bubbleIn)))
+	} else if fill {
+		p = 0 // not drawn yet: start hidden
 	}
-	return "✓ " + oneLine(msg)
+	e := 1 - (1-p)*(1-p) // ease out
+	// The bubble starts against the pill and rises away from it.
+	near, far := bubbleSlide*e, bubbleSlide*(1-e)
+	pt, pb, side, justify := far, near, "top", "flex-end"
+	if m.top {
+		pt, pb, side, justify = near, far, "bottom", "flex-start"
+	}
+	css := fmt.Sprintf(cssBubbleRoot, pt, pb)
+	if fill {
+		css += fmt.Sprintf(cssBubbleFill, justify)
+	}
+	root := f.Root(nefergui.Inline(css))
+	tail := func() {
+		root.Box(nefergui.Key("tail"), nefergui.Inline(fmt.Sprintf(cssTail, side, e)))
+	}
+	if m.top {
+		tail()
+	}
+	root.Column(nefergui.Key("bubble"), nefergui.Inline(fmt.Sprintf(cssBubble, bubbleMaxW, e))).
+		Text(m.summary(), nefergui.Key("summary"), nefergui.Inline(fmt.Sprintf(cssSummary, e)))
+	if !m.top {
+		tail()
+	}
+}
+
+// bubbleText is the whole summary, never truncated: spaces are collapsed
+// within each line, line breaks are kept and blank lines dropped.
+func bubbleText(msg string) string {
+	var b strings.Builder
+	for line := range strings.Lines(msg) {
+		if line = strings.Join(strings.Fields(line), " "); line == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(line)
+	}
+	return b.String()
 }
 
 // modeLabel is the pill label of a command mode; dictation has none.

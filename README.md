@@ -45,8 +45,8 @@ bind.cmd+shift+space = spawn nefervox command
 Headless mode sends only the final transcript to the agent. Each command runs
 in a private NeferWL session with a text editor. The agent edits that document
 through a fixed set of tools and does not type into the focused desktop window
-or copy the transcript to the clipboard. The pill shows progress and the final
-summary. Results are saved in `$XDG_STATE_HOME/nefervox/results/` (default
+or copy the transcript to the clipboard. The pill shows progress; the final
+summary appears in full in a speech bubble next to it. Results are saved in `$XDG_STATE_HOME/nefervox/results/` (default
 `~/.local/state/nefervox/results/`) as `document.txt` and, when capture is
 available, `screen.png`.
 

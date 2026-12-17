@@ -3,6 +3,7 @@ package gui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -38,10 +39,39 @@ func TestPhaseLabel(t *testing.T) {
 	assert.Equal(t, "Working", phaseLabel(domain.PhaseWorking))
 }
 
-func TestDoneLabel(t *testing.T) {
-	assert.Equal(t, "✓", doneLabel(""))
-	assert.Equal(t, "✓ Note written", doneLabel("Note\nwritten"))
-	assert.Equal(t, "✓ "+strings.Repeat("é", 59)+"…", doneLabel(strings.Repeat("é", 100)))
+func TestBubbleText(t *testing.T) {
+	assert.Empty(t, bubbleText(""))
+	assert.Empty(t, bubbleText(" \n\t\n"))
+	assert.Equal(t, "Note written", bubbleText("  Note \t written  "))
+	assert.Equal(t, "First line\nSecond line", bubbleText("First   line\n\n  Second line\n"))
+	assert.Equal(t, longSummary, bubbleText(longSummary), "never truncated")
+	assert.NotContains(t, bubbleText(strings.Repeat("é", 1000)), "…")
+	assert.Len(t, []rune(bubbleText(strings.Repeat("é", 1000))), 1000)
+}
+
+func TestModelSummary(t *testing.T) {
+	m := newModel(false)
+	m.set(domain.View{Phase: domain.PhaseDone, Message: longSummary}, time.Now())
+	assert.Equal(t, longSummary, m.summary())
+	m.set(domain.View{Phase: domain.PhaseDone}, time.Now())
+	assert.Empty(t, m.summary(), "no summary, no bubble")
+	for _, p := range []domain.Phase{domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseWorking, domain.PhaseConfirm, domain.PhaseError} {
+		m.set(domain.View{Phase: p, Message: "a message"}, time.Now())
+		assert.Empty(t, m.summary(), "phase %d keeps the pill only", p)
+	}
+}
+
+// The bubble fades in once, then stops asking for frames.
+func TestBubbleAnimate(t *testing.T) {
+	now := time.Now()
+	m := newModel(false)
+	m.set(domain.View{Phase: domain.PhaseDone, Message: "Done"}, now)
+	assert.True(t, m.animate(now), "waits for the bubble surface")
+	m.bubbleAt = now
+	assert.True(t, m.animate(now.Add(bubbleIn/2)))
+	assert.False(t, m.animate(now.Add(bubbleIn+2*tick)))
+	m.set(domain.View{Phase: domain.PhaseDone}, now)
+	assert.False(t, m.animate(now), "a bare check mark does not animate")
 }
 
 func TestConfirmPill(t *testing.T) {
