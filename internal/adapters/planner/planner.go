@@ -1,4 +1,4 @@
-// Package planner adapts streaming chat to the headless agent's planner port.
+// Package planner adapts streaming chat to the agent's planner port.
 package planner
 
 import (
@@ -19,8 +19,6 @@ import (
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
 )
-
-var systemPrompt = domain.EditorTools().System
 
 // Planner builds conversations backed by a streaming chat provider.
 type Planner struct {
@@ -75,37 +73,40 @@ func (p *Planner) Check() (vision bool, err error) {
 	return matrix.Support(p.Provider, ai.Images) != ai.No, nil
 }
 
-var (
-	textTools   = sync.OnceValue(func() []ai.Tool { return convertTools(false) })
-	visionTools = sync.OnceValue(func() []ai.Tool { return convertTools(true) })
-)
+type toolCacheKey struct {
+	name   string
+	vision bool
+}
 
-func convertTools(vision bool) []ai.Tool {
-	specs := domain.Tools(vision)
+var toolCache sync.Map // toolCacheKey -> []ai.Tool
+
+func cachedTools(set domain.ToolSet, vision bool) []ai.Tool {
+	key := toolCacheKey{set.Name, vision}
+	if cached, ok := toolCache.Load(key); ok {
+		return cached.([]ai.Tool)
+	}
+	specs := set.Specs(vision)
 	tools := make([]ai.Tool, 0, len(specs))
 	for _, spec := range specs {
 		tools = append(tools, ai.Tool{Name: string(spec.Name), Description: spec.Description, Schema: spec.Schema})
 	}
-	return tools
+	cached, _ := toolCache.LoadOrStore(key, tools)
+	return cached.([]ai.Tool)
 }
 
-func (p *Planner) Begin(text string, vision bool) ports.PlanConversation {
-	toolList := textTools
-	if vision {
-		toolList = visionTools
-	}
-	return &conversation{chat: p.Chat, model: p.Model, cliName: p.CLIName, tools: toolList(), history: []ai.Message{{
+func (p *Planner) Begin(req domain.PlanRequest) ports.PlanConversation {
+	return &conversation{chat: p.Chat, model: p.Model, cliName: p.CLIName, system: req.Tools.System, tools: cachedTools(req.Tools, req.Vision), history: []ai.Message{{
 		Role:  ai.RoleUser,
-		Parts: []ai.Part{ai.Text{Text: "Transcript (final): " + text + "\nWorkspace: an empty text document is open in an editor, cursor at the start, in insert mode."}},
+		Parts: []ai.Part{ai.Text{Text: "Transcript (final): " + req.Text + "\n" + req.Brief}},
 	}}}
 }
 
 type conversation struct {
-	chat           ai.Chat
-	model, cliName string
-	tools          []ai.Tool
-	history        []ai.Message
-	pending        []domain.ToolResult
+	chat                   ai.Chat
+	model, cliName, system string
+	tools                  []ai.Tool
+	history                []ai.Message
+	pending                []domain.ToolResult
 }
 
 func (c *conversation) Turn(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (calls int, err error) {
@@ -114,7 +115,7 @@ func (c *conversation) Turn(ctx context.Context, act func(domain.ToolCall) domai
 		messages = append(messages, resultMessage(c.pending))
 	}
 	events, err := c.chat.Stream(ctx, ai.ChatRequest{
-		Model: c.model, System: systemPrompt, Messages: messages, Tools: c.tools, MaxTokens: 2048,
+		Model: c.model, System: c.system, Messages: messages, Tools: c.tools, MaxTokens: 2048,
 	})
 	if err != nil {
 		return 0, mapError(err, c.cliName)

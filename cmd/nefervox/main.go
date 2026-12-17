@@ -303,10 +303,12 @@ func newAgent(cfg *config.Config, log *slog.Logger) *core.Agent {
 	}
 	return &core.Agent{
 		Planner: p,
-		Workspaces: &headless.Workspaces{Opts: headless.Options{
-			ResultDir: resultDir, ResultDirErr: pathErr, Size: "1024x640",
-			TTL: cfg.Agent.Timeout + 30*time.Second,
-		}},
+		Modes: map[domain.CommandMode]ports.Executors{
+			domain.ModeHeadless: headless.Executors{Opts: headless.Options{
+				ResultDir: resultDir, ResultDirErr: pathErr, Size: "1024x640",
+				TTL: cfg.Agent.Timeout + 30*time.Second,
+			}},
+		},
 		Limits: domain.AgentLimits{Timeout: cfg.Agent.Timeout},
 		Log:    log,
 	}

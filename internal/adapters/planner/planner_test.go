@@ -30,7 +30,7 @@ func TestCheckAndBeginAreOffline(t *testing.T) {
 	vision, err := p.Check()
 	require.NoError(t, err)
 	require.False(t, vision)
-	require.NotNil(t, p.Begin("note", vision))
+	require.NotNil(t, p.Begin(domain.PlanRequest{Text: "note", Vision: vision, Tools: domain.EditorTools()}))
 	p.LoggedIn = func() error { return ai.ErrLoginExpired }
 	_, err = p.Check()
 	require.ErrorIs(t, err, domain.ErrUnauthorized)
@@ -45,9 +45,10 @@ func TestConversationToolsAndRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			chat := aimocks.NewMockChat(t)
 			p := Planner{Chat: chat, Model: "model", CLIName: "chatgpt"}
-			conv := p.Begin("write a note", tc.vision)
+			set := domain.EditorTools()
+			conv := p.Begin(domain.PlanRequest{Text: "write a note", Brief: "Workspace: test brief.", Vision: tc.vision, Tools: set})
 			ctx := context.Background()
-			initial := ai.Message{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Transcript (final): write a note\nWorkspace: an empty text document is open in an editor, cursor at the start, in insert mode."}}}
+			initial := ai.Message{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Transcript (final): write a note\nWorkspace: test brief."}}}
 			first := ai.ToolCall{ID: "1", Name: "read_document", Args: []byte(`{}`)}
 			second := ai.ToolCall{ID: "2", Name: "press_key", Args: []byte(`{"key":"Return"}`)}
 			if tc.vision {
@@ -56,7 +57,7 @@ func TestConversationToolsAndRetry(t *testing.T) {
 			var request ai.ChatRequest
 			chat.EXPECT().Stream(ctx, mock.Anything).RunAndReturn(func(_ context.Context, req ai.ChatRequest) (<-chan ai.Event, error) {
 				require.Equal(t, "model", req.Model)
-				require.Equal(t, systemPrompt, req.System)
+				require.Equal(t, set.System, req.System)
 				require.Equal(t, 2048, req.MaxTokens)
 				require.Equal(t, []ai.Message{initial}, req.Messages)
 				require.Len(t, req.Tools, tc.count)
@@ -111,16 +112,44 @@ func TestConversationErrors(t *testing.T) {
 	p := Planner{Chat: chat, CLIName: "chatgpt"}
 	ctx := context.Background()
 	chat.EXPECT().Stream(ctx, mock.Anything).Return(nil, ai.ErrLoginExpired).Once()
-	calls, err := p.Begin("note", false).Turn(ctx, nil)
+	calls, err := p.Begin(domain.PlanRequest{Text: "note", Tools: domain.EditorTools()}).Turn(ctx, nil)
 	require.ErrorIs(t, err, domain.ErrUnauthorized)
 	require.Zero(t, calls)
 
 	call := ai.ToolCall{ID: "1", Name: "read_document", Args: []byte(`{}`)}
 	chat.EXPECT().Stream(ctx, mock.Anything).Return(eventStream(ai.ToolCallEvent{Call: call}, ai.Done{Err: ai.ErrIncomplete}), nil).Once()
-	calls, err = p.Begin("note", false).Turn(ctx, func(c domain.ToolCall) domain.ToolResult {
+	calls, err = p.Begin(domain.PlanRequest{Text: "note", Tools: domain.EditorTools()}).Turn(ctx, func(c domain.ToolCall) domain.ToolResult {
 		require.Equal(t, domain.ToolCall{ID: call.ID, Name: call.Name, Args: call.Args}, c)
 		return domain.ToolResult{CallID: c.ID}
 	})
 	require.ErrorIs(t, err, domain.ErrModelTransient)
 	require.Equal(t, 1, calls)
+}
+
+func TestBeginCachesSpecsByToolSetAndVision(t *testing.T) {
+	p := Planner{}
+	for _, set := range []domain.ToolSet{domain.EditorTools(), domain.DesktopTools()} {
+		set.Name = t.Name() + "/" + set.Name
+		specs := set.Specs
+		calls := 0
+		set.Specs = func(vision bool) []domain.ToolSpec {
+			calls++
+			return specs(vision)
+		}
+		for _, vision := range []bool{false, true} {
+			req := domain.PlanRequest{Text: "request", Brief: "brief", Vision: vision, Tools: set}
+			first := p.Begin(req).(*conversation)
+			req.Tools.System += " changed"
+			second := p.Begin(req).(*conversation)
+			require.Equal(t, set.System, first.system)
+			require.Equal(t, req.Tools.System, second.system)
+			require.Same(t, &first.tools[0], &second.tools[0])
+			require.Len(t, first.tools, len(specs(vision)))
+			for i, spec := range specs(vision) {
+				require.Equal(t, string(spec.Name), first.tools[i].Name)
+			}
+			toolCache.Delete(toolCacheKey{set.Name, vision})
+		}
+		require.Equal(t, 2, calls)
+	}
 }

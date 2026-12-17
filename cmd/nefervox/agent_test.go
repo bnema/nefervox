@@ -45,7 +45,7 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 			if mode == "speech" {
 				want = "Provider login required: run nefervox login chatgpt"
 			}
-			agent := &core.Agent{Planner: planner, Log: log}
+			agent := &core.Agent{Planner: planner, Log: log, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: portsmocks.NewMockExecutors(t)}}
 			var err error
 			if mode == "agent" {
 				err = runWithAgent(log, []string{"agent", "note"}, func(*config.Config, *slog.Logger) ports.CommandSink { return agent })

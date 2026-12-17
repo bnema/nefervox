@@ -118,7 +118,7 @@ type CommandSink interface {
 type Planner interface {
 	// Check reports a provider without tool calls (wraps domain.ErrCapabilityMissing) or without a usable login; vision says whether images are supported.
 	Check() (vision bool, err error)
-	Begin(text string, vision bool) PlanConversation
+	Begin(req domain.PlanRequest) PlanConversation
 }
 
 // PlanConversation is one command's conversation, used from one goroutine.

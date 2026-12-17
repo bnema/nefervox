@@ -24,6 +24,7 @@ import (
 	"bnema.dev/nefervox/internal/core"
 	"bnema.dev/nefervox/internal/domain"
 	aimocks "bnema.dev/nefervox/internal/mocks/ai"
+	"bnema.dev/nefervox/internal/ports"
 )
 
 func requireTools(t *testing.T) string {
@@ -73,7 +74,14 @@ func setup(t *testing.T, onSession func(*session.Session)) (*core.Agent, *aimock
 	results := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Workspaces: &headless.Workspaces{Opts: headless.Options{Bin: bin, OnSession: onSession, ResultDir: results, Size: "1024x640", TTL: 2 * time.Minute}}}
+	a := &core.Agent{
+		Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"},
+		Modes: map[domain.CommandMode]ports.Executors{
+			domain.ModeHeadless: headless.Executors{Opts: headless.Options{
+				Bin: bin, OnSession: onSession, ResultDir: results, Size: "1024x640", TTL: 2 * time.Minute,
+			}},
+		},
+	}
 	return a, chat, ctx, results
 }
 

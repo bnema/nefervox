@@ -5,18 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
 )
 
-// Agent executes final transcripts in isolated headless workspaces.
+// Agent executes final transcripts through the selected mode.
 type Agent struct {
-	Planner    ports.Planner
-	Workspaces ports.Workspaces
-	Limits     domain.AgentLimits
-	Log        *slog.Logger
+	Planner ports.Planner
+	Modes   map[domain.CommandMode]ports.Executors
+	Confirm ports.Confirmer
+	Limits  domain.AgentLimits // Only Timeout overrides the tool set.
+	Log     *slog.Logger
 }
 
 var _ ports.CommandSink = (*Agent)(nil)
@@ -35,12 +37,13 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		if err != nil {
 			errType = fmt.Sprintf("%T", err)
 		}
-		log.Info("headless command", "turns", turns, "actions", actions, "shots", shots,
+		log.Info("agent command", "mode", mode.String(), "turns", turns, "actions", actions, "shots", shots,
 			"open_ms", openTime.Milliseconds(), "first_action_ms", firstAction.Milliseconds(),
 			"total_ms", time.Since(start).Milliseconds(), "err", errType)
 	}()
 
-	if mode != domain.ModeHeadless {
+	ex := a.Modes[mode]
+	if ex == nil {
 		return domain.CommandResult{}, domain.ErrCommandUnavailable
 	}
 	if text == "" {
@@ -50,82 +53,83 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	if err != nil {
 		return domain.CommandResult{}, err
 	}
-	if err := a.Workspaces.Check(); err != nil {
+	if err := ex.Check(); err != nil {
 		return domain.CommandResult{}, err
 	}
 
-	limits, defaults := a.Limits, domain.DefaultAgentLimits
-	limits.MaxTurns = limitOrDefault(limits.MaxTurns, defaults.MaxTurns)
-	limits.MaxActions = limitOrDefault(limits.MaxActions, defaults.MaxActions)
-	limits.MaxShots = limitOrDefault(limits.MaxShots, defaults.MaxShots)
-	limits.MaxToolErrors = limitOrDefault(limits.MaxToolErrors, defaults.MaxToolErrors)
-	limits.ModelRetries = limitOrDefault(limits.ModelRetries, defaults.ModelRetries)
-	limits.RetryDelay = limitOrDefault(limits.RetryDelay, defaults.RetryDelay)
-	limits.Timeout = limitOrDefault(limits.Timeout, defaults.Timeout)
-
+	tools := ex.Tools()
+	limits := tools.Limits
+	limits.Timeout = limitOrDefault(a.Limits.Timeout, limitOrDefault(limits.Timeout, domain.DefaultAgentLimits.Timeout))
 	timeoutCtx, cancel := context.WithTimeout(ctx, limits.Timeout)
-	ctx, cancelOpen := context.WithCancelCause(timeoutCtx)
-	type openResult struct {
-		ws      ports.Workspace
-		err     error
-		elapsed time.Duration
-	}
-	opened := make(chan openResult, 1)
-	go func() {
-		before := time.Now()
-		ws, err := a.Workspaces.Open(ctx, vision)
-		if err != nil {
-			cancelOpen(err)
-		}
-		opened <- openResult{ws, err, time.Since(before)}
-	}()
-	var ws ports.Workspace
-	var openErr error
-	receive := func(r openResult) {
-		ws, openErr, openTime = r.ws, r.err, r.elapsed
-		opened = nil
-	}
-	defer func() {
-		cancel()
-		cancelOpen(nil)
-		if opened != nil {
-			receive(<-opened)
-		}
-		if ws != nil {
+	defer cancel()
+	ctx, cancelRun := context.WithCancelCause(timeoutCtx)
+	defer cancelRun(nil)
+
+	before := time.Now()
+	ws, err := ex.Open(ctx, vision)
+	openTime = time.Since(before)
+	if ws != nil {
+		defer func() {
 			if closeErr := ws.Close(); closeErr != nil {
 				err = errors.Join(err, closeErr)
 			}
-		}
-	}()
+		}()
+	}
+	if ctxErr := agentContextError(timeoutCtx); ctxErr != nil {
+		return domain.CommandResult{}, ctxErr
+	}
+	if err != nil {
+		return domain.CommandResult{}, err
+	}
+
+	lost := ws.Lost()
+	var lossOnce sync.Once
+	stopForLoss := func() {
+		lossOnce.Do(func() {
+			cause := ws.LossErr()
+			if cause == nil {
+				cause = domain.ErrSessionLost
+			}
+			cancelRun(cause)
+		})
+	}
+	if lost != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			select {
+			case <-lost:
+				stopForLoss()
+			case <-ctx.Done():
+			}
+		}()
+		defer func() {
+			cancelRun(nil)
+			<-done
+		}()
+	}
 	runError := func() error {
 		if err := agentContextError(timeoutCtx); err != nil {
 			return err
 		}
+		// Check the signal directly as well: the watcher may not have run yet.
+		select {
+		case <-lost:
+			stopForLoss()
+		default:
+		}
 		return context.Cause(ctx)
 	}
-	waitWorkspace := func() error {
-		if opened != nil {
-			select {
-			case r := <-opened:
-				receive(r)
-			case <-ctx.Done():
-			}
-		}
-		if err := runError(); err != nil {
-			return err
-		}
-		return openErr
+	if err := runError(); err != nil {
+		return domain.CommandResult{}, err
 	}
-
-	conv := a.Planner.Begin(text, vision)
+	conv := a.Planner.Begin(domain.PlanRequest{Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools})
 	var finished bool
 	var summary string
 	retries, toolErrors := 0, 0
 	for turn := 0; turn < limits.MaxTurns && !finished; {
-		if turns > 0 {
-			if err := runError(); err != nil {
-				return domain.CommandResult{}, err
-			}
+		if err := runError(); err != nil {
+			return domain.CommandResult{}, err
 		}
 		turnCtx, cancelTurn := context.WithCancel(ctx)
 		var abortErr error
@@ -153,7 +157,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			if err := runError(); err != nil {
 				return abort(err)
 			}
-			action, err := domain.ParseAction(call)
+			action, err := tools.Parse(call)
 			if err != nil || action.Tool == domain.ToolLook && !vision {
 				return toolError(domain.ErrBadToolCall)
 			}
@@ -162,8 +166,20 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				res.Text = "ok"
 				return res
 			}
-			if err := waitWorkspace(); err != nil {
-				return abort(err)
+			if tools.Confirm(action) {
+				if a.Confirm == nil {
+					return fail(domain.ErrDeclined.Error())
+				}
+				ok, err := a.Confirm.Confirm(turnCtx, ws.Prompt(action))
+				if ctxErr := runError(); ctxErr != nil {
+					return abort(ctxErr)
+				}
+				if err != nil {
+					return abort(err)
+				}
+				if !ok {
+					return fail(domain.ErrDeclined.Error())
+				}
 			}
 			if actions >= limits.MaxActions || action.Tool == domain.ToolLook && shots >= limits.MaxShots {
 				return abort(domain.ErrAgentLimit)
@@ -175,7 +191,8 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			if action.Tool == domain.ToolLook {
 				shots++
 			}
-			res, err = executeAgentAction(turnCtx, ws, action, res)
+			res, err = ws.Run(turnCtx, action)
+			res.CallID = call.ID
 			if ctxErr := runError(); ctxErr != nil {
 				return abort(ctxErr)
 			}
@@ -221,43 +238,17 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	if !finished {
 		return domain.CommandResult{}, domain.ErrAgentLimit
 	}
-	if err := waitWorkspace(); err != nil {
+	if err := runError(); err != nil {
 		return domain.CommandResult{}, err
 	}
 	artifact, err := ws.Keep(ctx)
+	if ctxErr := runError(); ctxErr != nil {
+		return domain.CommandResult{}, errors.Join(ctxErr, err)
+	}
 	if err != nil {
-		if ctxErr := runError(); ctxErr != nil {
-			return domain.CommandResult{}, errors.Join(ctxErr, err)
-		}
 		return domain.CommandResult{}, err
 	}
 	return domain.CommandResult{Summary: summary, Artifact: artifact}, nil
-}
-
-func executeAgentAction(ctx context.Context, ws ports.Workspace, action domain.Action, res domain.ToolResult) (domain.ToolResult, error) {
-	var obs domain.Observation
-	var err error
-	switch action.Tool {
-	case domain.ToolReadDocument:
-		res.Text, err = ws.Document(ctx)
-		return res, err
-	case domain.ToolLook:
-		res.Image, err = ws.Look(ctx)
-		res.Text = "screenshot attached"
-		return res, err
-	case domain.ToolTypeText:
-		obs, err = ws.Type(ctx, action.Text)
-	case domain.ToolPressKey:
-		obs, err = ws.Key(ctx, action.Key)
-	}
-	if err != nil {
-		return res, err
-	}
-	if !obs.EditorFocused {
-		return res, domain.ErrUnexpectedState
-	}
-	res.Text = fmt.Sprintf("ok: editor focused, %d window(s)", obs.Windows)
-	return res, nil
 }
 
 func agentContextError(ctx context.Context) error {

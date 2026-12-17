@@ -1883,16 +1883,16 @@ func (_m *MockPlanner) EXPECT() *MockPlanner_Expecter {
 }
 
 // Begin provides a mock function for the type MockPlanner
-func (_mock *MockPlanner) Begin(text string, vision bool) ports.PlanConversation {
-	ret := _mock.Called(text, vision)
+func (_mock *MockPlanner) Begin(req domain.PlanRequest) ports.PlanConversation {
+	ret := _mock.Called(req)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Begin")
 	}
 
 	var r0 ports.PlanConversation
-	if returnFunc, ok := ret.Get(0).(func(string, bool) ports.PlanConversation); ok {
-		r0 = returnFunc(text, vision)
+	if returnFunc, ok := ret.Get(0).(func(domain.PlanRequest) ports.PlanConversation); ok {
+		r0 = returnFunc(req)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(ports.PlanConversation)
@@ -1907,25 +1907,19 @@ type MockPlanner_Begin_Call struct {
 }
 
 // Begin is a helper method to define mock.On call
-//   - text string
-//   - vision bool
-func (_e *MockPlanner_Expecter) Begin(text any, vision any) *MockPlanner_Begin_Call {
-	return &MockPlanner_Begin_Call{Call: _e.mock.On("Begin", text, vision)}
+//   - req domain.PlanRequest
+func (_e *MockPlanner_Expecter) Begin(req any) *MockPlanner_Begin_Call {
+	return &MockPlanner_Begin_Call{Call: _e.mock.On("Begin", req)}
 }
 
-func (_c *MockPlanner_Begin_Call) Run(run func(text string, vision bool)) *MockPlanner_Begin_Call {
+func (_c *MockPlanner_Begin_Call) Run(run func(req domain.PlanRequest)) *MockPlanner_Begin_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 string
+		var arg0 domain.PlanRequest
 		if args[0] != nil {
-			arg0 = args[0].(string)
-		}
-		var arg1 bool
-		if args[1] != nil {
-			arg1 = args[1].(bool)
+			arg0 = args[0].(domain.PlanRequest)
 		}
 		run(
 			arg0,
-			arg1,
 		)
 	})
 	return _c
@@ -1936,7 +1930,7 @@ func (_c *MockPlanner_Begin_Call) Return(planConversation ports.PlanConversation
 	return _c
 }
 
-func (_c *MockPlanner_Begin_Call) RunAndReturn(run func(text string, vision bool) ports.PlanConversation) *MockPlanner_Begin_Call {
+func (_c *MockPlanner_Begin_Call) RunAndReturn(run func(req domain.PlanRequest) ports.PlanConversation) *MockPlanner_Begin_Call {
 	_c.Call.Return(run)
 	return _c
 }

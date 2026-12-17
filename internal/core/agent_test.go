@@ -27,7 +27,7 @@ func TestAgentRejectsUnsupportedModeOrEmptyText(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				a := &Agent{Planner: portsmocks.NewMockPlanner(t), Workspaces: portsmocks.NewMockWorkspaces(t)}
+				a := &Agent{Planner: portsmocks.NewMockPlanner(t), Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: portsmocks.NewMockExecutors(t)}}
 				res, err := a.Submit(context.Background(), tc.mode, tc.text)
 				require.ErrorIs(t, err, tc.want)
 				require.Empty(t, res)
@@ -39,15 +39,13 @@ func TestAgentRejectsUnsupportedModeOrEmptyText(t *testing.T) {
 func TestAgentRunsHeadlessCommand(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		planner := portsmocks.NewMockPlanner(t)
-		workspaces := portsmocks.NewMockWorkspaces(t)
+		workspaces := portsmocks.NewMockExecutors(t)
 		conv := portsmocks.NewMockPlanConversation(t)
-		ws := portsmocks.NewMockWorkspace(t)
-		a := &Agent{Planner: planner, Workspaces: workspaces}
+		ws := portsmocks.NewMockExecutor(t)
+		a := &Agent{Planner: planner, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: workspaces}}
 
 		const transcript = "Write a note"
 		const artifact = "/results/note"
-		opening, releaseOpen := make(chan struct{}), make(chan struct{})
-		firstAct := make(chan struct{})
 		var sequence []string // Only the Submit goroutine records these events.
 		planner.EXPECT().Check().RunAndReturn(func() (bool, error) {
 			sequence = append(sequence, "planner check")
@@ -57,41 +55,31 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 			sequence = append(sequence, "workspace check")
 			return nil
 		}).Once()
-		planner.EXPECT().Begin(transcript, false).RunAndReturn(func(string, bool) ports.PlanConversation {
+		set := domain.EditorTools()
+		workspaces.EXPECT().Tools().Return(set).Once()
+		workspaces.EXPECT().Open(mock.Anything, false).RunAndReturn(func(context.Context, bool) (ports.Executor, error) {
+			sequence = append(sequence, "open")
+			return ws, nil
+		}).Once()
+		ws.EXPECT().Lost().Return(nil).Once()
+		ws.EXPECT().Brief().Return("editor brief").Once()
+		planner.EXPECT().Begin(planMatches(transcript, "editor brief", false, set)).RunAndReturn(func(domain.PlanRequest) ports.PlanConversation {
 			sequence = append(sequence, "begin")
 			return conv
 		}).Once()
-		workspaces.EXPECT().Open(mock.Anything, false).RunAndReturn(func(ctx context.Context, _ bool) (ports.Workspace, error) {
-			close(opening)
-			select {
-			case <-releaseOpen:
-				return ws, nil
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}).Once()
-
-		// Release Open only after the first callback has started and is blocked.
-		go func() {
-			<-firstAct
-			synctest.Wait()
-			ws.AssertNotCalled(t, "Type", mock.Anything, "Note")
-			close(releaseOpen)
-		}()
-
-		obs := domain.Observation{EditorFocused: true, Windows: 1}
-		ws.EXPECT().Type(mock.Anything, "Note").RunAndReturn(func(context.Context, string) (domain.Observation, error) {
-			sequence = append(sequence, "type")
-			return obs, nil
-		}).Once()
-		ws.EXPECT().Key(mock.Anything, "Return").RunAndReturn(func(context.Context, string) (domain.Observation, error) {
-			sequence = append(sequence, "key")
-			return obs, nil
-		}).Once()
-		ws.EXPECT().Document(mock.Anything).RunAndReturn(func(context.Context) (string, error) {
-			sequence = append(sequence, "document")
-			return "Note\n", nil
-		}).Once()
+		for _, tc := range []struct {
+			action      domain.Action
+			event, text string
+		}{
+			{domain.Action{Tool: domain.ToolTypeText, Text: "Note"}, "type", "ok: editor focused, 1 window(s)"},
+			{domain.Action{Tool: domain.ToolPressKey, Key: "Return"}, "key", "ok: editor focused, 1 window(s)"},
+			{domain.Action{Tool: domain.ToolReadDocument}, "document", "Note\n"},
+		} {
+			ws.EXPECT().Run(mock.Anything, tc.action).RunAndReturn(func(context.Context, domain.Action) (domain.ToolResult, error) {
+				sequence = append(sequence, tc.event)
+				return domain.ToolResult{Text: tc.text}, nil
+			}).Once()
+		}
 		ws.EXPECT().Keep(mock.Anything).RunAndReturn(func(context.Context) (string, error) {
 			sequence = append(sequence, "keep")
 			return artifact, nil
@@ -103,8 +91,6 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 		var pending []domain.ToolResult
 		conv.EXPECT().Turn(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
 			sequence = append(sequence, "turn 1")
-			<-opening
-			close(firstAct)
 			for _, call := range []domain.ToolCall{
 				{ID: "1", Name: "type_text", Args: []byte(`{"text":"Note"}`)},
 				{ID: "2", Name: "press_key", Args: []byte(`{"key":"Return"}`)},
@@ -129,35 +115,51 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 
 		res, err := a.Submit(context.Background(), domain.ModeHeadless, transcript)
 		require.NoError(t, err)
-		require.Equal(t, []string{"planner check", "workspace check", "begin", "turn 1", "type", "key", "document", "turn 2", "keep", "close"}, sequence)
+		require.Equal(t, []string{"planner check", "workspace check", "open", "begin", "turn 1", "type", "key", "document", "turn 2", "keep", "close"}, sequence)
 		require.Equal(t, domain.CommandResult{Summary: "Note written", Artifact: artifact}, res)
 	})
 }
 
+func planMatches(text, brief string, vision bool, set domain.ToolSet) any {
+	return mock.MatchedBy(func(r domain.PlanRequest) bool {
+		return r.Text == text && r.Brief == brief && r.Vision == vision && r.Tools.Name == set.Name && r.Tools.System == set.System && r.Tools.Limits == set.Limits
+	})
+}
+
 type agentFixture struct {
+	set        domain.ToolSet
+	lost       <-chan struct{}
+	mode       domain.CommandMode
 	a          Agent
 	planner    *portsmocks.MockPlanner
-	workspaces *portsmocks.MockWorkspaces
+	workspaces *portsmocks.MockExecutors
 	conv       *portsmocks.MockPlanConversation
-	ws         *portsmocks.MockWorkspace
+	ws         *portsmocks.MockExecutor
 }
 
 func newAgentFixture(t *testing.T) *agentFixture {
-	f := &agentFixture{planner: portsmocks.NewMockPlanner(t), workspaces: portsmocks.NewMockWorkspaces(t), conv: portsmocks.NewMockPlanConversation(t), ws: portsmocks.NewMockWorkspace(t)}
-	f.a = Agent{Planner: f.planner, Workspaces: f.workspaces}
+	f := &agentFixture{set: domain.EditorTools(), mode: domain.ModeHeadless, planner: portsmocks.NewMockPlanner(t), workspaces: portsmocks.NewMockExecutors(t), conv: portsmocks.NewMockPlanConversation(t), ws: portsmocks.NewMockExecutor(t)}
+	f.a = Agent{Planner: f.planner, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: f.workspaces}}
 	return f
 }
 
 func (f *agentFixture) preflight() {
 	f.planner.EXPECT().Check().Return(true, nil).Once()
 	f.workspaces.EXPECT().Check().Return(nil).Once()
-	f.planner.EXPECT().Begin("request", true).Return(f.conv).Once()
+	f.workspaces.EXPECT().Tools().Return(f.set).Once()
 }
 
 func (f *agentFixture) ready() {
 	f.preflight()
 	f.workspaces.EXPECT().Open(mock.Anything, true).Return(f.ws, nil).Once()
 	f.ws.EXPECT().Close().Return(nil).Once()
+	f.begin()
+}
+
+func (f *agentFixture) begin() {
+	f.ws.EXPECT().Lost().Return(f.lost).Once()
+	f.ws.EXPECT().Brief().Return("brief").Once()
+	f.planner.EXPECT().Begin(planMatches("request", "brief", true, f.set)).Return(f.conv).Once()
 }
 
 func (f *agentFixture) turn(run func(context.Context, func(domain.ToolCall) domain.ToolResult) (int, error)) {
@@ -165,7 +167,7 @@ func (f *agentFixture) turn(run func(context.Context, func(domain.ToolCall) doma
 }
 
 func (f *agentFixture) submit(ctx context.Context) (domain.CommandResult, error) {
-	return f.a.Submit(ctx, domain.ModeHeadless, "request")
+	return f.a.Submit(ctx, f.mode, "request")
 }
 
 func TestAgentPreflightFailures(t *testing.T) {
@@ -196,7 +198,8 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 	call := domain.ToolCall{ID: "type", Name: "type_text", Args: []byte(`{"text":"note"}`)}
 	look := domain.ToolCall{ID: "look", Name: "look"}
 	finish := domain.ToolCall{ID: "finish", Name: "finish", Args: []byte(`{"summary":"done"}`)}
-	focused := domain.Observation{EditorFocused: true, Windows: 1}
+	focused := domain.ToolResult{Text: "ok: editor focused, 1 window(s)"}
+	typeNote := domain.Action{Tool: domain.ToolTypeText, Text: "note"}
 	for _, tc := range []struct {
 		name  string
 		want  error
@@ -205,21 +208,16 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 		{"open fails", domain.ErrCapabilityMissing, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
 			f.preflight()
 			f.workspaces.EXPECT().Open(mock.Anything, true).Return(nil, domain.ErrCapabilityMissing).Once()
-			f.turn(func(ctx context.Context, act actFunc) (int, error) {
-				require.Equal(t, domain.ToolResult{CallID: "type", IsError: true, Text: domain.ErrCapabilityMissing.Error()}, act(call))
-				require.ErrorIs(t, ctx.Err(), context.Canceled)
-				return 1, nil
-			})
 		}},
 		{"session lost", domain.ErrSessionLost, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
 			f.ready()
 			n := 0
-			f.ws.EXPECT().Type(mock.Anything, "note").RunAndReturn(func(context.Context, string) (domain.Observation, error) {
+			f.ws.EXPECT().Run(mock.Anything, typeNote).RunAndReturn(func(context.Context, domain.Action) (domain.ToolResult, error) {
 				n++
 				if n == 1 {
 					return focused, nil
 				}
-				return domain.Observation{}, domain.ErrSessionLost
+				return domain.ToolResult{}, domain.ErrSessionLost
 			}).Twice()
 			f.turn(func(ctx context.Context, act actFunc) (int, error) {
 				require.False(t, act(call).IsError)
@@ -231,9 +229,9 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 		}},
 		{"caller cancels", domain.ErrCanceled, func(t *testing.T, f *agentFixture, cancel context.CancelFunc) {
 			f.ready()
-			f.ws.EXPECT().Type(mock.Anything, "note").RunAndReturn(func(ctx context.Context, _ string) (domain.Observation, error) {
+			f.ws.EXPECT().Run(mock.Anything, domain.Action{Tool: domain.ToolTypeText, Text: "note"}).RunAndReturn(func(ctx context.Context, _ domain.Action) (domain.ToolResult, error) {
 				cancel()
-				return domain.Observation{}, ctx.Err()
+				return domain.ToolResult{}, ctx.Err()
 			}).Once()
 			f.turn(func(_ context.Context, act actFunc) (int, error) {
 				require.True(t, act(call).IsError)
@@ -253,7 +251,7 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 		}},
 		{"three errors", domain.ErrAgentLimit, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
 			f.ready()
-			f.ws.EXPECT().Type(mock.Anything, "note").Return(domain.Observation{}, domain.ErrActionFailed).Times(3)
+			f.ws.EXPECT().Run(mock.Anything, typeNote).Return(domain.ToolResult{}, domain.ErrActionFailed).Times(3)
 			f.turn(func(ctx context.Context, act actFunc) (int, error) {
 				for range 3 {
 					require.Equal(t, domain.ErrActionFailed.Error(), act(call).Text)
@@ -265,12 +263,12 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 		{"success resets errors", nil, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
 			f.ready()
 			n := 0
-			f.ws.EXPECT().Type(mock.Anything, "note").RunAndReturn(func(context.Context, string) (domain.Observation, error) {
+			f.ws.EXPECT().Run(mock.Anything, typeNote).RunAndReturn(func(context.Context, domain.Action) (domain.ToolResult, error) {
 				n++
 				if n == 3 {
 					return focused, nil
 				}
-				return domain.Observation{}, domain.ErrActionFailed
+				return domain.ToolResult{}, domain.ErrActionFailed
 			}).Times(5)
 			f.ws.EXPECT().Keep(mock.Anything).Return("artifact", nil).Once()
 			f.turn(func(_ context.Context, act actFunc) (int, error) {
@@ -283,7 +281,7 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 		}},
 		{"uncertain is not replayed", nil, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
 			f.ready()
-			f.ws.EXPECT().Type(mock.Anything, "note").Return(domain.Observation{}, domain.ErrActionUncertain).Once()
+			f.ws.EXPECT().Run(mock.Anything, typeNote).Return(domain.ToolResult{}, domain.ErrActionUncertain).Once()
 			f.ws.EXPECT().Keep(mock.Anything).Return("artifact", nil).Once()
 			n := 0
 			f.conv.EXPECT().Turn(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, act actFunc) (int, error) {
@@ -299,9 +297,9 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 			}).Twice()
 		}},
 		{"action limit", domain.ErrAgentLimit, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
+			f.set.Limits.MaxActions = 1
 			f.ready()
-			f.a.Limits.MaxActions = 1
-			f.ws.EXPECT().Type(mock.Anything, "note").Return(focused, nil).Once()
+			f.ws.EXPECT().Run(mock.Anything, typeNote).Return(focused, nil).Once()
 			f.turn(func(_ context.Context, act actFunc) (int, error) {
 				require.False(t, act(call).IsError)
 				require.True(t, act(call).IsError)
@@ -309,9 +307,9 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 			})
 		}},
 		{"shot limit", domain.ErrAgentLimit, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
+			f.set.Limits.MaxShots = 1
 			f.ready()
-			f.a.Limits.MaxShots = 1
-			f.ws.EXPECT().Look(mock.Anything).Return([]byte("PNG"), nil).Once()
+			f.ws.EXPECT().Run(mock.Anything, domain.Action{Tool: domain.ToolLook}).Return(domain.ToolResult{Text: "screenshot attached", Image: []byte("PNG")}, nil).Once()
 			f.turn(func(_ context.Context, act actFunc) (int, error) {
 				require.Equal(t, domain.ToolResult{CallID: "look", Text: "screenshot attached", Image: []byte("PNG")}, act(look))
 				require.True(t, act(look).IsError)
@@ -319,14 +317,14 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 			})
 		}},
 		{"turn limit", domain.ErrAgentLimit, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
+			f.set.Limits.MaxTurns = 1
 			f.ready()
-			f.a.Limits.MaxTurns = 1
-			f.ws.EXPECT().Type(mock.Anything, "note").Return(focused, nil).Once()
+			f.ws.EXPECT().Run(mock.Anything, typeNote).Return(focused, nil).Once()
 			f.turn(func(_ context.Context, act actFunc) (int, error) { require.False(t, act(call).IsError); return 1, nil })
 		}},
 		{"transient retried once", domain.ErrModelTransient, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
+			f.set.Limits.MaxTurns = 1
 			f.ready()
-			f.a.Limits.MaxTurns = 1
 			start := time.Now()
 			n := 0
 			f.conv.EXPECT().Turn(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, actFunc) (int, error) {
@@ -337,7 +335,7 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 		}},
 		{"transient after action", domain.ErrModelTransient, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
 			f.ready()
-			f.ws.EXPECT().Type(mock.Anything, "note").Return(focused, nil).Once()
+			f.ws.EXPECT().Run(mock.Anything, typeNote).Return(focused, nil).Once()
 			f.turn(func(_ context.Context, act actFunc) (int, error) {
 				require.False(t, act(call).IsError)
 				return 1, domain.ErrModelTransient
@@ -349,7 +347,7 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 		}},
 		{"focus lost", domain.ErrUnexpectedState, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
 			f.ready()
-			f.ws.EXPECT().Type(mock.Anything, "note").Return(domain.Observation{Windows: 1}, nil).Once()
+			f.ws.EXPECT().Run(mock.Anything, typeNote).Return(domain.ToolResult{}, domain.ErrUnexpectedState).Once()
 			f.turn(func(_ context.Context, act actFunc) (int, error) {
 				require.True(t, act(call).IsError)
 				require.Equal(t, "not executed", act(call).Text)
@@ -390,20 +388,20 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 	}
 }
 
-func TestAgentClosesWorkspaceThatArrivesAfterAbort(t *testing.T) {
+func TestAgentClosesExecutorThatArrivesAfterDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newAgentFixture(t)
 		f.preflight()
+		f.a.Limits.Timeout = time.Second
 		// Simulate Open handing back a workspace concurrently with cancellation.
-		f.workspaces.EXPECT().Open(mock.Anything, true).RunAndReturn(func(ctx context.Context, _ bool) (ports.Workspace, error) {
+		f.workspaces.EXPECT().Open(mock.Anything, true).RunAndReturn(func(ctx context.Context, _ bool) (ports.Executor, error) {
 			<-ctx.Done()
 			return f.ws, nil
 		}).Once()
 		f.ws.EXPECT().Close().Return(nil).Once()
-		f.conv.EXPECT().Turn(mock.Anything, mock.Anything).Return(0, nil).Once()
 
 		res, err := f.submit(context.Background())
-		require.ErrorIs(t, err, domain.ErrAgentStopped)
+		require.ErrorIs(t, err, domain.ErrAgentLimit)
 		require.Empty(t, res)
 	})
 }
@@ -419,6 +417,7 @@ func TestAgentReportsCloseErrors(t *testing.T) {
 				f := newAgentFixture(t)
 				f.preflight()
 				f.workspaces.EXPECT().Open(mock.Anything, true).Return(f.ws, nil).Once()
+				f.begin()
 				closeErr := errors.New("cleanup failed")
 				f.ws.EXPECT().Close().Return(closeErr).Once()
 				if success {
@@ -442,33 +441,6 @@ func TestAgentReportsCloseErrors(t *testing.T) {
 	}
 }
 
-func TestAgentOpenFailureCancelsActiveTurn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newAgentFixture(t)
-		f.preflight()
-		startTurn := make(chan struct{})
-		openErr := errors.New("open failed")
-		f.workspaces.EXPECT().Open(mock.Anything, true).RunAndReturn(func(ctx context.Context, _ bool) (ports.Workspace, error) {
-			select {
-			case <-startTurn:
-				return nil, openErr
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}).Once()
-		f.turn(func(ctx context.Context, _ func(domain.ToolCall) domain.ToolResult) (int, error) {
-			close(startTurn)
-			<-ctx.Done()
-			require.ErrorIs(t, context.Cause(ctx), openErr)
-			return 0, domain.ErrModelTransient
-		})
-		start := time.Now()
-		_, err := f.submit(context.Background())
-		require.ErrorIs(t, err, openErr)
-		require.Zero(t, time.Since(start), "Open failure should not wait for timeout or retry")
-	})
-}
-
 func TestAgentClassifiesActionDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -483,11 +455,11 @@ func TestAgentClassifiesActionDeadline(t *testing.T) {
 				f := newAgentFixture(t)
 				f.ready()
 				f.a.Limits.Timeout = 3 * time.Second
-				f.ws.EXPECT().Type(mock.Anything, "note").RunAndReturn(func(ctx context.Context, _ string) (domain.Observation, error) {
+				f.ws.EXPECT().Run(mock.Anything, domain.Action{Tool: domain.ToolTypeText, Text: "note"}).RunAndReturn(func(ctx context.Context, _ domain.Action) (domain.ToolResult, error) {
 					request, cancel := context.WithTimeout(ctx, tc.actionTimeout)
 					defer cancel()
 					<-request.Done()
-					return domain.Observation{}, errors.Join(domain.ErrSessionLost, request.Err())
+					return domain.ToolResult{}, errors.Join(domain.ErrSessionLost, request.Err())
 				}).Once()
 				f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
 					require.True(t, act(domain.ToolCall{Name: "type_text", Args: []byte(`{"text":"note"}`)}).IsError)
@@ -522,5 +494,75 @@ func TestAgentPreservesKeepCleanupFailureOnCancel(t *testing.T) {
 		require.Empty(t, res)
 		require.ErrorIs(t, err, domain.ErrCanceled)
 		require.ErrorIs(t, err, cleanupErr)
+	})
+}
+
+func TestAgentConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		confirmer, accepted bool
+	}{
+		{"accepted", true, true},
+		{"declined", true, false},
+		{"no confirmer", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAgentFixture(t)
+			f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+			f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
+			// Even a single counted denial would exhaust this budget.
+			f.set.Limits.MaxToolErrors = 1
+			f.ready()
+			action := domain.Action{Tool: domain.ToolCloseWindow, Window: 42}
+			if tc.confirmer {
+				c := portsmocks.NewMockConfirmer(t)
+				f.a.Confirm = c
+				f.ws.EXPECT().Prompt(action).Return("Close editor?").Once()
+				confirmed := c.EXPECT().Confirm(mock.Anything, "Close editor?").Return(tc.accepted, nil).Once()
+				if tc.accepted {
+					f.ws.EXPECT().Run(mock.Anything, action).Return(domain.ToolResult{Text: "closed"}, nil).Once().NotBefore(confirmed)
+				}
+			}
+			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+				got := act(domain.ToolCall{ID: "close", Name: "close_window", Args: []byte(`{"window":42}`)})
+				want := domain.ToolResult{CallID: "close", Text: "closed"}
+				if !tc.accepted {
+					want.Text, want.IsError = domain.ErrDeclined.Error(), true
+				}
+				require.Equal(t, want, got)
+				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+				return 2, nil
+			})
+			f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+			got, err := f.submit(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "done", got.Summary)
+		})
+	}
+}
+
+func TestAgentExecutorLossCancelsActiveTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAgentFixture(t)
+		lost := make(chan struct{})
+		f.lost = lost
+		f.ready()
+		f.ws.EXPECT().LossErr().Return(domain.ErrUserTakeover).Once()
+		startTurn := make(chan struct{})
+		go func() {
+			<-startTurn
+			close(lost)
+		}()
+		f.turn(func(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+			close(startTurn)
+			<-ctx.Done()
+			require.ErrorIs(t, context.Cause(ctx), domain.ErrUserTakeover)
+			got := act(domain.ToolCall{ID: "late", Name: "type_text", Args: []byte(`{"text":"note"}`)})
+			require.Equal(t, domain.ToolResult{CallID: "late", Text: domain.ErrUserTakeover.Error(), IsError: true}, got)
+			return 1, ctx.Err()
+		})
+		got, err := f.submit(context.Background())
+		require.ErrorIs(t, err, domain.ErrUserTakeover)
+		require.Empty(t, got)
 	})
 }
