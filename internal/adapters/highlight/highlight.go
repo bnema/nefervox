@@ -107,10 +107,11 @@ const (
 	ringInflate = 6
 	// A target under smallTarget on both sides gets a circle at least
 	// minRing across, around its whole diagonal; any ring side is at least
-	// minRing.
+	// minRing. Any other ring is a rounded rectangle whose radius is at most
+	// ringInflate, so that its corners keep ringInflate - ringStroke pixels
+	// clear of the target's corners too.
 	smallTarget = 24
 	minRing     = 32
-	maxRadius   = 12
 	// clippedRadius rounds a ring clipped to the output's edge.
 	clippedRadius = 4
 	// The callout: a tail tailW wide and tailH high whose tip stays tailGap
@@ -128,12 +129,14 @@ const (
 	cssTail = "width:0;height:0;border-left:%dpx solid transparent;border-right:%dpx solid transparent;" +
 		"border-%s:%dpx solid #ffb300"
 	cssCallout = "display:flex;flex-direction:row;align-items:flex-start;justify-content:%s"
-	// cssPill is the label: one line, never wrapped. flex-shrink:0 sizes it
-	// at its max-content width inside the callout row; the minimum width
-	// (tailW + 2*pillRadius) keeps the tail off the pill's round corners.
-	cssPill = "flex-shrink:0;min-width:24px;box-sizing:border-box;white-space:nowrap;background-color:#ffb300;color:#121214;" +
-		"border-radius:6px;padding:4px 8px;font-size:13px;line-height:1.3"
 )
+
+// cssPill is the label: one line, never wrapped. flex-shrink:0 sizes it at
+// its max-content width inside the callout row; the minimum width keeps the
+// tail off the pill's round corners.
+var cssPill = fmt.Sprintf("flex-shrink:0;min-width:%dpx;box-sizing:border-box;white-space:nowrap;"+
+	"background-color:#ffb300;color:#121214;border-radius:%dpx;padding:4px 8px;font-size:13px;line-height:1.3",
+	tailW+2*pillRadius, pillRadius)
 
 // box is a rectangle in logical pixels.
 type box struct{ X, Y, W, H int }
@@ -148,6 +151,10 @@ type model struct {
 	Label  string
 	// Callout holds the pill, aligned in it by Justify: a pill narrower than
 	// an estimated callout stays against the output edge it was shifted to.
+	// The tail is placed for the estimated callout, so under a narrower pill
+	// it may sit off the pill's centre or past its corner; the estimate
+	// surface is replaced by a measured one before its first frame, so only
+	// a failed remeasure shows it.
 	Callout box
 	Justify string
 	// Tail is zero-sized when the pill sits inside the ring.
@@ -200,7 +207,7 @@ func ringBox(h domain.Highlight) (box, int) {
 		if b.H < minRing {
 			b.Y, b.H = t.Y-(minRing-t.H)/2, minRing
 		}
-		radius = min(maxRadius, b.W/2, b.H/2)
+		radius = min(ringInflate, b.W/2, b.H/2)
 	}
 	whole := b
 	b.X, b.W = keepOn(b.X, b.W, h.OutputW)
@@ -224,9 +231,11 @@ func keepOn(pos, size, limit int) (int, int) {
 }
 
 // callout places the w x h pill below the ring, or above it when it would
-// leave the output's bottom, shifted horizontally to stay on the output. The tail points from the pill at the ring. When the
-// pill fits on neither side (a ring filling the output) it sits inside the
-// ring's bottom edge, without a tail.
+// leave the output's bottom, shifted horizontally to stay on the output.
+// The tail points from the pill at the ring. When the pill fits on neither
+// side (a ring as tall as the output) it sits inside the ring against its
+// bottom edge, without a tail, and inside its left and right edges when it
+// is narrow enough.
 func callout(ring box, outW, outH, w, h int) (c box, justify string, tail box, up bool) {
 	cx := ring.X + ring.W/2
 	c, justify = box{cx - w/2, 0, w, h}, "center"
@@ -247,7 +256,11 @@ func callout(ring box, outW, outH, w, h int) (c box, justify string, tail box, u
 	default:
 		// Neither side fits (a ring filling the output): inside the ring,
 		// against its bottom edge, without a tail.
-		c.Y = max(0, min(ring.bottom(), outH)-ringStroke-pillInset-h)
+		in := ringStroke + pillInset
+		c.Y = max(0, min(ring.bottom(), outH)-in-h)
+		if w <= ring.W-2*in {
+			c.X = max(ring.X+in, min(c.X, ring.right()-in-w))
+		}
 		return c, justify, box{X: c.X, Y: c.Y}, false
 	}
 	tail.X = max(c.X+pillRadius, min(cx-tailW/2, c.right()-pillRadius-tailW))

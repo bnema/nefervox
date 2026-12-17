@@ -190,7 +190,7 @@ func validLabel(s string) bool {
 type Highlight struct {
 	Output string
 	// OutputW and OutputH are the output's logical size, 0 when unknown:
-	// the label is then not kept on the output.
+	// the ring and label are then not kept on the output.
 	OutputW, OutputH int
 	Rect             Rect
 	Label            string

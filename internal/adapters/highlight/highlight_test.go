@@ -1,6 +1,7 @@
 package highlight
 
 import (
+	"math"
 	"testing"
 
 	"bnema.dev/neferclient"
@@ -61,13 +62,7 @@ func requireLayout(t *testing.T, h domain.Highlight, cfg neferclient.LayerConfig
 	if h.OutputW > 0 {
 		require.True(t, inside(box{0, 0, h.OutputW, h.OutputH}, ring), "ring %v on the output", ring)
 	}
-	if m.Radius > clippedRadius && m.Radius >= ring.W/2 { // a circle: the target's corners are inside it
-		cx, cy, rr := float64(ring.X)+float64(ring.W)/2, float64(ring.Y)+float64(ring.H)/2, float64(ring.W)/2-ringStroke
-		for _, p := range [][2]int{{target.X, target.Y}, {target.right(), target.Y}, {target.X, target.bottom()}, {target.right(), target.bottom()}} {
-			dx, dy := float64(p[0])-cx, float64(p[1])-cy
-			require.Less(t, dx*dx+dy*dy, rr*rr, "corner %v inside the circle", p)
-		}
-	}
+	requireCorners(t, h, target, ring, m.Radius)
 	if h.Label == "" {
 		require.Equal(t, surface, m.Ring, "ring only")
 		return
@@ -97,6 +92,47 @@ func requireLayout(t *testing.T, h domain.Highlight, cfg neferclient.LayerConfig
 	}
 }
 
+// requireCorners checks that the target's corners keep their distance to
+// the ring's rounded inner edge: inside a circle, or at least
+// ringInflate - ringStroke from every inner corner arc of a rounded
+// rectangle whose two sides there are not clipped to the output.
+func requireCorners(t *testing.T, h domain.Highlight, target, ring box, radius int) {
+	t.Helper()
+	corners := [][2]int{{target.X, target.Y}, {target.right(), target.Y}, {target.X, target.bottom()}, {target.right(), target.bottom()}}
+	if radius > clippedRadius && radius >= ring.W/2 { // a circle
+		cx, cy, rr := float64(ring.X)+float64(ring.W)/2, float64(ring.Y)+float64(ring.H)/2, float64(ring.W)/2-ringStroke
+		for _, p := range corners {
+			dx, dy := float64(p[0])-cx, float64(p[1])-cy
+			require.Less(t, dx*dx+dy*dy, rr*rr, "corner %v inside the circle", p)
+		}
+		return
+	}
+	// The inner edge's corner arc has radius radius - ringStroke (at least
+	// 0) around the centre of the outer arc.
+	inner := float64(max(0, radius-ringStroke))
+	gap := float64(ringInflate - ringStroke)
+	for i, p := range corners {
+		left, top := i%2 == 0, i < 2
+		cx, cy := float64(ring.right()-radius), float64(ring.bottom()-radius)
+		if left {
+			cx = float64(ring.X + radius)
+		}
+		if top {
+			cy = float64(ring.Y + radius)
+		}
+		if h.OutputW > 0 && ((left && ring.X == 0) || (!left && ring.right() == h.OutputW) ||
+			(top && ring.Y == 0) || (!top && ring.bottom() == h.OutputH)) {
+			continue
+		}
+		dx, dy := float64(p[0])-cx, float64(p[1])-cy
+		if (dx < 0) != left || (dy < 0) != top {
+			continue // not in the corner's quadrant: the straight sides apply
+		}
+		d := math.Hypot(dx, dy)
+		require.GreaterOrEqual(t, inner-d, gap-1e-9, "corner %v clear of the ring's corner (radius %d)", p, radius)
+	}
+}
+
 func TestPlanSmallTarget(t *testing.T) {
 	r := testRenderer(t)
 	lw, lh := labelSize(r, menuLabel)
@@ -106,7 +142,7 @@ func TestPlanSmallTarget(t *testing.T) {
 	requireLayout(t, h, cfg, m, lw, lh)
 	ring := screen(cfg, m.Ring)
 	require.Equal(t, box{5059, 57, 47, 48}, ring, "inflated by 6px")
-	require.Equal(t, maxRadius, m.Radius)
+	require.Equal(t, ringInflate, m.Radius)
 	require.True(t, m.TailUp, "label below")
 	require.Equal(t, "flex-end", m.Justify, "shifted left, against the output's right edge")
 	require.Equal(t, 5120, screen(cfg, m.Callout).right())
@@ -133,7 +169,7 @@ func TestPlanMediumTarget(t *testing.T) {
 	cfg, m := plan(h, lw, lh)
 	requireLayout(t, h, cfg, m, lw, lh)
 	require.Equal(t, box{854, 494, 212, 92}, screen(cfg, m.Ring))
-	require.Equal(t, maxRadius, m.Radius)
+	require.Equal(t, ringInflate, m.Radius)
 	require.True(t, m.TailUp)
 	require.Equal(t, int32(212), cfg.Width, "the label is narrower than the ring")
 	require.Equal(t, int32(92+tailGap+tailH+lh), cfg.Height)
@@ -190,6 +226,28 @@ func TestPlanFullOutput(t *testing.T) {
 	require.Zero(t, m.Tail.W, "no tail")
 	require.True(t, inside(box{ringStroke, ringStroke, 1920 - 2*ringStroke, 1080 - 2*ringStroke}, m.Callout), "inside the ring")
 	require.Equal(t, 1080-ringStroke-pillInset, m.Callout.bottom())
+}
+
+// A narrow window as tall as the output: the label sits inside the ring,
+// clear of its stroke on every side.
+func TestPlanNarrowFullHeight(t *testing.T) {
+	r := testRenderer(t)
+	lw, lh := labelSize(r, "Terminal")
+	h := domain.Highlight{Output: "DP-1", OutputW: 1920, OutputH: 1080, Rect: domain.Rect{X: 1700, Y: 0, W: 220, H: 1080}, Label: "Terminal"}
+	cfg, m := plan(h, lw, lh)
+	ring := screen(cfg, m.Ring)
+	require.Equal(t, box{1694, 0, 226, 1080}, ring)
+	require.Zero(t, m.Tail.W, "no tail")
+	in := ringStroke + pillInset
+	require.True(t, inside(box{m.Ring.X + in, m.Ring.Y + in, m.Ring.W - 2*in, m.Ring.H - 2*in}, m.Callout), "callout %v inside ring %v", m.Callout, m.Ring)
+
+	// A label wider than the ring stays on the output instead.
+	h.Rect = domain.Rect{X: 1900, Y: 0, W: 20, H: 1080}
+	cfg, m = plan(h, lw, lh)
+	require.Zero(t, m.Tail.W)
+	c := screen(cfg, m.Callout)
+	require.True(t, inside(box{0, 0, 1920, 1080}, c), "callout %v on the output", c)
+	require.Equal(t, 1920, c.right())
 }
 
 // Without the output size the label goes below and nothing is clipped.
