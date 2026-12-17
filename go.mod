@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	bnema.dev/go-wayland-bindings v0.2.0
 	bnema.dev/kvconf v0.2.0
-	bnema.dev/libnefer v0.3.0
+	bnema.dev/libnefer v0.4.0
 	bnema.dev/libnefer/ai v0.1.0
 	bnema.dev/neferclient v0.9.0
 	bnema.dev/nefergui v0.18.5
