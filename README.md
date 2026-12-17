@@ -69,13 +69,15 @@ it never clicks, types or moves the pointer.
 Setup:
 
 1. Set `control.desktop = on` in the NeferWL config and restart NeferWL.
-2. Allow nefervox in `/etc/neferwl/control-allow`:
+2. Allow nefervox in `/etc/neferwl/control-allow`, with the absolute path of
+   the binary you run (`command -v nefervox`; `make install` puts it in
+   `~/.local/bin`):
 
    ```text
-   /usr/bin/nefervox read,act
+   /home/<user>/.local/bin/nefervox read,act
    ```
 
-3. Optional, for `look`: add `/usr/bin/nefervox` to
+3. Optional, for `look`: add the same path to
    `/etc/neferwl/capture-allow` (the file replaces NeferWL's built-in list, so
    keep the entries you need). Without it, commands work from the window list
    only.
