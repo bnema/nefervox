@@ -315,12 +315,12 @@ func TestPrompt(t *testing.T) {
 
 func TestHighlight(t *testing.T) {
 	f := newActionFixture(t)
-	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", Rect: domain.Rect{X: 600, Y: 301, W: 640, H: 480}, Label: "here"}).Return(nil).Once()
+	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", OutputW: 2048, OutputH: 1152, Rect: domain.Rect{X: 600, Y: 301, W: 640, H: 480}, Label: "here"}).Return(nil).Once()
 	res, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 14, Label: "here"})
 	require.NoError(t, err)
 	require.Equal(t, "ok: highlighted window 14 on DP-1", res.Text)
 
-	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "HDMI-A-1", Rect: domain.Rect{W: 1920, H: 1080}}).Return(nil).Once()
+	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "HDMI-A-1", OutputW: 1920, OutputH: 1080, Rect: domain.Rect{W: 1920, H: 1080}}).Return(nil).Once()
 	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 20})
 	require.NoError(t, err)
 	require.Empty(t, f.dos(), "highlight sends no control request")
@@ -367,7 +367,7 @@ func TestHighlightArea(t *testing.T) {
 
 	// x: 4 + 125·1270/1010/1.25 = 129.74 .. 4 + 375·1270/1010/1.25 = 381.23 → 129, 253 wide;
 	// y: 4 + 250·1430/1137/1.25 = 255.54 .. 4 + 300·1430/1137/1.25 = 305.85 → 255, 51 high.
-	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", Rect: domain.Rect{X: 129, Y: 255, W: 253, H: 51}}).Return(nil).Once()
+	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", OutputW: 2048, OutputH: 1152, Rect: domain.Rect{X: 129, Y: 255, W: 253, H: 51}}).Return(nil).Once()
 	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10, Area: area})
 	require.NoError(t, err)
 

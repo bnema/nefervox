@@ -266,7 +266,11 @@ func (x *executor) highlight(ctx context.Context, a domain.Action) (domain.ToolR
 		}
 		ev.Msg("desktop highlight")
 	}
-	if err := x.highlighter.Show(ctx, domain.Highlight{Output: output, Rect: rect, Label: a.Label}); err != nil {
+	region := domain.Highlight{Output: output, Rect: rect, Label: a.Label}
+	if o, ok := findOutput(st, output); ok {
+		region.OutputW, region.OutputH = o.Width, o.Height
+	}
+	if err := x.highlighter.Show(ctx, region); err != nil {
 		if ctx.Err() != nil {
 			return domain.ToolResult{}, ctx.Err()
 		}

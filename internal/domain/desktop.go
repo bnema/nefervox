@@ -189,6 +189,9 @@ func validLabel(s string) bool {
 // Highlight describes a region in output-local logical pixels.
 type Highlight struct {
 	Output string
-	Rect   Rect
-	Label  string
+	// OutputW and OutputH are the output's logical size, 0 when unknown:
+	// the label is then not kept on the output.
+	OutputW, OutputH int
+	Rect             Rect
+	Label            string
 }

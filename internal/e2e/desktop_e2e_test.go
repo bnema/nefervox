@@ -234,6 +234,7 @@ func isRing(img image.Image, x, y int) bool {
 const ringShots = 10
 
 // awaitRing checks that the ring's left border shows at the middle of rect.
+// The ring's 3px stroke starts 6px outside rect, or at the output's edge.
 // Each shot waits for the next presented frame, but nothing tells when the
 // ring is in one: Show returns once the layer surface exists, the
 // highlighter draws its first frame after configure and dmabuf feedback, and
@@ -241,7 +242,7 @@ const ringShots = 10
 // shots, one presented frame apart, instead of one.
 func (d *testDesktop) awaitRing(t *testing.T, ctx context.Context, output string, rect domain.Rect) {
 	t.Helper()
-	x, y := rect.X+2, rect.Y+rect.H/2
+	x, y := max(rect.X-5, 1), rect.Y+rect.H/2
 	var last string
 	for range ringShots {
 		shots, err := d.c.Shot(ctx, []string{output}, true, 10*time.Second)
