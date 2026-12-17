@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
@@ -30,6 +31,9 @@ func parseAgentArgs(args []string) (domain.CommandMode, string, error) {
 type ttyConfirmer struct {
 	open       func() (*os.File, error)
 	isTerminal func(fd int) bool
+	// joinTimeout bounds the wait for the reader after a cancel; zero
+	// means one second.
+	joinTimeout time.Duration
 }
 
 var _ ports.Confirmer = ttyConfirmer{}
@@ -74,7 +78,19 @@ func (c ttyConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) 
 		return false, nil
 	case <-ctx.Done():
 		_ = tty.Close()
-		<-answer
+		// Close interrupts the read of a pollable terminal at once. Bound
+		// the wait anyway, so a descriptor the runtime cannot poll never
+		// hangs the command; the reader then ends with the process.
+		d := c.joinTimeout
+		if d <= 0 {
+			d = time.Second
+		}
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-answer:
+		case <-timer.C:
+		}
 		return false, ctx.Err()
 	}
 }

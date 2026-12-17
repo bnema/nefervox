@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -174,6 +175,9 @@ func TestTTYConfirmerAnswers(t *testing.T) {
 
 func TestTTYConfirmerCanceled(t *testing.T) {
 	c, user := terminal(t)
+	// Far beyond the test timeout: if Close did not end the read, the test
+	// hangs instead of passing through the bound.
+	c.joinTimeout = time.Hour
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
