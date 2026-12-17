@@ -30,6 +30,10 @@ packages:
       PlanConversation:
       Workspaces:
       Workspace:
+      Executors:
+      Executor:
+      Confirmer:
+      Highlighter:
   bnema.dev/nefervox/internal/adapters/sink/vkbd:
     config:
       dir: internal/mocks/vkbd

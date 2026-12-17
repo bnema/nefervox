@@ -167,3 +167,10 @@ func parseDesktopAction(c ToolCall) (Action, error) {
 	}
 	return a, nil
 }
+
+// Highlight describes a region in output-local logical pixels.
+type Highlight struct {
+	Output string
+	Rect   Rect
+	Label  string
+}

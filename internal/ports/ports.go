@@ -149,3 +149,39 @@ type Workspace interface {
 	Keep(ctx context.Context) (string, error)     // saves document.txt and screen.png in a new result dir; returns it
 	Close() error                                 // idempotent; removes the session even after loss
 }
+
+// Executors provides the tools and opens a command executor for one mode.
+type Executors interface {
+	Tools() domain.ToolSet
+	// Check verifies local prerequisites without connecting or starting anything.
+	Check() error
+	Open(ctx context.Context, vision bool) (Executor, error)
+}
+
+// Executor runs actions for one command.
+type Executor interface {
+	Brief() string
+	// Run may return tool errors wrapping domain.ErrActionFailed or
+	// domain.ErrActionUncertain; other errors abort the command.
+	Run(ctx context.Context, a domain.Action) (domain.ToolResult, error)
+	// Prompt returns the confirmation text for an action.
+	Prompt(a domain.Action) string
+	// Lost closes when the guard trips. A nil channel never signals loss.
+	Lost() <-chan struct{}
+	// Keep preserves the successful result and returns its artifact path, if any.
+	Keep(ctx context.Context) (string, error)
+	// Close is idempotent and clears the highlight unless Keep succeeded.
+	Close() error
+}
+
+// Confirmer asks the user to approve an action.
+type Confirmer interface {
+	Confirm(ctx context.Context, prompt string) (bool, error)
+}
+
+// Highlighter shows and clears a desktop highlight.
+type Highlighter interface {
+	Show(ctx context.Context, h domain.Highlight) error
+	Clear() error
+	Close() error
+}
