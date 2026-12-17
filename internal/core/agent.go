@@ -166,6 +166,9 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				res.Text = "ok"
 				return res
 			}
+			if actions >= limits.MaxActions || action.Tool == domain.ToolLook && shots >= limits.MaxShots {
+				return abort(domain.ErrAgentLimit)
+			}
 			if tools.Confirm(action) {
 				if a.Confirm == nil {
 					return fail(domain.ErrDeclined.Error())
@@ -185,9 +188,6 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				if !ok {
 					return fail(domain.ErrDeclined.Error())
 				}
-			}
-			if actions >= limits.MaxActions || action.Tool == domain.ToolLook && shots >= limits.MaxShots {
-				return abort(domain.ErrAgentLimit)
 			}
 			if actions == 0 {
 				firstAction = time.Since(start)

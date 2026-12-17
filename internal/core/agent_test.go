@@ -543,6 +543,27 @@ func TestAgentConfirmation(t *testing.T) {
 	}
 }
 
+func TestAgentLimitStopsBeforeConfirmation(t *testing.T) {
+	f := newAgentFixture(t)
+	f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+	f.set.Limits.MaxActions = 1
+	f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
+	f.ready()
+	// No Confirmer expectation and no Prompt/Pause: the mocks fail if the
+	// agent asks about an action it could not run.
+	f.a.Confirm = portsmocks.NewMockConfirmer(t)
+	focus := domain.Action{Tool: domain.ToolFocusWindow, Window: 42}
+	f.ws.EXPECT().Run(mock.Anything, focus).Return(domain.ToolResult{Text: "ok"}, nil).Once()
+	f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+		require.False(t, act(domain.ToolCall{Name: "focus_window", Args: []byte(`{"window":42}`)}).IsError)
+		got := act(domain.ToolCall{ID: "close", Name: "close_window", Args: []byte(`{"window":42}`)})
+		require.Equal(t, domain.ToolResult{CallID: "close", Text: domain.ErrAgentLimit.Error(), IsError: true}, got)
+		return 2, nil
+	})
+	_, err := f.submit(t.Context())
+	require.ErrorIs(t, err, domain.ErrAgentLimit)
+}
+
 func TestAgentExecutorLossCancelsActiveTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newAgentFixture(t)
