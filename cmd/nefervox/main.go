@@ -125,23 +125,20 @@ func newAgentSink(cfg *config.Config, log zerowrap.Logger, res *desktopResources
 func runWithAgent(log zerowrap.Logger, args []string, agent agentFactory) error {
 	err := dispatch(&log, args, agent)
 	if err != nil && !errors.Is(err, domain.ErrCanceled) {
-		logged := err.Error()
-		ev := log.Error()
-		if isCommand(args) {
-			logged = domain.ErrorClass(err)
-			if debugLogging(log) {
-				ev = ev.Str("err_text", err.Error())
-			}
-		}
-		ev.Str("err", logged).Msg("nefervox")
+		logError(log, log.Error(), err).Msg("nefervox")
 	}
 	return err
 }
 
-// debugLogging reports whether log writes debug lines, which may hold
-// transcripts and full error text.
-func debugLogging(log zerowrap.Logger) bool {
-	return log.GetLevel() <= zerolog.DebugLevel && zerolog.GlobalLevel() <= zerolog.DebugLevel
+// logError adds err to ev: its type as err, and its text as err_text only
+// when log writes debug lines. Error text may hold transcripts or window
+// titles, so the info level never carries it.
+func logError(log zerowrap.Logger, ev *zerolog.Event, err error) *zerolog.Event {
+	ev = ev.Str("err", domain.ErrorClass(err))
+	if err != nil && log.Debug().Enabled() {
+		ev = ev.Str("err_text", err.Error())
+	}
+	return ev
 }
 
 // dispatch runs the command in args. Once the config is loaded it lowers
@@ -288,11 +285,7 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 	defer func() {
 		_ = overlay.Close() // no-op once closed; Err waits for it
 		if oerr := overlay.Err(); oerr != nil {
-			logged := oerr.Error()
-			if kind == core.KindCommand {
-				logged = domain.ErrorClass(oerr)
-			}
-			log.Warn().Str("err", logged).Msg("overlay")
+			logError(log, log.Warn(), oerr).Msg("overlay")
 		}
 	}()
 	// Fail early on a bad provider or a missing login, before the
@@ -326,6 +319,7 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 		Timeout:       cfg.Timeout,
 		ErrorLinger:   errorLinger,
 		TrailingSpace: cfg.TrailingSpace,
+		Log:           log,
 	}
 	if kind == core.KindCommand {
 		// A command never types: no sink, streaming or live typing.
@@ -341,7 +335,7 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 			s.Modes = modes
 		}
 		s.Sink, s.Fallback = nil, nil
-		s.Kind, s.Mode, s.Window, s.Log, s.Start = core.KindCommand, mode, cfg.CommandWindow(), log, start
+		s.Kind, s.Mode, s.Window, s.Start = core.KindCommand, mode, cfg.CommandWindow(), start
 		s.SpeechProvider = cfg.Provider
 		// A desktop summary stays as long as its highlight.
 		s.DesktopLinger, s.ConfirmTimeout = cfg.Agent.Highlight, cfg.Agent.ConfirmTimeout
@@ -396,27 +390,19 @@ func newAgent(cfg *config.Config, log zerowrap.Logger, res *desktopResources) *c
 	}
 }
 
-// runSession runs s until it ends and logs its stats, never text at the
-// info level.
+// runSession runs s until it ends and logs its stats; text only at debug
+// level.
 func runSession(ctx context.Context, log zerowrap.Logger, cfg *config.Config, s *core.Session, cmds <-chan domain.Press, what string) error {
 	start := time.Now()
 	err := s.Run(ctx, cmds)
-	logged := fmt.Sprint(err) // "<nil>" on success, as before
-	ev := log.Info()
-	if s.Kind == core.KindCommand {
-		logged = domain.ErrorClass(err)
-		if err != nil && debugLogging(log) {
-			ev = ev.Str("err_text", err.Error())
-		}
-	}
 	st := s.Stats()
 	// Durations keep their time.Duration text (e.g. 1.234s), as before.
-	ev.Str("provider", cfg.Provider).Stringer("took", time.Since(start).Round(time.Millisecond)).
+	logError(log, log.Info(), err).Str("provider", cfg.Provider).Stringer("took", time.Since(start).Round(time.Millisecond)).
 		Str("source", st.Source).Str("fallback", st.Fallback).
 		Stringer("first_text", st.FirstText.Round(time.Millisecond)).Stringer("stop_to_final", st.StopToFinal.Round(time.Millisecond)).
 		Int("skipped", st.Skipped).Int("max_backspaces", st.MaxBackspaces).Int("interim_backspaces_total", st.InterimBackspaces).
 		Int("typed_runes", st.TypedRunes).Int("final_runes", st.FinalRunes).Int("prefix_runes", st.PrefixRunes).Int("suffix_runes", st.SuffixRunes).
-		Int("final_backspaces", st.FinalBackspaces).Int("final_insert_runes", st.FinalInsertRunes).Str("err", logged).Msg(what)
+		Int("final_backspaces", st.FinalBackspaces).Int("final_insert_runes", st.FinalInsertRunes).Msg(what)
 	return err
 }
 
@@ -490,10 +476,13 @@ func openBrowser(url string) error {
 }
 
 // newLogger writes to $XDG_STATE_HOME/nefervox/nefervox.log: the compositor
-// spawns nefervox without a terminal. At the default info level no
-// transcripts, window titles' text or error text are logged; log-level =
-// debug (set by dispatch once the config is loaded) writes transcripts, tool
-// arguments, results and full errors, for troubleshooting only. Several
+// spawns nefervox without a terminal. At the default info level, log lines
+// carry counters and error types, never transcripts, window titles or error
+// text; the one exception is the provider's token-refresh warning (from
+// libnefer's oauth.Source), which names the HTTP failure. log-level = debug
+// (applied by dispatch once the config is loaded) adds transcripts, tool
+// arguments and results, and full error text. The file is created with mode
+// 0600. Several
 // short-lived processes append to the same file, so it is opened with
 // O_APPEND and never rotated.
 func newLogger() zerowrap.Logger {

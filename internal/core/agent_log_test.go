@@ -64,18 +64,20 @@ func TestAgentDebugLogsToolCalls(t *testing.T) {
 
 func TestAgentDebugLogsErrorText(t *testing.T) {
 	for _, level := range []string{"info", "debug"} {
-		var logs bytes.Buffer
-		f := newAgentFixture(t)
-		f.a.Log = zerowrap.New(zerowrap.Config{Level: level, Format: "json", Output: &logs})
-		f.planner.EXPECT().Check().Return(false, domain.ErrCapabilityMissing).Once()
-		_, err := f.submit(t.Context())
-		require.ErrorIs(t, err, domain.ErrCapabilityMissing)
-		require.Contains(t, logs.String(), `"err":"*errors.errorString"`)
-		if level == "debug" {
-			require.Contains(t, logs.String(), `"err_text":"`+domain.ErrCapabilityMissing.Error()+`"`)
-		} else {
-			require.NotContains(t, logs.String(), "err_text")
-		}
+		t.Run(level, func(t *testing.T) {
+			var logs bytes.Buffer
+			f := newAgentFixture(t)
+			f.a.Log = zerowrap.New(zerowrap.Config{Level: level, Format: "json", Output: &logs})
+			f.planner.EXPECT().Check().Return(false, domain.ErrCapabilityMissing).Once()
+			_, err := f.submit(t.Context())
+			require.ErrorIs(t, err, domain.ErrCapabilityMissing)
+			require.Contains(t, logs.String(), `"err":"*errors.errorString"`)
+			if level == "debug" {
+				require.Contains(t, logs.String(), `"err_text":"`+domain.ErrCapabilityMissing.Error()+`"`)
+			} else {
+				require.NotContains(t, logs.String(), "err_text")
+			}
+		})
 	}
 }
 

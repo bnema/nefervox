@@ -151,13 +151,15 @@ planner asks the model to check the document text first and use a screenshot
 only when needed. Document contents returned by `read_document` and screenshots
 requested through `look` are sent to the configured model provider.
 
-The command log in `~/.local/state/nefervox/nefervox.log` (mode 0600) records
+The command log in `~/.local/state/nefervox/nefervox.log` records
 one `agent command` line per command with `mode`, `turns`, `actions`, `shots`,
 `open_ms`, `first_action_ms`, `total_ms`, and `err` (the error type). At the
-default `log-level = info` no transcripts, window titles' text or error text
-are logged. `log-level = debug` writes transcripts, tool arguments, results
-(window images by size only), the model's text and summary, full errors
-(`err_text`) and the highlight mapping to the log, for troubleshooting only.
+default `info` level, log lines carry counters and error types, never
+transcripts, window titles or error text; the one exception is the provider's
+token-refresh warning, which names the HTTP failure. `log-level = debug` adds
+transcripts, tool arguments and results (window images by size only), the
+model's text and summary, full error text (`err_text`) and the highlight
+mapping, for troubleshooting only. The file is created with mode 0600.
 
 ## Providers
 

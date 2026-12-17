@@ -290,7 +290,10 @@ func (x *executor) look(ctx context.Context, a domain.Action) (domain.ToolResult
 		return domain.ToolResult{}, domain.ErrStaleTarget
 	}
 	res, err := x.looker.look(ctx, a.Window)
-	if ev := x.log.Debug(); ev != nil && err == nil {
+	if err != nil {
+		return res, err
+	}
+	if ev := x.log.Debug(); ev != nil {
 		s := x.looker.sizes[a.Window]
 		output, rect, _ := windowRect(st, a.Window)
 		ev.Uint64("window", a.Window).Str("output", output).Float64("scale", outputScale(st, output)).
@@ -298,7 +301,7 @@ func (x *executor) look(ctx context.Context, a domain.Action) (domain.ToolResult
 			Str("image", sizeText(ceilDiv(s.frameW, s.factor), ceilDiv(s.frameH, s.factor))).Int("image_bytes", len(res.Image)).
 			Msg("desktop look")
 	}
-	return res, err
+	return res, nil
 }
 
 // rectText formats r as "X,Y WxH" for debug logs.

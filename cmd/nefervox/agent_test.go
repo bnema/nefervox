@@ -65,7 +65,11 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 			agent := &core.Agent{Planner: planner, Log: agentLog, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: portsmocks.NewMockExecutors(t)}}
 			var err error
 			if mode == "agent" {
-				err = runWithAgent(log, []string{"agent", transcript}, func(*config.Config, zerowrap.Logger, agentOptions) ports.CommandSink { return agent })
+				err = runWithAgent(log, []string{"agent", transcript}, func(_ *config.Config, l zerowrap.Logger, _ agentOptions) ports.CommandSink {
+					// dispatch passes the logger raised by log-level.
+					require.Equal(t, debug, l.Debug().Enabled())
+					return agent
+				})
 				require.Contains(t, logs.String(), " ERR nefervox err=")
 			} else {
 				rec := portsmocks.NewMockRecording(t)
@@ -157,4 +161,57 @@ func TestNewAgentSinkWithholdsVision(t *testing.T) {
 	require.Nil(t, sink.Confirm)
 	_, wrapped := sink.Planner.(textOnlyPlanner)
 	require.False(t, wrapped)
+}
+
+// Dictation and other commands follow the same rule: error types at info,
+// error text only at debug.
+func TestDictationFailureLogPrivacy(t *testing.T) {
+	const marker = "SECRET-MARKER-43"
+	failure := fmt.Errorf("%w: %s", domain.ErrUnauthorized, marker)
+	for _, level := range []string{"info", "debug"} {
+		t.Run(level, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			path := filepath.Join(dir, "nefervox", "config")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			require.NoError(t, os.WriteFile(path, []byte("log-level = "+level+"\n"), 0600))
+			var logs bytes.Buffer
+			log := loggerTo(&logs)
+			if level == "debug" {
+				log.Logger = log.Level(zerolog.DebugLevel)
+			}
+
+			// The dictation stats line.
+			rec := portsmocks.NewMockRecording(t)
+			recorder := portsmocks.NewMockRecorder(t)
+			stt := portsmocks.NewMockTranscriber(t)
+			overlay := portsmocks.NewMockOverlay(t)
+			recorder.EXPECT().Start(mock.Anything).Return(rec, nil).Once()
+			rec.EXPECT().Done().Return(nil)
+			rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
+			stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("", failure).Once()
+			overlay.EXPECT().Show(mock.Anything)
+			overlay.EXPECT().Close().Return(nil).Once()
+			cmds := make(chan domain.Press, 1)
+			cmds <- domain.Press{Cmd: domain.CommandToggle}
+			s := &core.Session{Recorder: recorder, Transcriber: stt, Overlay: overlay, Log: log, Timeout: time.Second}
+			err := runSession(context.Background(), log, &config.Config{}, s, cmds, "dictation")
+			require.ErrorIs(t, err, failure)
+			require.Contains(t, logs.String(), " INF dictation err=*")
+
+			// A non-command error line: the missing file's path is error text.
+			missing := filepath.Join(dir, marker+".wav")
+			err = runWithAgent(loggerTo(&logs), []string{"transcribe", missing}, nil)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			require.Contains(t, logs.String(), " ERR nefervox err=*fs.PathError")
+
+			if level == "info" {
+				require.NotContains(t, logs.String(), marker)
+				require.NotContains(t, logs.String(), "err_text")
+			} else {
+				require.Contains(t, logs.String(), `err_text="transcribe: unauthorized: `+marker)
+				require.Contains(t, logs.String(), "err_text=\"open "+missing)
+			}
+		})
+	}
 }

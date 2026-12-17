@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"bnema.dev/zerowrap"
-	"github.com/rs/zerolog"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -42,7 +41,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		ev := a.Log.Info().Str("mode", mode.String()).Int("turns", turns).Int("actions", actions).Int("shots", shots).
 			Int64("open_ms", openTime.Milliseconds()).Int64("first_action_ms", firstAction.Milliseconds()).
 			Int64("total_ms", time.Since(start).Milliseconds()).Str("err", errType)
-		if err != nil && debugEnabled(a.Log) {
+		if err != nil && a.Log.Debug().Enabled() {
 			ev = ev.Str("err_text", err.Error())
 		}
 		ev.Msg("agent command")
@@ -286,11 +285,6 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 
 // debugResultRunes caps the tool result text in debug logs.
 const debugResultRunes = 500
-
-// debugEnabled reports whether log writes debug lines.
-func debugEnabled(log zerowrap.Logger) bool {
-	return log.GetLevel() <= zerolog.DebugLevel && zerolog.GlobalLevel() <= zerolog.DebugLevel
-}
 
 // logToolCall logs one tool call and its result at debug level. Images are
 // logged by size only.
