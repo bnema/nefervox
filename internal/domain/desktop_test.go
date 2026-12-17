@@ -91,10 +91,14 @@ func TestDesktopHighlightArguments(t *testing.T) {
 	for _, want := range []domain.Action{
 		{Tool: domain.ToolHighlight, Window: 1},
 		{Tool: domain.ToolHighlight, Window: 1, Label: label},
+		{Tool: domain.ToolHighlight, Window: 1, Area: &domain.Rect{X: 65535, Y: 65535, W: 65535, H: 65535}},
 	} {
 		args := `{"window":1}`
 		if want.Label != "" {
 			args = fmt.Sprintf(`{"window":1,"label":%q}`, want.Label)
+		}
+		if want.Area != nil {
+			args = `{"window":1,"x":65535,"y":65535,"w":65535,"h":65535}`
 		}
 		got, err := parse(args)
 		require.NoError(t, err)
@@ -106,6 +110,10 @@ func TestDesktopHighlightArguments(t *testing.T) {
 		`{"window":1,"x":0,"y":-1,"w":1,"h":1}`,
 		`{"window":1,"x":0,"y":0,"w":0,"h":1}`,
 		`{"window":1,"x":0,"y":0,"w":1,"h":0}`,
+		`{"window":1,"x":65536,"y":0,"w":1,"h":1}`,
+		`{"window":1,"x":0,"y":65536,"w":1,"h":1}`,
+		`{"window":1,"x":0,"y":0,"w":65536,"h":1}`,
+		`{"window":1,"x":0,"y":0,"w":1,"h":65536}`,
 		`{"window":1,"label":""}`,
 		`{"window":1,"label":"bad\u007f"}`,
 		`{"window":1,"label":"bad\u202e"}`,
