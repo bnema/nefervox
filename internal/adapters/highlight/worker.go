@@ -43,11 +43,9 @@ func (w *worker) apply(r request) error {
 		measure = w.s.Renderer()
 	}
 	lw, lh := labelSize(measure, r.region.Label)
-	if opened, err := w.open(*r.region, lw, lh, measure != nil); !opened {
+	if err := w.open(*r.region, lw, lh, measure != nil); err != nil {
 		// The shown highlight is stale: the caller asked for another.
 		return errors.Join(err, w.clear())
-	} else if err != nil {
-		return err
 	}
 	if err := r.ctx.Err(); err != nil {
 		return errors.Join(err, w.clear())
@@ -74,18 +72,20 @@ func (w *worker) connect(ctx context.Context) error {
 }
 
 // open shows region on a new surface with a lw x lh label, measured or
-// estimated, then closes the previous surface. opened reports whether the
-// new surface replaced it; when it could not be opened the previous one
-// stays. err also reports a failure to close the previous one.
-func (w *worker) open(region domain.Highlight, lw, lh int, measured bool) (opened bool, err error) {
+// estimated, then closes the previous surface. When the new surface cannot
+// be opened the previous one stays and open fails.
+func (w *worker) open(region domain.Highlight, lw, lh int, measured bool) error {
 	cfg, m := plan(region, lw, lh)
 	s, err := w.host.Open(cfg, func(f *nefergui.Frame) { view(f, &m) })
 	if err != nil {
-		return false, fmt.Errorf("highlight: surface: %w", err)
+		return fmt.Errorf("highlight: surface: %w", err)
 	}
-	err = w.clear()
+	// A failure to close the previous surface is dropped: the new one is
+	// shown, which is what the caller asked for, and the previous one is
+	// no longer hosted either way.
+	_ = w.clear()
 	w.s, w.shown, w.measured = s, region, measured || region.Label == ""
-	return true, err
+	return nil
 }
 
 // clear closes the shown surface, if any.
@@ -119,10 +119,8 @@ func (w *worker) remeasure() bool {
 	if mw == ew && mh == eh {
 		return false // the estimate is the measure (or measuring failed)
 	}
-	// A failed open keeps the estimate surface; a failed close of it is
-	// dropped: the measured surface is shown either way.
-	opened, _ := w.open(w.shown, mw, mh, true)
-	return opened
+	// A failed open keeps the estimate surface, drawn as is.
+	return w.open(w.shown, mw, mh, true) == nil
 }
 
 // step runs after every event: it drops a surface the compositor closed,
@@ -132,7 +130,10 @@ func (w *worker) step() error {
 		return nil
 	}
 	if w.s.Closed() {
-		return w.clear()
+		// The compositor already removed the surface: a failure to
+		// release it on our side is dropped, and the worker goes on.
+		_ = w.clear()
+		return nil
 	}
 	if w.remeasure() {
 		return nil // the new surface draws once configured

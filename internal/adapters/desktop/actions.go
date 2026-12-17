@@ -256,22 +256,10 @@ func (x *executor) highlight(ctx context.Context, a domain.Action) (domain.ToolR
 			return domain.ToolResult{}, err
 		}
 	}
-	if ev := x.log.Debug(); ev != nil {
-		ev = ev.Uint64("window", a.Window).Str("output", output).Float64("scale", scale).
-			Str("window_rect", rectText(winRect)).Str("rect", rectText(rect))
-		if a.Area != nil {
-			s := x.looker.sizes[a.Window]
-			ev = ev.Str("area", rectText(*a.Area)).Str("frame", sizeText(s.frameW, s.frameH)).
-				Str("image", sizeText(s.imageW, s.imageH))
-		}
-		ev.Msg("desktop highlight")
-	}
-	region := domain.Highlight{Output: output, Rect: rect, Label: a.Label}
-	if o, ok := findOutput(st, output); ok {
-		region.OutputW, region.OutputH = o.Width, o.Height
-		if o.Width > 0 && o.Height > 0 && (rect.X >= o.Width || rect.Y >= o.Height || rect.X+rect.W <= 0 || rect.Y+rect.H <= 0) {
-			return domain.ToolResult{}, fmt.Errorf("%w: the area is off the window's output; check it against the last look", domain.ErrActionFailed)
-		}
+	x.logHighlight(a, output, scale, winRect, rect)
+	region, err := onOutput(st, domain.Highlight{Output: output, Rect: rect, Label: a.Label})
+	if err != nil {
+		return domain.ToolResult{}, err
 	}
 	if err := x.highlighter.Show(ctx, region); err != nil {
 		if ctx.Err() != nil {
@@ -280,6 +268,37 @@ func (x *executor) highlight(ctx context.Context, a domain.Action) (domain.ToolR
 		return domain.ToolResult{}, fmt.Errorf("%w: highlight: %w", domain.ErrActionFailed, err)
 	}
 	return domain.ToolResult{Text: "ok: highlighted window " + strconv.FormatUint(a.Window, 10) + " on " + cleanText(output, 32)}, nil
+}
+
+// logHighlight logs the mapping of a highlight at debug level.
+func (x *executor) logHighlight(a domain.Action, output string, scale float64, winRect, rect domain.Rect) {
+	ev := x.log.Debug()
+	if ev == nil {
+		return
+	}
+	ev = ev.Uint64("window", a.Window).Str("output", output).Float64("scale", scale).
+		Str("window_rect", rectText(winRect)).Str("rect", rectText(rect))
+	if a.Area != nil {
+		s := x.looker.sizes[a.Window]
+		ev = ev.Str("area", rectText(*a.Area)).Str("frame", sizeText(s.frameW, s.frameH)).
+			Str("image", sizeText(s.imageW, s.imageH))
+	}
+	ev.Msg("desktop highlight")
+}
+
+// onOutput sets h's output size from st, when known, and refuses a
+// rectangle that does not intersect that output.
+func onOutput(st control.State, h domain.Highlight) (domain.Highlight, error) {
+	o, ok := findOutput(st, h.Output)
+	if !ok {
+		return h, nil
+	}
+	h.OutputW, h.OutputH = o.Width, o.Height
+	r := h.Rect
+	if o.Width > 0 && o.Height > 0 && (r.X >= o.Width || r.Y >= o.Height || r.X+r.W <= 0 || r.Y+r.H <= 0) {
+		return h, fmt.Errorf("%w: the area is off the window's output; check it against the last look", domain.ErrActionFailed)
+	}
+	return h, nil
 }
 
 // look captures the window alone. It reads the desktop only.

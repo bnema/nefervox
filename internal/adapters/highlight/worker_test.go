@@ -133,19 +133,73 @@ func TestWorkerKeepsTheEstimateWhenReopenFails(t *testing.T) {
 	require.NoError(t, w.Step(), "measured once: no retry")
 }
 
-// A surface the compositor closed is dropped before its remeasure.
+// A surface the compositor closed is dropped before its remeasure, also
+// when releasing it fails, and the worker serves the next Show.
 func TestWorkerDropsAClosedEstimate(t *testing.T) {
 	host := highlighthostmocks.NewMockLayerHost(t)
-	estimate := highlighthostmocks.NewMockLayer(t)
+	estimate, next := highlighthostmocks.NewMockLayer(t), highlighthostmocks.NewMockLayer(t)
 	w := highlight.NewWorkerDriver(t.Context(), host)
 	host.EXPECT().Open(mock.Anything, mock.Anything).Return(estimate, nil).Once()
 	require.NoError(t, w.Show(t.Context(), labelled))
 
 	estimate.EXPECT().Closed().Return(true).Once()
 	estimate.EXPECT().Close().Return(errors.New("gone")).Once()
-	require.ErrorContains(t, w.Step(), "highlight: close surface: gone")
+	require.NoError(t, w.Step())
 	require.Nil(t, w.Shown())
 	require.NoError(t, w.Step())
+
+	host.EXPECT().Open(mock.Anything, mock.Anything).Return(next, nil).Once()
+	require.NoError(t, w.Show(t.Context(), labelled))
+	require.Same(t, next, w.Shown())
+}
+
+// A Show whose new surface opened succeeds even when the previous surface
+// fails to close.
+func TestWorkerShowDropsTheOldCloseError(t *testing.T) {
+	host := highlighthostmocks.NewMockLayerHost(t)
+	old, next := highlighthostmocks.NewMockLayer(t), highlighthostmocks.NewMockLayer(t)
+	w := highlight.NewWorkerDriver(t.Context(), host)
+	host.EXPECT().Open(mock.Anything, mock.Anything).Return(old, nil).Once()
+	require.NoError(t, w.Show(t.Context(), labelled))
+
+	old.EXPECT().Renderer().Return(nil).Once()
+	host.EXPECT().Open(mock.Anything, mock.Anything).Return(next, nil).Once()
+	old.EXPECT().Close().Return(errors.New("busy")).Once()
+	require.NoError(t, w.Show(t.Context(), labelled))
+	require.Same(t, next, w.Shown())
+}
+
+// A Show cancelled while its surface opens removes that surface.
+func TestWorkerCancelledAfterOpen(t *testing.T) {
+	host := highlighthostmocks.NewMockLayerHost(t)
+	s := highlighthostmocks.NewMockLayer(t)
+	w := highlight.NewWorkerDriver(t.Context(), host)
+	ctx, cancel := context.WithCancel(t.Context())
+	host.EXPECT().Open(mock.Anything, mock.Anything).
+		Run(func(neferclient.LayerConfig, func(*nefergui.Frame)) { cancel() }).Return(s, nil).Once()
+	s.EXPECT().Close().Return(nil).Once()
+	require.ErrorIs(t, w.Show(ctx, labelled), context.Canceled)
+	require.Nil(t, w.Shown())
+}
+
+// The measured surface replaces the estimate even when the estimate fails
+// to close.
+func TestWorkerRemeasureDropsTheEstimateCloseError(t *testing.T) {
+	r := renderer(t)
+	host := highlighthostmocks.NewMockLayerHost(t)
+	estimate, measured := highlighthostmocks.NewMockLayer(t), highlighthostmocks.NewMockLayer(t)
+	w := highlight.NewWorkerDriver(t.Context(), host)
+	host.EXPECT().Open(mock.Anything, mock.Anything).Return(estimate, nil).Once()
+	require.NoError(t, w.Show(t.Context(), labelled))
+
+	estimate.EXPECT().Closed().Return(false).Once()
+	estimate.EXPECT().Renderer().Return(r).Once()
+	mw, mh := highlight.LabelSize(r, menuLabel)
+	host.EXPECT().Open(sized(labelled, mw, mh), mock.Anything).Return(measured, nil).Once()
+	estimate.EXPECT().Close().Return(errors.New("busy")).Once()
+	require.NoError(t, w.Step())
+	require.Same(t, measured, w.Shown())
+	require.True(t, w.Measured())
 }
 
 // A Show whose surface cannot be opened fails alone: the stale highlight is
