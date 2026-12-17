@@ -1,0 +1,42 @@
+{
+  "output": "DP-1",
+  "mode": "",
+  "help": false,
+  "stash_scope": "workspace",
+  "outputs": [
+    {"name": "DP-1", "active": 1, "count": 2, "workspace": "", "workspace_id": "a-1", "x": 0, "y": 0, "width": 2048, "height": 1152, "scale": 1.25},
+    {"name": "HDMI-A-1", "active": 3, "count": 1, "workspace": "", "workspace_id": "a-3", "x": 2048, "y": 0, "width": 1920, "height": 1080, "scale": 1}
+  ],
+  "window": {"id": 10, "app_id": "firefox", "output": "DP-1", "workspace": 1, "workspace_id": "a-1", "visible": true, "floating": false, "fullscreen": false, "hidden": false, "column": 1, "row": 1, "marks": []},
+  "windows": [
+    {"id": 10, "app_id": "firefox", "output": "DP-1", "workspace": 1, "workspace_id": "a-1", "visible": true, "floating": false, "fullscreen": false, "hidden": false, "column": 1, "row": 1, "marks": []},
+    {"id": 11, "app_id": "foot", "output": "DP-1", "workspace": 1, "workspace_id": "a-1", "visible": true, "floating": false, "fullscreen": false, "hidden": false, "column": 2, "row": 1, "marks": []},
+    {"id": 12, "app_id": "foot", "output": "DP-1", "workspace": 1, "workspace_id": "a-1", "visible": false, "floating": false, "fullscreen": false, "hidden": false, "column": 2, "row": 2, "marks": []},
+    {"id": 13, "app_id": "org.gnome.Nautilus", "output": "DP-1", "workspace": 1, "workspace_id": "a-1", "visible": true, "floating": false, "fullscreen": false, "hidden": false, "column": 3, "row": 1, "marks": []},
+    {"id": 14, "app_id": "pavucontrol", "output": "DP-1", "workspace": 1, "workspace_id": "a-1", "visible": true, "floating": true, "fullscreen": false, "hidden": false, "rect": {"x": 600.4, "y": 300.6, "width": 640, "height": 480}, "column": 0, "row": 0, "marks": []},
+    {"id": 15, "app_id": "keepassxc", "output": "DP-1", "workspace": 1, "workspace_id": "a-1", "visible": false, "floating": true, "fullscreen": false, "hidden": true, "stash_index": 1, "stash_count": 1, "column": 0, "row": 0, "marks": []},
+    {"id": 20, "app_id": "mpv", "output": "HDMI-A-1", "workspace": 3, "workspace_id": "a-3", "visible": true, "floating": false, "fullscreen": true, "hidden": false, "column": 2, "row": 1, "marks": []},
+    {"id": 21, "app_id": "thunderbird", "output": "HDMI-A-1", "workspace": 3, "workspace_id": "a-3", "visible": true, "floating": false, "fullscreen": false, "hidden": false, "column": 1, "row": 1, "marks": []},
+    {"id": 22, "app_id": "signal\u0007\u202e", "output": "DP-1", "workspace": 2, "workspace_id": "a-2", "visible": false, "floating": false, "fullscreen": false, "hidden": false, "column": 1, "row": 1, "marks": []}
+  ],
+  "workspaces": [
+    {"focused": 10, "id": "a-1", "number": 1, "name": "", "output": "DP-1", "visible": true, "overflow": "scroll", "cover": 0,
+     "columns": [
+       {"x": 0, "y": 0, "width": 1024, "height": 1152, "tabbed": false, "active": 0, "windows": [{"id": 10, "x": 0, "y": 0, "width": 1024, "height": 1152}]},
+       {"x": 1024, "y": 0, "width": 1024, "height": 1152, "tabbed": true, "active": 1, "windows": [
+         {"id": 11, "x": 1024, "y": 24, "width": 1024, "height": 1128},
+         {"id": 12, "x": 1024, "y": 24, "width": 1024, "height": 1128}]},
+       {"x": 2048, "y": 0, "width": 1024, "height": 1152, "tabbed": false, "active": 0, "windows": [{"id": 13, "x": 2048, "y": 0, "width": 1024, "height": 1152}]}
+     ],
+     "stash": {"visible": false, "windows": [15]}},
+    {"focused": 22, "id": "a-2", "number": 2, "name": "", "output": "DP-1", "visible": false, "overflow": "scroll", "cover": 0,
+     "columns": [{"x": 0, "y": 0, "width": 2048, "height": 1152, "tabbed": false, "active": 0, "windows": [{"id": 22, "x": 0, "y": 0, "width": 2048, "height": 1152}]}],
+     "stash": {"visible": false, "windows": []}},
+    {"focused": 20, "id": "a-3", "number": 3, "name": "", "output": "HDMI-A-1", "visible": true, "overflow": "cascade", "cover": 20,
+     "columns": [
+       {"x": 0, "y": 0, "width": 960, "height": 1080, "tabbed": false, "active": 0, "windows": [{"id": 21, "x": 0, "y": 0, "width": 960, "height": 1080}]},
+       {"x": 0, "y": 1080, "width": 1920, "height": 1080, "tabbed": false, "active": 0, "windows": [{"id": 20, "x": 0, "y": 1080, "width": 1920, "height": 1080}]}
+     ],
+     "stash": {"visible": false, "windows": []}}
+  ]
+}
