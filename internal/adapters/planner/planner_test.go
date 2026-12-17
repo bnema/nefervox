@@ -127,9 +127,8 @@ func TestConversationErrors(t *testing.T) {
 }
 
 func TestBeginCachesSpecsByToolSetAndVision(t *testing.T) {
-	p := Planner{}
+	p := &Planner{}
 	for _, set := range []domain.ToolSet{domain.EditorTools(), domain.DesktopTools()} {
-		set.Name = t.Name() + "/" + set.Name
 		specs := set.Specs
 		calls := 0
 		set.Specs = func(vision bool) []domain.ToolSpec {
@@ -148,8 +147,11 @@ func TestBeginCachesSpecsByToolSetAndVision(t *testing.T) {
 			for i, spec := range specs(vision) {
 				require.Equal(t, string(spec.Name), first.tools[i].Name)
 			}
-			toolCache.Delete(toolCacheKey{set.Name, vision})
 		}
 		require.Equal(t, 2, calls)
 	}
+	// Each planner has its own cache.
+	other := (&Planner{}).Begin(domain.PlanRequest{Tools: domain.EditorTools()}).(*conversation)
+	first := p.Begin(domain.PlanRequest{Tools: domain.EditorTools()}).(*conversation)
+	require.NotSame(t, &first.tools[0], &other.tools[0])
 }

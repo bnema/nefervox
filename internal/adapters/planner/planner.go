@@ -28,6 +28,8 @@ type Planner struct {
 	Model    string
 	Matrix   ai.Matrix    // nil uses ai.DefaultMatrix.
 	LoggedIn func() error // Offline login check; nil skips it.
+
+	tools sync.Map // toolCacheKey -> []ai.Tool
 }
 
 var _ ports.Planner = (*Planner)(nil)
@@ -78,11 +80,11 @@ type toolCacheKey struct {
 	vision bool
 }
 
-var toolCache sync.Map // toolCacheKey -> []ai.Tool
-
-func cachedTools(set domain.ToolSet, vision bool) []ai.Tool {
+// cachedTools converts a tool set once per name and vision, so each turn
+// sends the same tool list.
+func (p *Planner) cachedTools(set domain.ToolSet, vision bool) []ai.Tool {
 	key := toolCacheKey{set.Name, vision}
-	if cached, ok := toolCache.Load(key); ok {
+	if cached, ok := p.tools.Load(key); ok {
 		return cached.([]ai.Tool)
 	}
 	specs := set.Specs(vision)
@@ -90,12 +92,12 @@ func cachedTools(set domain.ToolSet, vision bool) []ai.Tool {
 	for _, spec := range specs {
 		tools = append(tools, ai.Tool{Name: string(spec.Name), Description: spec.Description, Schema: spec.Schema})
 	}
-	cached, _ := toolCache.LoadOrStore(key, tools)
+	cached, _ := p.tools.LoadOrStore(key, tools)
 	return cached.([]ai.Tool)
 }
 
 func (p *Planner) Begin(req domain.PlanRequest) ports.PlanConversation {
-	return &conversation{chat: p.Chat, model: p.Model, cliName: p.CLIName, system: req.Tools.System, tools: cachedTools(req.Tools, req.Vision), history: []ai.Message{{
+	return &conversation{chat: p.Chat, model: p.Model, cliName: p.CLIName, system: req.Tools.System, tools: p.cachedTools(req.Tools, req.Vision), history: []ai.Message{{
 		Role:  ai.RoleUser,
 		Parts: []ai.Part{ai.Text{Text: "Transcript (final): " + req.Text + "\n" + req.Brief}},
 	}}}
