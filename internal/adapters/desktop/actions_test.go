@@ -1,0 +1,327 @@
+package desktop
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"bnema.dev/libnefer/control"
+	"bnema.dev/libnefer/control/controltest"
+	"bnema.dev/libnefer/control/unixsock"
+	"bnema.dev/neferclient/capture"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+
+	"bnema.dev/nefervox/internal/domain"
+	desktopmocks "bnema.dev/nefervox/internal/mocks/desktop"
+	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
+)
+
+// fixtureRev is the revision of the first state in the action tests.
+const fixtureRev = 7
+
+type actionFixture struct {
+	x    *executor
+	srv  *controltest.Server
+	feed feed
+	st   control.State
+	h    *portsmocks.MockHighlighter
+}
+
+// newActionFixture builds an executor whose control client talks to a
+// controltest server and whose guard reads a mocked stream that starts with
+// testdata/state.json at fixtureRev. Every do request is answered ok with
+// that state unless the test replaces the handler.
+func newActionFixture(t *testing.T) *actionFixture {
+	t.Helper()
+	f := &actionFixture{st: loadState(t), h: portsmocks.NewMockHighlighter(t)}
+	f.srv = newServer(t, fullCaps, []string{"input"})
+	f.reply(control.Reply{OK: true, Done: control.Settled, Rev: fixtureRev, State: f.st})
+	c, err := unixsock.Dial(context.Background(), "desktop", control.WithRuntimeDir(f.srv.RuntimeDir()))
+	require.NoError(t, err)
+
+	f.feed = feed{events: make(chan control.Event), errs: make(chan error)}
+	src := desktopmocks.NewMockStateStream(t)
+	src.EXPECT().Next(mock.Anything).RunAndReturn(func(ctx context.Context) (control.Event, error) {
+		select {
+		case ev := <-f.feed.events:
+			return ev, nil
+		case <-ctx.Done():
+			return control.Event{}, ctx.Err()
+		}
+	})
+	src.EXPECT().Close().Return(nil).Once()
+	f.x = &executor{
+		client: c, log: slog.New(slog.DiscardHandler), highlighter: f.h, brief: brief(f.st),
+		guard: startGuard(src, control.Event{Kind: control.EventReset, Rev: fixtureRev, State: f.st}),
+	}
+	t.Cleanup(func() {
+		f.h.EXPECT().Clear().Return(nil).Maybe()
+		require.NoError(t, f.x.Close())
+		for _, r := range f.srv.Requests() {
+			require.Contains(t, []string{control.OpHello, control.OpDo}, r.Op, "the desktop executor sends do requests only, never input")
+		}
+	})
+	return f
+}
+
+func (f *actionFixture) reply(rep control.Reply) {
+	f.srv.Handle(control.OpDo, func(control.Request) control.Reply { return rep })
+}
+
+func (f *actionFixture) fail(code string) {
+	f.reply(control.Reply{ErrorCode: code})
+}
+
+// state delivers a state line and waits until the guard has handled it.
+func (f *actionFixture) state(t *testing.T, rev, focus uint64) error {
+	t.Helper()
+	ev := stateEvent(control.EventState, rev, focus)
+	ev.State.Windows = f.st.Windows
+	f.feed.events <- ev
+	return f.x.guard.waitRev(t.Context(), rev)
+}
+
+type sent struct{ action, target string }
+
+func (f *actionFixture) dos() []sent {
+	var out []sent
+	for _, r := range f.srv.Requests() {
+		if r.Op == control.OpDo {
+			out = append(out, sent{r.Action, r.Target})
+		}
+	}
+	return out
+}
+
+func TestRunSendsTargetedActions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action domain.Action
+		want   []sent
+	}{
+		{"move to a workspace", domain.Action{Tool: domain.ToolMoveWindow, Window: 10, Workspace: 2},
+			[]sent{{"move-window-to-workspace 2", "id:10"}}},
+		{"move here", domain.Action{Tool: domain.ToolMoveWindow, Window: 22, Workspace: -1},
+			[]sent{{"move-window-to-workspace 1", "id:22"}}},
+		{"focus a window", domain.Action{Tool: domain.ToolFocusWindow, Window: 11},
+			[]sent{{"mark nvx-focus", "id:11"}, {"focus-mark nvx-focus; unmark nvx-focus", ""}}},
+		{"fullscreen", domain.Action{Tool: domain.ToolToggleFullscreen, Window: 13},
+			[]sent{{"toggle-fullscreen", "id:13"}}},
+		{"floating", domain.Action{Tool: domain.ToolToggleFloating, Window: 14},
+			[]sent{{"toggle-floating", "id:14"}}},
+		{"close", domain.Action{Tool: domain.ToolCloseWindow, Window: 21},
+			[]sent{{"close-window", "id:21"}}},
+		{"focus a workspace", domain.Action{Tool: domain.ToolFocusWorkspace, Workspace: 2},
+			[]sent{{"focus-workspace 2", ""}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newActionFixture(t)
+			res, err := f.x.Run(t.Context(), tc.action)
+			require.NoError(t, err)
+			require.True(t, strings.HasPrefix(res.Text, "ok: "), res.Text)
+			require.Equal(t, tc.want, f.dos())
+			for _, r := range f.srv.Requests() {
+				if r.Op == control.OpDo {
+					require.Equal(t, control.Settled, r.Wait)
+					require.Equal(t, "5s", r.Timeout)
+				}
+			}
+		})
+	}
+}
+
+func TestRunDeltaText(t *testing.T) {
+	f := newActionFixture(t)
+	res, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolToggleFloating, Window: 14})
+	require.NoError(t, err)
+	require.Equal(t, "ok: window 14 on DP-1 #1, on screen, floating; DP-1 shows #1, focused 10", res.Text)
+
+	res, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolFocusWorkspace, Workspace: -1})
+	require.NoError(t, err)
+	require.Equal(t, "ok: already shown; DP-1 shows #1, focused 10", res.Text)
+	require.Len(t, f.dos(), 1, "the focused workspace is already shown: no request")
+}
+
+func TestRunRefusesWithoutRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action domain.Action
+		want   error
+		text   string
+	}{
+		{"unknown window", domain.Action{Tool: domain.ToolCloseWindow, Window: 99}, domain.ErrStaleTarget, ""},
+		{"unknown focus target", domain.Action{Tool: domain.ToolFocusWindow, Window: 99}, domain.ErrStaleTarget, ""},
+		{"here from another screen", domain.Action{Tool: domain.ToolMoveWindow, Window: 20, Workspace: -1}, domain.ErrActionFailed, "another screen"},
+		{"editor tool", domain.Action{Tool: domain.ToolTypeText, Text: "x"}, domain.ErrActionFailed, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newActionFixture(t)
+			_, err := f.x.Run(t.Context(), tc.action)
+			require.ErrorIs(t, err, tc.want)
+			require.ErrorContains(t, err, tc.text)
+			require.Empty(t, f.dos())
+		})
+	}
+}
+
+func TestRunMapsServerErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want error
+	}{
+		{"no-target", domain.ErrStaleTarget},
+		{"locked", domain.ErrDesktopLocked},
+		{"timeout", domain.ErrActionUncertain},
+		{"forbidden", domain.ErrActionFailed},
+		{"bad-request", domain.ErrActionFailed},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			f := newActionFixture(t)
+			f.fail(tc.code)
+			_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolCloseWindow, Window: 10})
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
+func TestRunLosesSessionOnProtocolError(t *testing.T) {
+	f := newActionFixture(t)
+	f.srv.SetBehavior(control.OpDo, controltest.Behavior{Garbage: true})
+	_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolCloseWindow, Window: 10})
+	require.ErrorIs(t, err, domain.ErrSessionLost)
+}
+
+func TestRunCanceled(t *testing.T) {
+	f := newActionFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := f.x.Run(ctx, domain.Action{Tool: domain.ToolCloseWindow, Window: 10})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, domain.ErrSessionLost)
+}
+
+func TestRunStopsAfterGuardTrip(t *testing.T) {
+	f := newActionFixture(t)
+	require.ErrorIs(t, f.state(t, fixtureRev+1, 11), domain.ErrFocusChanged)
+	_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolCloseWindow, Window: 10})
+	require.ErrorIs(t, err, domain.ErrFocusChanged)
+	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10})
+	require.ErrorIs(t, err, domain.ErrFocusChanged)
+	require.Empty(t, f.dos())
+}
+
+// Every gesture settles the guard, even when it fails, so focus checks go on.
+func TestFailedActionKeepsFocusChecks(t *testing.T) {
+	for name, prepare := range map[string]func(*actionFixture){
+		"server refusal": func(f *actionFixture) { f.fail("forbidden") },
+		"server timeout": func(f *actionFixture) { f.fail("timeout") },
+		"stale target":   func(*actionFixture) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newActionFixture(t)
+			prepare(f)
+			id := uint64(10)
+			if name == "stale target" {
+				id = 99
+			}
+			_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolToggleFloating, Window: id})
+			require.Error(t, err)
+			require.ErrorIs(t, f.state(t, fixtureRev+1, 11), domain.ErrFocusChanged)
+		})
+	}
+}
+
+func TestRunWaitsForTheReplyState(t *testing.T) {
+	f := newActionFixture(t)
+	reply := f.st
+	reply.Raw = nil // the reply carries the changed focus, not the fixture bytes
+	reply.Window = &control.Window{ID: 11}
+	sentDo := make(chan struct{}, 2)
+	f.srv.Handle(control.OpDo, func(control.Request) control.Reply {
+		sentDo <- struct{}{}
+		return control.Reply{OK: true, Rev: fixtureRev + 1, State: reply}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolFocusWindow, Window: 11})
+		done <- err
+	}()
+	// Our own focus change arrives on the stream after our request: it is
+	// accepted.
+	<-sentDo
+	require.NoError(t, f.state(t, fixtureRev+1, 11))
+	require.NoError(t, <-done)
+	// Later, focus moves elsewhere without us.
+	require.ErrorIs(t, f.state(t, fixtureRev+2, 10), domain.ErrFocusChanged)
+}
+
+func TestPrompt(t *testing.T) {
+	f := newActionFixture(t)
+	require.Equal(t, "Close firefox?", f.x.Prompt(domain.Action{Tool: domain.ToolCloseWindow, Window: 10}))
+	require.Equal(t, "Close signal?", f.x.Prompt(domain.Action{Tool: domain.ToolCloseWindow, Window: 22}), "control runes stripped")
+	require.Equal(t, "Close window 99?", f.x.Prompt(domain.Action{Tool: domain.ToolCloseWindow, Window: 99}))
+}
+
+func TestHighlight(t *testing.T) {
+	f := newActionFixture(t)
+	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", Rect: domain.Rect{X: 600, Y: 301, W: 640, H: 480}, Label: "here"}).Return(nil).Once()
+	res, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 14, Label: "here"})
+	require.NoError(t, err)
+	require.Equal(t, "ok: highlighted window 14 on DP-1", res.Text)
+
+	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "HDMI-A-1", Rect: domain.Rect{W: 1920, H: 1080}}).Return(nil).Once()
+	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 20})
+	require.NoError(t, err)
+	require.Empty(t, f.dos(), "highlight sends no control request")
+}
+
+func TestHighlightRefusesWindowsOffScreen(t *testing.T) {
+	for name, id := range map[string]uint64{"scrolled off": 13, "background tab": 12, "stashed": 15, "hidden workspace": 22, "under fullscreen": 21} {
+		t.Run(name, func(t *testing.T) {
+			f := newActionFixture(t) // no Show expected
+			_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: id})
+			require.ErrorIs(t, err, domain.ErrActionFailed)
+			require.ErrorContains(t, err, "window not on screen; focus it first")
+		})
+	}
+	f := newActionFixture(t)
+	_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 99})
+	require.ErrorIs(t, err, domain.ErrStaleTarget)
+}
+
+func TestHighlightArea(t *testing.T) {
+	f := newActionFixture(t)
+	area := &domain.Rect{X: 125, Y: 250, W: 250, H: 50}
+	_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10, Area: area})
+	require.ErrorIs(t, err, domain.ErrActionFailed, "no look without vision")
+
+	c := desktopmocks.NewMockCapturer(t)
+	f.x.looker = newLooker(c)
+	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10, Area: area})
+	require.ErrorIs(t, err, domain.ErrActionFailed, "no area before look")
+
+	// Window 10 is 1024x1152 logical on DP-1 (scale 1.25): a 1270x1430 buffer
+	// shows 1016x1144, inset (4, 4).
+	c.EXPECT().Toplevels(mock.Anything).Return([]capture.Toplevel{{ID: 1, Identifier: "neferwl-10-1"}}, nil).Once()
+	c.EXPECT().Capture(mock.Anything, mock.Anything, mock.Anything).
+		Run(fill(1270, 1430, func(int, int) [4]byte { return [4]byte{} })).Return(nil).Once()
+	res, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolLook, Window: 10})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Image)
+
+	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", Rect: domain.Rect{X: 104, Y: 204, W: 200, H: 40}}).Return(nil).Once()
+	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10, Area: area})
+	require.NoError(t, err)
+}
+
+func TestLook(t *testing.T) {
+	f := newActionFixture(t)
+	_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolLook, Window: 10})
+	require.ErrorIs(t, err, domain.ErrActionFailed, "no capturer")
+
+	f.x.looker = newLooker(desktopmocks.NewMockCapturer(t))
+	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolLook, Window: 99})
+	require.ErrorIs(t, err, domain.ErrStaleTarget)
+}

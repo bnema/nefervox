@@ -191,12 +191,6 @@ type executor struct {
 
 func (x *executor) Brief() string { return x.brief }
 
-func (x *executor) Run(context.Context, domain.Action) (domain.ToolResult, error) {
-	return domain.ToolResult{}, fmt.Errorf("%w: desktop actions are not available", domain.ErrActionFailed)
-}
-
-func (x *executor) Prompt(domain.Action) string { return "" }
-
 // Pause and Resume let the user answer a confirmation without tripping
 // the guard; see guard.pause.
 func (x *executor) Pause()  { x.guard.pause() }
