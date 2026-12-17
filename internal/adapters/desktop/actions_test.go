@@ -141,13 +141,15 @@ func (c *lateCancel) Err() error {
 // even when the command was canceled meanwhile.
 func TestFocusWindowDropsMarkOnFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		code string // reply to focus-mark; empty: cancel after mark
-		want error
+		name     string
+		code     string // reply to focus-mark; empty: cancel after mark
+		markCode string // reply to mark
+		want     error
 	}{
-		{"server error", "forbidden", domain.ErrActionFailed},
-		{"server timeout", "timeout", domain.ErrActionUncertain},
-		{"canceled", "", context.Canceled},
+		{"server error", "forbidden", "", domain.ErrActionFailed},
+		{"server timeout", "timeout", "", domain.ErrActionUncertain},
+		{"canceled", "", "", context.Canceled},
+		{"mark timeout", "", "timeout", domain.ErrActionUncertain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newActionFixture(t)
@@ -157,6 +159,8 @@ func TestFocusWindowDropsMarkOnFailure(t *testing.T) {
 				switch {
 				case strings.HasPrefix(r.Action, "focus-mark"):
 					return control.Reply{ErrorCode: tc.code}
+				case r.Action == "mark nvx-focus" && tc.markCode != "":
+					return control.Reply{ErrorCode: tc.markCode}
 				case r.Action == "mark nvx-focus" && tc.code == "":
 					ctx.canceled.Store(true)
 				}
@@ -165,7 +169,7 @@ func TestFocusWindowDropsMarkOnFailure(t *testing.T) {
 			_, err := f.x.Run(ctx, domain.Action{Tool: domain.ToolFocusWindow, Window: 11})
 			require.ErrorIs(t, err, tc.want)
 			want := []sent{{"mark nvx-focus", "id:11"}}
-			if tc.code != "" {
+			if tc.code != "" && tc.markCode == "" {
 				want = append(want, sent{"focus-mark nvx-focus; unmark nvx-focus", ""})
 			}
 			require.Equal(t, append(want, sent{"unmark nvx-focus", ""}), f.dos())

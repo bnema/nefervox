@@ -31,7 +31,9 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 		return x.moveWindow(ctx, a)
 	case domain.ToolFocusWindow:
 		return x.gesture(ctx, a.Window, func(ctx context.Context) (control.Reply, error) {
+			// A failed or timed-out mark may still have been applied.
 			if rep, err := x.do(ctx, "mark "+focusMark, control.TargetWindow(a.Window)); err != nil {
+				x.dropFocusMark(ctx)
 				return rep, err
 			}
 			rep, err := x.do(ctx, "focus-mark "+focusMark+"; unmark "+focusMark)
@@ -149,7 +151,7 @@ func (x *executor) gesture(ctx context.Context, id uint64, send func(context.Con
 	return domain.ToolResult{Text: deltaText(rep.State, id)}, nil
 }
 
-// dropFocusMark removes the focus mark after a failed focus request, so no
+// dropFocusMark removes the focus mark after a failed mark or focus request, so no
 // stray mark stays on the window. It is best effort and runs even when ctx
 // is already canceled.
 func (x *executor) dropFocusMark(ctx context.Context) {
