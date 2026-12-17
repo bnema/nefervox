@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"bnema.dev/zerowrap"
+	"github.com/rs/zerolog"
 
 	"bnema.dev/nefervox/internal/adapters/config"
 	"bnema.dev/nefervox/internal/adapters/desktop"
@@ -28,18 +29,31 @@ func TestAgentUsage(t *testing.T) {
 	require.ErrorContains(t, run(zerowrap.Logger{}, []string{"agent"}), "usage: nefervox agent [--desktop] TEXT")
 }
 
+// At the info level a command failure logs the error type only, never its
+// text or the transcript; log-level = debug adds both.
 func TestCommandFailureLogPrivacy(t *testing.T) {
 	const marker = "SECRET-MARKER-42"
+	const transcript = "TRANSCRIPT-MARKER-7"
 	failure := fmt.Errorf("%w: %s", domain.ErrUnauthorized, marker)
-	for _, mode := range []string{"agent", "voice", "speech"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct{ mode, level string }{
+		{"agent", "info"}, {"voice", "info"}, {"speech", "info"},
+		{"agent", "debug"}, {"voice", "debug"}, {"speech", "debug"},
+	} {
+		mode, debug := tc.mode, tc.level == "debug"
+		t.Run(mode+"/"+tc.level, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("XDG_CONFIG_HOME", dir)
 			path := filepath.Join(dir, "nefervox", "config")
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-			require.NoError(t, os.WriteFile(path, []byte("provider = chatgpt\nagent.provider = anthropic\n"), 0600))
+			require.NoError(t, os.WriteFile(path, []byte("provider = chatgpt\nagent.provider = anthropic\nlog-level = "+tc.level+"\n"), 0600))
 			var logs bytes.Buffer
 			log := loggerTo(&logs)
+			agentLog := log
+			if debug {
+				// runWithAgent raises its logger from the config; the
+				// session and agent built here take the raised level.
+				agentLog.Logger = log.Level(zerolog.DebugLevel)
+			}
 			planner := portsmocks.NewMockPlanner(t)
 			if mode != "speech" {
 				planner.EXPECT().Check().Return(false, failure).Once()
@@ -48,10 +62,10 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 			if mode == "speech" {
 				want = "Provider login required: run nefervox login chatgpt"
 			}
-			agent := &core.Agent{Planner: planner, Log: log, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: portsmocks.NewMockExecutors(t)}}
+			agent := &core.Agent{Planner: planner, Log: agentLog, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: portsmocks.NewMockExecutors(t)}}
 			var err error
 			if mode == "agent" {
-				err = runWithAgent(log, []string{"agent", "note"}, func(*config.Config, zerowrap.Logger, agentOptions) ports.CommandSink { return agent })
+				err = runWithAgent(log, []string{"agent", transcript}, func(*config.Config, zerowrap.Logger, agentOptions) ports.CommandSink { return agent })
 				require.Contains(t, logs.String(), " ERR nefervox err=")
 			} else {
 				rec := portsmocks.NewMockRecording(t)
@@ -64,7 +78,7 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 				if mode == "speech" {
 					stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("", failure).Once()
 				} else {
-					stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
+					stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return(transcript, nil).Once()
 				}
 				overlay.EXPECT().Show(mock.Anything).Run(func(v domain.View) {
 					if v.Phase == domain.PhaseError {
@@ -76,12 +90,27 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 				start := time.Now()
 				cmds := make(chan domain.Press, 1)
 				cmds <- domain.Press{Cmd: domain.CommandPress, At: start.Add(time.Second)}
-				s := &core.Session{Kind: core.KindCommand, Mode: domain.ModeHeadless, Start: start, Recorder: recorder, Transcriber: stt, Overlay: overlay, Command: agentCommand{sink: agent, provider: "anthropic"}, SpeechProvider: "chatgpt", Log: log, Timeout: time.Second}
-				err = runSession(context.Background(), log, &config.Config{}, s, cmds, "command")
+				s := &core.Session{Kind: core.KindCommand, Mode: domain.ModeHeadless, Start: start, Recorder: recorder, Transcriber: stt, Overlay: overlay, Command: agentCommand{sink: agent, provider: "anthropic"}, SpeechProvider: "chatgpt", Log: agentLog, Timeout: time.Second}
+				err = runSession(context.Background(), agentLog, &config.Config{}, s, cmds, "command")
 				require.Contains(t, logs.String(), " INF command ")
 			}
 			require.ErrorIs(t, err, failure)
-			require.NotContains(t, logs.String(), marker)
+			if !debug {
+				require.NotContains(t, logs.String(), marker)
+				require.NotContains(t, logs.String(), transcript)
+				require.NotContains(t, logs.String(), "err_text")
+				require.NotContains(t, logs.String(), " DBG ")
+			} else {
+				require.Contains(t, logs.String(), "err_text=")
+				require.Contains(t, logs.String(), marker)
+				if mode == "agent" {
+					require.Contains(t, logs.String(), `ERR nefervox err=*domain.commandLoginError err_text="unauthorized: `+marker)
+				}
+				if mode != "speech" {
+					require.Contains(t, logs.String(), "DBG agent command start")
+					require.Contains(t, logs.String(), "text="+transcript)
+				}
+			}
 			require.Equal(t, want, domain.CommandErrorMessage(err))
 		})
 	}

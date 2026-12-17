@@ -123,18 +123,31 @@ func newAgentSink(cfg *config.Config, log zerowrap.Logger, res *desktopResources
 }
 
 func runWithAgent(log zerowrap.Logger, args []string, agent agentFactory) error {
-	err := dispatch(log, args, agent)
+	err := dispatch(&log, args, agent)
 	if err != nil && !errors.Is(err, domain.ErrCanceled) {
 		logged := err.Error()
+		ev := log.Error()
 		if isCommand(args) {
 			logged = domain.ErrorClass(err)
+			if debugLogging(log) {
+				ev = ev.Str("err_text", err.Error())
+			}
 		}
-		log.Error().Str("err", logged).Msg("nefervox")
+		ev.Str("err", logged).Msg("nefervox")
 	}
 	return err
 }
 
-func dispatch(log zerowrap.Logger, args []string, agent agentFactory) error {
+// debugLogging reports whether log writes debug lines, which may hold
+// transcripts and full error text.
+func debugLogging(log zerowrap.Logger) bool {
+	return log.GetLevel() <= zerolog.DebugLevel && zerolog.GlobalLevel() <= zerolog.DebugLevel
+}
+
+// dispatch runs the command in args. Once the config is loaded it lowers
+// *logp to its log-level, so the caller's error line uses it too.
+func dispatch(logp *zerowrap.Logger, args []string, agent agentFactory) error {
+	log := *logp
 	cmd := "toggle"
 	if len(args) > 0 {
 		cmd = args[0]
@@ -146,6 +159,10 @@ func dispatch(log zerowrap.Logger, args []string, agent agentFactory) error {
 	cfg, warns, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
+	}
+	if cfg.LogLevel == "debug" {
+		logp.Logger = logp.Level(zerolog.DebugLevel)
+		log = *logp
 	}
 	for _, w := range warns {
 		log.Warn().Int("line", w.Line).Str("key", w.Key).Str("msg", w.Msg).Msg("config")
@@ -370,24 +387,31 @@ func newAgent(cfg *config.Config, log zerowrap.Logger, res *desktopResources) *c
 				ResultDir: resultDir, ResultDirErr: pathErr, Size: "1024x640",
 				TTL: cfg.Agent.Timeout + 30*time.Second,
 			}},
-			domain.ModeDesktop: res.executors(string(cfg.Agent.DesktopSession), cfg.Agent.Highlight),
+			domain.ModeDesktop: res.executors(string(cfg.Agent.DesktopSession), cfg.Agent.Highlight, log),
 		},
-		Limits: domain.AgentLimits{Timeout: cfg.Agent.Timeout},
-		Log:    log,
+		Limits:   domain.AgentLimits{Timeout: cfg.Agent.Timeout},
+		Log:      log,
+		Provider: cfg.AgentProvider(),
+		Model:    cfg.AgentModel(),
 	}
 }
 
-// runSession runs s until it ends and logs its stats, never text.
+// runSession runs s until it ends and logs its stats, never text at the
+// info level.
 func runSession(ctx context.Context, log zerowrap.Logger, cfg *config.Config, s *core.Session, cmds <-chan domain.Press, what string) error {
 	start := time.Now()
 	err := s.Run(ctx, cmds)
 	logged := fmt.Sprint(err) // "<nil>" on success, as before
+	ev := log.Info()
 	if s.Kind == core.KindCommand {
 		logged = domain.ErrorClass(err)
+		if err != nil && debugLogging(log) {
+			ev = ev.Str("err_text", err.Error())
+		}
 	}
 	st := s.Stats()
 	// Durations keep their time.Duration text (e.g. 1.234s), as before.
-	log.Info().Str("provider", cfg.Provider).Stringer("took", time.Since(start).Round(time.Millisecond)).
+	ev.Str("provider", cfg.Provider).Stringer("took", time.Since(start).Round(time.Millisecond)).
 		Str("source", st.Source).Str("fallback", st.Fallback).
 		Stringer("first_text", st.FirstText.Round(time.Millisecond)).Stringer("stop_to_final", st.StopToFinal.Round(time.Millisecond)).
 		Int("skipped", st.Skipped).Int("max_backspaces", st.MaxBackspaces).Int("interim_backspaces_total", st.InterimBackspaces).
@@ -466,7 +490,10 @@ func openBrowser(url string) error {
 }
 
 // newLogger writes to $XDG_STATE_HOME/nefervox/nefervox.log: the compositor
-// spawns nefervox without a terminal. Transcripts are never logged. Several
+// spawns nefervox without a terminal. At the default info level no
+// transcripts, window titles' text or error text are logged; log-level =
+// debug (set by dispatch once the config is loaded) writes transcripts, tool
+// arguments, results and full errors, for troubleshooting only. Several
 // short-lived processes append to the same file, so it is opened with
 // O_APPEND and never rotated.
 func newLogger() zerowrap.Logger {

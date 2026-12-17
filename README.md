@@ -151,9 +151,13 @@ planner asks the model to check the document text first and use a screenshot
 only when needed. Document contents returned by `read_document` and screenshots
 requested through `look` are sent to the configured model provider.
 
-The command log in `~/.local/state/nefervox/nefervox.log` records one
-`agent command` line per command with `mode`, `turns`, `actions`, `shots`,
-`open_ms`, `first_action_ms`, `total_ms`, and `err`, not the transcript.
+The command log in `~/.local/state/nefervox/nefervox.log` (mode 0600) records
+one `agent command` line per command with `mode`, `turns`, `actions`, `shots`,
+`open_ms`, `first_action_ms`, `total_ms`, and `err` (the error type). At the
+default `log-level = info` no transcripts, window titles' text or error text
+are logged. `log-level = debug` writes transcripts, tool arguments, results
+(window images by size only), the model's text and summary, full errors
+(`err_text`) and the highlight mapping to the log, for troubleshooting only.
 
 ## Providers
 
@@ -204,6 +208,7 @@ agent.highlight = 6s          # how long the desktop ring stays after the summar
 agent.confirm-timeout = 15s   # wait for the command key on a confirmation (5s–2m)
 agent.desktop-session = desktop  # NeferWL session that Desktop commands control
 # recorder = cmd,arg,...      # must write raw s16le mono 24 kHz to stdout
+log-level = info              # debug also logs transcripts, tool calls and full errors (troubleshooting only)
 ```
 
 ## Architecture

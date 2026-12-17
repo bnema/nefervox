@@ -6,6 +6,8 @@ import (
 	"os"
 	"time"
 
+	"bnema.dev/zerowrap"
+
 	"bnema.dev/nefervox/internal/adapters/desktop"
 	"bnema.dev/nefervox/internal/adapters/highlight"
 )
@@ -28,7 +30,7 @@ func newDesktopResources() *desktopResources {
 	}
 }
 
-func (r *desktopResources) executors(session string, linger time.Duration) desktop.Executors {
+func (r *desktopResources) executors(session string, linger time.Duration, log zerowrap.Logger) desktop.Executors {
 	return desktop.Executors{Opts: desktop.Options{
 		SessionID:   session,
 		RuntimeDir:  os.Getenv("XDG_RUNTIME_DIR"),
@@ -36,6 +38,7 @@ func (r *desktopResources) executors(session string, linger time.Duration) deskt
 		Highlighter: r.highlighter,
 		Linger:      linger,
 		Capture:     r.capture,
+		Log:         log,
 	}}
 }
 

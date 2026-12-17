@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"sync/atomic"
@@ -12,6 +13,8 @@ import (
 	"bnema.dev/neferclient/capture"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/domain"
 	desktopmocks "bnema.dev/nefervox/internal/mocks/desktop"
@@ -347,6 +350,8 @@ func TestHighlightArea(t *testing.T) {
 	f.x.looker = newLooker(c)
 	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10, Area: area})
 	require.ErrorIs(t, err, domain.ErrActionFailed, "no area before look")
+	var logs bytes.Buffer
+	f.x.log = zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &logs})
 
 	// Window 10 is 1024x1152 logical on DP-1 (scale 1.25): a 1270x1430 buffer
 	// shows 1016x1144, inset (4, 4). Its raw size starts look at factor 2, so
@@ -361,6 +366,14 @@ func TestHighlightArea(t *testing.T) {
 	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", Rect: domain.Rect{X: 204, Y: 404, W: 400, H: 80}}).Return(nil).Once()
 	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10, Area: area})
 	require.NoError(t, err)
+
+	// Debug logs show the mapping inputs and the rectangle sent, never the image.
+	require.Contains(t, logs.String(), `{"level":"debug","window":10,"output":"DP-1","scale":1.25,"window_rect":"`)
+	require.Contains(t, logs.String(), `"frame":"1270x1430","factor":2,"image":"635x715","image_bytes":`)
+	require.Contains(t, logs.String(), `"message":"desktop look"`)
+	require.Contains(t, logs.String(), `"rect":"204,404 400x80","area":"125,250 250x50","frame":"1270x1430","factor":2,`)
+	require.Contains(t, logs.String(), `"message":"desktop highlight"`)
+	require.NotContains(t, logs.String(), "PNG")
 }
 
 func TestLook(t *testing.T) {

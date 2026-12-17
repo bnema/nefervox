@@ -246,14 +246,24 @@ func (x *executor) highlight(ctx context.Context, a domain.Action) (domain.ToolR
 	if !visible {
 		return domain.ToolResult{}, fmt.Errorf("%w: window not on screen; focus it first", domain.ErrActionFailed)
 	}
+	winRect, scale := rect, outputScale(st, output)
 	if a.Area != nil {
 		if x.looker == nil {
 			return domain.ToolResult{}, fmt.Errorf("%w: an area needs look, which is not available", domain.ErrActionFailed)
 		}
 		var err error
-		if rect, err = x.looker.area(a.Window, *a.Area, rect, outputScale(st, output)); err != nil {
+		if rect, err = x.looker.area(a.Window, *a.Area, rect, scale); err != nil {
 			return domain.ToolResult{}, err
 		}
+	}
+	if ev := x.log.Debug(); ev != nil {
+		ev = ev.Uint64("window", a.Window).Str("output", output).Float64("scale", scale).
+			Str("window_rect", rectText(winRect)).Str("rect", rectText(rect))
+		if a.Area != nil {
+			s := x.looker.sizes[a.Window]
+			ev = ev.Str("area", rectText(*a.Area)).Str("frame", sizeText(s.frameW, s.frameH)).Int("factor", s.factor)
+		}
+		ev.Msg("desktop highlight")
 	}
 	if err := x.highlighter.Show(ctx, domain.Highlight{Output: output, Rect: rect, Label: a.Label}); err != nil {
 		if ctx.Err() != nil {
@@ -279,5 +289,21 @@ func (x *executor) look(ctx context.Context, a domain.Action) (domain.ToolResult
 	if _, ok := findWindow(st, a.Window); !ok {
 		return domain.ToolResult{}, domain.ErrStaleTarget
 	}
-	return x.looker.look(ctx, a.Window)
+	res, err := x.looker.look(ctx, a.Window)
+	if ev := x.log.Debug(); ev != nil && err == nil {
+		s := x.looker.sizes[a.Window]
+		output, rect, _ := windowRect(st, a.Window)
+		ev.Uint64("window", a.Window).Str("output", output).Float64("scale", outputScale(st, output)).
+			Str("window_rect", rectText(rect)).Str("frame", sizeText(s.frameW, s.frameH)).Int("factor", s.factor).
+			Str("image", sizeText(ceilDiv(s.frameW, s.factor), ceilDiv(s.frameH, s.factor))).Int("image_bytes", len(res.Image)).
+			Msg("desktop look")
+	}
+	return res, err
 }
+
+// rectText formats r as "X,Y WxH" for debug logs.
+func rectText(r domain.Rect) string {
+	return fmt.Sprintf("%d,%d %dx%d", r.X, r.Y, r.W, r.H)
+}
+
+func sizeText(w, h int) string { return fmt.Sprintf("%dx%d", w, h) }

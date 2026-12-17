@@ -44,8 +44,11 @@ type Config struct {
 	// presses that still toggles the mode; a longer gap finishes the command.
 	// Load clamps it to MinCommandWindowMS..MaxCommandWindowMS.
 	CommandWindowMS int `kv:"command-window-ms"`
-	OpenAI          OpenAI
-	Agent           AgentConfig `kv:"agent"`
+	// LogLevel is info or debug. debug also logs transcripts, tool
+	// arguments and results, and full error text.
+	LogLevel string `kv:"log-level" oneof:"info|debug"`
+	OpenAI   OpenAI
+	Agent    AgentConfig `kv:"agent"`
 }
 
 // Bounds and default of CommandWindowMS.
@@ -147,6 +150,7 @@ func (c *Config) SetDefaults() {
 	c.TrailingSpace = true
 	c.Position = "bottom"
 	c.CommandWindowMS = DefaultCommandWindowMS
+	c.LogLevel = "info"
 	c.Agent.Timeout = 2 * time.Minute
 	c.Agent.Highlight = 6 * time.Second
 	c.Agent.ConfirmTimeout = 15 * time.Second

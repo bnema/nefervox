@@ -2,12 +2,14 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"bnema.dev/zerowrap"
+	"github.com/rs/zerolog"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -20,6 +22,8 @@ type Agent struct {
 	Confirm ports.Confirmer
 	Limits  domain.AgentLimits // Only Timeout overrides the tool set.
 	Log     zerowrap.Logger    // the zero Logger discards
+	// Provider and Model name the chat model in debug logs only.
+	Provider, Model string
 }
 
 var _ ports.CommandSink = (*Agent)(nil)
@@ -29,15 +33,22 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	var turns, actions, shots int
 	var openTime, firstAction time.Duration
 	defer func() {
-		// Provider and adapter errors may contain task text. Log only the type.
+		// Provider and adapter errors may contain task text. Log only the
+		// type, and the text at debug level.
 		var errType string
 		if err != nil {
 			errType = fmt.Sprintf("%T", err)
 		}
-		a.Log.Info().Str("mode", mode.String()).Int("turns", turns).Int("actions", actions).Int("shots", shots).
+		ev := a.Log.Info().Str("mode", mode.String()).Int("turns", turns).Int("actions", actions).Int("shots", shots).
 			Int64("open_ms", openTime.Milliseconds()).Int64("first_action_ms", firstAction.Milliseconds()).
-			Int64("total_ms", time.Since(start).Milliseconds()).Str("err", errType).Msg("agent command")
+			Int64("total_ms", time.Since(start).Milliseconds()).Str("err", errType)
+		if err != nil && debugEnabled(a.Log) {
+			ev = ev.Str("err_text", err.Error())
+		}
+		ev.Msg("agent command")
 	}()
+	a.Log.Debug().Str("mode", mode.String()).Str("provider", a.Provider).Str("model", a.Model).
+		Str("text", text).Msg("agent command start")
 
 	ex := a.Modes[mode]
 	if ex == nil {
@@ -132,7 +143,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		}
 		turnCtx, cancelTurn := context.WithCancel(ctx)
 		var abortErr error
-		act := func(call domain.ToolCall) domain.ToolResult {
+		run := func(call domain.ToolCall) domain.ToolResult {
 			res := domain.ToolResult{CallID: call.ID}
 			fail := func(message string) domain.ToolResult {
 				res.Text, res.Image, res.IsError = message, nil, true
@@ -221,6 +232,11 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			toolErrors = 0
 			return res
 		}
+		act := func(call domain.ToolCall) domain.ToolResult {
+			res := run(call)
+			logToolCall(a.Log, call, res)
+			return res
+		}
 		turns++
 		calls, err := conv.Turn(turnCtx, act)
 		cancelTurn()
@@ -264,7 +280,48 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	if err != nil {
 		return domain.CommandResult{}, err
 	}
+	a.Log.Debug().Str("summary", summary).Str("artifact", artifact).Msg("agent summary")
 	return domain.CommandResult{Summary: summary, Artifact: artifact}, nil
+}
+
+// debugResultRunes caps the tool result text in debug logs.
+const debugResultRunes = 500
+
+// debugEnabled reports whether log writes debug lines.
+func debugEnabled(log zerowrap.Logger) bool {
+	return log.GetLevel() <= zerolog.DebugLevel && zerolog.GlobalLevel() <= zerolog.DebugLevel
+}
+
+// logToolCall logs one tool call and its result at debug level. Images are
+// logged by size only.
+func logToolCall(log zerowrap.Logger, call domain.ToolCall, res domain.ToolResult) {
+	ev := log.Debug()
+	if ev == nil {
+		return
+	}
+	ev = ev.Str("tool", call.Name).Str("call_id", call.ID)
+	if json.Valid(call.Args) {
+		ev = ev.RawJSON("args", call.Args)
+	} else {
+		ev = ev.Str("args", string(call.Args))
+	}
+	ev = ev.Str("result", truncateRunes(res.Text, debugResultRunes)).Bool("is_error", res.IsError)
+	if len(res.Image) != 0 {
+		ev = ev.Int("image_bytes", len(res.Image))
+	}
+	ev.Msg("agent tool call")
+}
+
+// truncateRunes cuts s to at most n runes, marking a cut with "…".
+func truncateRunes(s string, n int) string {
+	i := 0
+	for pos := range s {
+		if i == n {
+			return s[:pos] + "…"
+		}
+		i++
+	}
+	return s
 }
 
 // errDeclinedEarlier answers confirmations that follow a declined one.

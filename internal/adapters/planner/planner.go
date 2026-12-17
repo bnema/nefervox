@@ -28,6 +28,8 @@ type Planner struct {
 	Model    string
 	Matrix   ai.Matrix    // nil uses ai.DefaultMatrix.
 	LoggedIn func() error // Offline login check; nil skips it.
+	// Log receives the model's text at debug level; the zero Logger discards.
+	Log zerowrap.Logger
 
 	tools sync.Map // toolCacheKey -> []ai.Tool
 }
@@ -56,7 +58,7 @@ func New(cfg Config) (*Planner, error) {
 	case ai.Claude:
 		chat = claude.New(claude.Options{Creds: src})
 	}
-	return &Planner{Chat: chat, Provider: p, CLIName: cfg.Provider, Model: cfg.Model, LoggedIn: src.LoggedIn}, nil
+	return &Planner{Chat: chat, Provider: p, CLIName: cfg.Provider, Model: cfg.Model, LoggedIn: src.LoggedIn, Log: cfg.Log}, nil
 }
 
 func (p *Planner) Check() (vision bool, err error) {
@@ -97,13 +99,14 @@ func (p *Planner) cachedTools(set domain.ToolSet, vision bool) []ai.Tool {
 }
 
 func (p *Planner) Begin(req domain.PlanRequest) ports.PlanConversation {
-	return &conversation{chat: p.Chat, model: p.Model, cliName: p.CLIName, system: req.Tools.System, tools: p.cachedTools(req.Tools, req.Vision), history: []ai.Message{{
+	return &conversation{log: p.Log, chat: p.Chat, model: p.Model, cliName: p.CLIName, system: req.Tools.System, tools: p.cachedTools(req.Tools, req.Vision), history: []ai.Message{{
 		Role:  ai.RoleUser,
 		Parts: []ai.Part{ai.Text{Text: "Transcript (final): " + req.Text + "\n" + req.Brief}},
 	}}}
 }
 
 type conversation struct {
+	log                    zerowrap.Logger
 	chat                   ai.Chat
 	model, cliName, system string
 	tools                  []ai.Tool
@@ -141,6 +144,7 @@ func (c *conversation) Turn(ctx context.Context, act func(domain.ToolCall) domai
 		return calls, mapError(err, c.cliName)
 	}
 	if text.Len() != 0 {
+		c.log.Debug().Str("text", text.String()).Msg("agent model text")
 		parts = append([]ai.Part{ai.Text{Text: text.String()}}, parts...)
 	}
 	c.history = append(messages[:len(messages):len(messages)], ai.Message{Role: ai.RoleAssistant, Parts: parts})

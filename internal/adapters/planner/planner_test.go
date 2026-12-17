@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"bnema.dev/libnefer/ai"
 	"bnema.dev/nefervox/internal/domain"
 	aimocks "bnema.dev/nefervox/internal/mocks/ai"
+	"bnema.dev/zerowrap"
 )
 
 func eventStream(events ...ai.Event) <-chan ai.Event {
@@ -44,7 +46,8 @@ func TestConversationToolsAndRetry(t *testing.T) {
 	}{{"text", false, 4}, {"vision", true, 5}} {
 		t.Run(tc.name, func(t *testing.T) {
 			chat := aimocks.NewMockChat(t)
-			p := Planner{Chat: chat, Model: "model", CLIName: "chatgpt"}
+			var logs bytes.Buffer
+			p := Planner{Chat: chat, Model: "model", CLIName: "chatgpt", Log: zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &logs})}
 			set := domain.EditorTools()
 			conv := p.Begin(domain.PlanRequest{Text: "write a note", Brief: "Workspace: test brief.", Vision: tc.vision, Tools: set})
 			ctx := context.Background()
@@ -82,6 +85,7 @@ func TestConversationToolsAndRetry(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 2, calls)
 			require.Equal(t, []domain.ToolCall{{ID: first.ID, Name: first.Name, Args: first.Args}, {ID: second.ID, Name: second.Name, Args: second.Args}}, got)
+			require.Contains(t, logs.String(), `{"level":"debug","text":"Checking now",`)
 
 			parts := []ai.Part{
 				ai.ToolResult{CallID: "1", Parts: []ai.Part{ai.Text{Text: "first result"}}},

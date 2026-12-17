@@ -177,3 +177,30 @@ func TestAgentDesktopConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestLogLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, want string
+		warns            bool
+	}{
+		{"default", "", "info", false},
+		{"debug", "log-level = debug\n", "debug", false},
+		{"invalid", "log-level = trace\n", "info", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "nefervox"), 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "nefervox", "config"), []byte(tc.file), 0600))
+			cfg, warns, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.LogLevel)
+			if !tc.warns {
+				require.Empty(t, warns)
+				return
+			}
+			require.Len(t, warns, 1)
+			require.Equal(t, "log-level", warns[0].Key)
+		})
+	}
+}
