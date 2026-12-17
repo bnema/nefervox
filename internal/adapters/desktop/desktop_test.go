@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"bnema.dev/nefervox/internal/domain"
+	desktopmocks "bnema.dev/nefervox/internal/mocks/desktop"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 )
 
@@ -153,4 +155,64 @@ func TestKeepUsesConfiguredLinger(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, x.Close())
 	require.NoError(t, x.Close(), "the linger is scheduled once")
+}
+
+// writeMeta records the session's Wayland socket name the way NeferWL does.
+func writeMeta(t *testing.T, srv *controltest.Server, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(srv.SocketPath()), "meta.json"), []byte(content), 0o600))
+}
+
+func TestCheckDisplay(t *testing.T) {
+	const meta = `{"id":"desktop","wayland":"wayland-1"}`
+	for _, tc := range []struct {
+		name, meta, display, env string
+		ok                       bool
+	}{
+		{"same name", meta, "wayland-1", "", true},
+		{"same absolute path", meta, "{dir}/wayland-1", "", true},
+		{"from WAYLAND_DISPLAY", meta, "", "wayland-1", true},
+		{"other display", meta, "wayland-2", "", false},
+		{"other environment", meta, "", "wayland-2", false},
+		{"libwayland default", meta, "", "", false},
+		{"no meta", "", "wayland-1", "", false},
+		{"bad meta", `{"wayland":"../wayland-1"}`, "wayland-1", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("WAYLAND_DISPLAY", tc.env)
+			srv := newServer(t, fullCaps, []string{"input"})
+			if tc.meta != "" {
+				writeMeta(t, srv, tc.meta)
+			}
+			display := strings.ReplaceAll(tc.display, "{dir}", srv.RuntimeDir())
+			err := checkDisplay(srv.RuntimeDir(), "desktop", display)
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, domain.ErrActionFailed)
+			require.ErrorContains(t, err, `nefervox must run on the Wayland display of session "desktop"`)
+		})
+	}
+}
+
+// On another display, highlight and look fail as tool errors before any
+// drawing or capture; the command goes on.
+func TestOpenRefusesHighlightAndLookOnAnotherDisplay(t *testing.T) {
+	srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
+	writeMeta(t, srv, `{"id":"desktop","wayland":"wayland-1"}`)
+	h := portsmocks.NewMockHighlighter(t) // no Show
+	h.EXPECT().Clear().Return(nil).Once()
+	capturer := desktopmocks.NewMockCapturer(t) // no capture
+	e := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Display: "wayland-2", Highlighter: h, Capture: capturer}}
+	x, err := e.Open(context.Background(), true)
+	require.NoError(t, err)
+	st := loadState(t)
+	id := st.Windows[0].ID
+	for _, tool := range []domain.ToolName{domain.ToolHighlight, domain.ToolLook} {
+		_, err = x.Run(context.Background(), domain.Action{Tool: tool, Window: id})
+		require.ErrorIs(t, err, domain.ErrActionFailed, "%s", tool)
+		require.ErrorContains(t, err, "Wayland display")
+	}
+	require.NoError(t, x.Close())
 }

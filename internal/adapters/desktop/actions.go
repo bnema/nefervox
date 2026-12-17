@@ -233,6 +233,9 @@ func (x *executor) highlight(ctx context.Context, a domain.Action) (domain.ToolR
 	if x.highlighter == nil {
 		return domain.ToolResult{}, fmt.Errorf("%w: highlight is not available", domain.ErrActionFailed)
 	}
+	if x.displayErr != nil {
+		return domain.ToolResult{}, x.displayErr
+	}
 	st, _ := x.guard.current()
 	if _, ok := findWindow(st, a.Window); !ok {
 		return domain.ToolResult{}, domain.ErrStaleTarget
@@ -266,6 +269,9 @@ func (x *executor) look(ctx context.Context, a domain.Action) (domain.ToolResult
 	}
 	if x.looker == nil {
 		return domain.ToolResult{}, fmt.Errorf("%w: look is not available", domain.ErrActionFailed)
+	}
+	if x.displayErr != nil {
+		return domain.ToolResult{}, x.displayErr
 	}
 	st, _ := x.guard.current()
 	if _, ok := findWindow(st, a.Window); !ok {

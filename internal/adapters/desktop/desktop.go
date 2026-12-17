@@ -4,10 +4,12 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -32,8 +34,9 @@ type Options struct {
 	SessionID string
 	// RuntimeDir holds the session sockets; "" means $XDG_RUNTIME_DIR.
 	RuntimeDir string
-	// Display is the Wayland socket of the session, for the default
-	// capturer (NewWaylandCapture); "" means $WAYLAND_DISPLAY.
+	// Display is the Wayland display Highlighter and Capture use: a socket
+	// name in RuntimeDir or an absolute path; "" means $WAYLAND_DISPLAY.
+	// look and highlight fail when it is not the controlled session's.
 	Display string
 	// Highlighter draws highlights; nil disables highlight.
 	Highlighter ports.Highlighter
@@ -141,7 +144,42 @@ func (e Executors) Open(ctx context.Context, vision bool) (_ ports.Executor, err
 	if x.log == nil {
 		x.log = slog.New(slog.DiscardHandler)
 	}
+	if x.highlighter != nil || x.looker != nil {
+		x.displayErr = checkDisplay(dir, sid, e.Opts.Display)
+	}
 	return x, nil
+}
+
+// checkDisplay reports whether display is the Wayland display of session
+// sid. Highlights and window images on another display would show or read
+// the wrong screen, so a mismatch or an unknown session display is an error.
+func checkDisplay(dir string, sid control.SessionID, display string) error {
+	unavailable := fmt.Errorf("%w: nefervox must run on the Wayland display of session %q", domain.ErrActionFailed, sid)
+	// NeferWL records each session's Wayland socket name next to its
+	// control socket.
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(control.SocketPath(dir, sid)), "meta.json"))
+	if err != nil {
+		return unavailable
+	}
+	var meta struct {
+		Wayland string `json:"wayland"`
+	}
+	if json.Unmarshal(data, &meta) != nil || meta.Wayland == "" || meta.Wayland != filepath.Base(meta.Wayland) {
+		return unavailable
+	}
+	if display == "" {
+		display = os.Getenv("WAYLAND_DISPLAY")
+	}
+	if display == "" {
+		display = "wayland-0" // libwayland's default
+	}
+	if !filepath.IsAbs(display) {
+		display = filepath.Join(dir, display)
+	}
+	if filepath.Clean(display) != filepath.Join(dir, meta.Wayland) {
+		return unavailable
+	}
+	return nil
 }
 
 // firstState waits for the subscription's first reset.
@@ -189,6 +227,7 @@ type executor struct {
 	highlighter ports.Highlighter
 	linger      time.Duration
 	looker      *looker // nil without vision or capturer
+	displayErr  error   // non-nil: highlight and look run on another display
 	brief       string
 
 	mu       sync.Mutex
