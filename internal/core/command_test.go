@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -14,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/domain"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
@@ -55,7 +56,7 @@ func newCmdFixture(t *testing.T) *cmdFixture {
 		Recorder: recorder, Transcriber: f.stt, Overlay: f.overlay, Timeout: time.Second,
 		Sink: portsmocks.NewMockTextSink(t), Fallback: portsmocks.NewMockTextSink(t),
 		Kind: KindCommand, Mode: domain.ModeDesktop, Modes: f.modes, Command: f.command,
-		Log:   slog.New(slog.NewTextHandler(&f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Log:   zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &f.logs}),
 		Start: t0,
 	}
 	return f
@@ -219,7 +220,7 @@ func TestDictationIgnoresCommandPress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
 		var logs bytes.Buffer
-		f.s.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		f.s.Log = zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &logs})
 		stopped := make(chan struct{})
 		f.rec.EXPECT().Stop().RunAndReturn(func() (domain.Audio, error) {
 			close(stopped)

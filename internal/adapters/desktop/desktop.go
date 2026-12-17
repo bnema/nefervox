@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +15,7 @@ import (
 
 	"bnema.dev/libnefer/control"
 	"bnema.dev/libnefer/control/unixsock"
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -46,7 +46,7 @@ type Options struct {
 	// Capture captures single windows; nil disables look. It outlives the
 	// executors: the caller closes it.
 	Capture Capturer
-	Log     *slog.Logger
+	Log     zerowrap.Logger // the zero Logger discards
 }
 
 // Executors opens desktop executors over the control socket.
@@ -150,9 +150,6 @@ func (e Executors) Open(ctx context.Context, vision bool) (_ ports.Executor, err
 		note = "highlight is unavailable: nefervox cannot confirm it runs on this session's Wayland display\n"
 	}
 	x.brief = brief(first.State, note)
-	if x.log == nil {
-		x.log = slog.New(slog.DiscardHandler)
-	}
 	return x, nil
 }
 
@@ -229,7 +226,7 @@ func openError(ctx context.Context, sid control.SessionID, err error) error {
 type executor struct {
 	client      *control.Client
 	guard       *guard
-	log         *slog.Logger
+	log         zerowrap.Logger
 	highlighter ports.Highlighter
 	linger      time.Duration
 	looker      *looker // nil without vision or capturer

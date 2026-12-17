@@ -1,11 +1,11 @@
 package aibridge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"bnema.dev/libnefer/ai"
+	"bnema.dev/zerowrap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -108,10 +109,14 @@ func TestCredentialStoreMapping(t *testing.T) {
 func TestNewSourceAndLogin(t *testing.T) {
 	store := aimocks.NewMockCredentialStore(t)
 	for _, p := range []ai.Provider{ai.Claude, ai.ChatGPT} {
-		logger := slog.New(slog.DiscardHandler)
-		src, err := NewSource(store, p, logger)
-		assert.Same(t, logger, src.Log)
+		var logs bytes.Buffer
+		src, err := NewSource(store, p, zerowrap.New(zerowrap.Config{Format: "json", Output: &logs}))
 		require.NoError(t, err)
+		// The source's slog records reach the zerowrap logger.
+		src.Log.Warn("token refresh failed", "provider", string(p))
+		assert.Contains(t, logs.String(), `"level":"warn"`)
+		assert.Contains(t, logs.String(), `"provider":"`+string(p)+`"`)
+		assert.Contains(t, logs.String(), `"message":"token refresh failed"`)
 		assert.Equal(t, "nefervox", src.AppName)
 		assert.Equal(t, p, src.Provider)
 		login, err := NewLogin(store, p, nil, io.Discard)
@@ -119,7 +124,7 @@ func TestNewSourceAndLogin(t *testing.T) {
 		assert.Equal(t, "nefervox", login.AppName)
 		assert.Equal(t, p, login.Provider)
 	}
-	_, err := NewSource(store, "openai", nil)
+	_, err := NewSource(store, "openai", zerowrap.Logger{})
 	assert.ErrorIs(t, err, ErrUnknownProvider)
 	_, err = NewLogin(store, "openai", nil, io.Discard)
 	assert.ErrorIs(t, err, ErrUnknownProvider)

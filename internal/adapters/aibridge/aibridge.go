@@ -18,6 +18,8 @@ import (
 	"bnema.dev/libnefer/ai/credentials/chatgptoauth"
 	"bnema.dev/libnefer/ai/credentials/filestore"
 	"bnema.dev/libnefer/ai/credentials/oauth"
+	"bnema.dev/zerowrap"
+	"github.com/rs/zerolog"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -218,13 +220,14 @@ func oauthClient(p ai.Provider) (oauth.Client, error) {
 // NewSource builds the OAuth credential source of ai.Claude or ai.ChatGPT.
 // Share one per provider and store.
 //
-// log receives refresh failures (never secrets); nil means slog.Default.
-func NewSource(store ai.CredentialStore, p ai.Provider, log *slog.Logger) (*oauth.Source, error) {
+// log receives refresh failures (never secrets); the zero Logger discards.
+// oauth.Source takes a *slog.Logger, so its records are bridged into log.
+func NewSource(store ai.CredentialStore, p ai.Provider, log zerowrap.Logger) (*oauth.Source, error) {
 	c, err := oauthClient(p)
 	if err != nil {
 		return nil, err
 	}
-	return &oauth.Source{Store: store, Provider: p, Client: c, AppName: AppName, Log: log}, nil
+	return &oauth.Source{Store: store, Provider: p, Client: c, AppName: AppName, Log: slog.New(zerolog.NewSlogHandler(log.Logger))}, nil
 }
 
 // NewLogin builds the browser login of ai.Claude or ai.ChatGPT.

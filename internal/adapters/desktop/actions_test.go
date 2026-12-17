@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"context"
-	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,7 +43,7 @@ func newActionFixture(t *testing.T) *actionFixture {
 
 	f.feed = newFeed()
 	f.x = &executor{
-		client: c, log: slog.New(slog.DiscardHandler), highlighter: f.h, brief: brief(f.st, ""),
+		client: c, highlighter: f.h, brief: brief(f.st, ""),
 		guard: startGuard(streamFrom(t, f.feed), control.Event{Kind: control.EventReset, Rev: fixtureRev, State: f.st}),
 	}
 	t.Cleanup(func() {

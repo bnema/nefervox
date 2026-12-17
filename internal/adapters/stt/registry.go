@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	anthropic "bnema.dev/libnefer/ai/stt/anthropic"
 	chatgpt "bnema.dev/libnefer/ai/stt/chatgpt"
 	"bnema.dev/nefervox/internal/adapters/aibridge"
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/adapters/config"
 	"bnema.dev/nefervox/internal/adapters/credentials/apikey"
@@ -31,8 +31,9 @@ type Deps struct {
 	In          io.Reader
 	Out         io.Writer
 	OpenBrowser func(url string) error
-	// Log receives provider diagnostics such as token refresh failures; nil means slog.Default.
-	Log *slog.Logger
+	// Log receives provider diagnostics such as token refresh failures; the
+	// zero Logger discards.
+	Log zerowrap.Logger
 }
 
 // Provider is one speech-to-text service.

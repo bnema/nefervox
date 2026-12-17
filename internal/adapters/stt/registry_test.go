@@ -1,7 +1,7 @@
 package stt
 
 import (
-	"log/slog"
+	"bytes"
 	"testing"
 
 	"bnema.dev/libnefer/ai"
@@ -9,6 +9,7 @@ import (
 	anthropic "bnema.dev/libnefer/ai/stt/anthropic"
 	chatgpt "bnema.dev/libnefer/ai/stt/chatgpt"
 	"bnema.dev/nefervox/internal/ports"
+	"bnema.dev/zerowrap"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,7 +99,8 @@ func TestAnthropicLoginCheckedOffline(t *testing.T) {
 }
 
 func TestOAuthProvidersUseAIModuleThroughAibridge(t *testing.T) {
-	logger := slog.New(slog.DiscardHandler)
+	var logs bytes.Buffer
+	logger := zerowrap.New(zerowrap.Config{Format: "json", Output: &logs})
 	for _, name := range []string{"anthropic", "chatgpt"} {
 		store := portsmocks.NewMockCredentialStore(t)
 		login, ok := Providers[name].Login(Deps{Store: store}).(*aibridge.Authenticator)
@@ -128,7 +130,10 @@ func TestOAuthProvidersUseAIModuleThroughAibridge(t *testing.T) {
 		source, ok := src.(*oauth.Source)
 		if assert.True(t, ok, name) {
 			assert.Equal(t, "nefervox", source.AppName)
-			assert.Same(t, logger, source.Log)
+			// The source logs into Deps.Log.
+			logs.Reset()
+			source.Log.Warn("probe")
+			assert.Contains(t, logs.String(), `"message":"probe"`, name)
 			assert.Equal(t, aibridge.AIProvider(name), source.Provider)
 		}
 	}

@@ -24,13 +24,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"bnema.dev/zerowrap"
+	"github.com/rs/zerolog"
 
 	"bnema.dev/nefervox/internal/adapters/aibridge"
 	"bnema.dev/nefervox/internal/adapters/config"
@@ -84,7 +87,7 @@ type agentOptions struct {
 }
 
 // agentFactory builds the command sink.
-type agentFactory func(cfg *config.Config, log *slog.Logger, opts agentOptions) ports.CommandSink
+type agentFactory func(cfg *config.Config, log zerowrap.Logger, opts agentOptions) ports.CommandSink
 
 // lingerer is a command sink that can keep the process alive while a
 // highlight is shown.
@@ -98,19 +101,19 @@ type agentSink struct {
 	*desktopResources
 }
 
-func run(log *slog.Logger, args []string) error {
+func run(log zerowrap.Logger, args []string) error {
 	res := newDesktopResources()
 	defer func() {
 		if err := res.Close(); err != nil {
-			log.Warn("desktop", "err", domain.ErrorClass(err))
+			log.Warn().Str("err", domain.ErrorClass(err)).Msg("desktop")
 		}
 	}()
-	return runWithAgent(log, args, func(cfg *config.Config, log *slog.Logger, opts agentOptions) ports.CommandSink {
+	return runWithAgent(log, args, func(cfg *config.Config, log zerowrap.Logger, opts agentOptions) ports.CommandSink {
 		return newAgentSink(cfg, log, res, opts)
 	})
 }
 
-func newAgentSink(cfg *config.Config, log *slog.Logger, res *desktopResources, opts agentOptions) agentSink {
+func newAgentSink(cfg *config.Config, log zerowrap.Logger, res *desktopResources, opts agentOptions) agentSink {
 	a := newAgent(cfg, log, res)
 	a.Confirm = opts.Confirm
 	if opts.NoVision {
@@ -119,19 +122,19 @@ func newAgentSink(cfg *config.Config, log *slog.Logger, res *desktopResources, o
 	return agentSink{a, res}
 }
 
-func runWithAgent(log *slog.Logger, args []string, agent agentFactory) error {
+func runWithAgent(log zerowrap.Logger, args []string, agent agentFactory) error {
 	err := dispatch(log, args, agent)
 	if err != nil && !errors.Is(err, domain.ErrCanceled) {
-		var logged any = err
+		logged := err.Error()
 		if isCommand(args) {
 			logged = domain.ErrorClass(err)
 		}
-		log.Error("nefervox", "err", logged)
+		log.Error().Str("err", logged).Msg("nefervox")
 	}
 	return err
 }
 
-func dispatch(log *slog.Logger, args []string, agent agentFactory) error {
+func dispatch(log zerowrap.Logger, args []string, agent agentFactory) error {
 	cmd := "toggle"
 	if len(args) > 0 {
 		cmd = args[0]
@@ -145,7 +148,7 @@ func dispatch(log *slog.Logger, args []string, agent agentFactory) error {
 		return fmt.Errorf("config: %w", err)
 	}
 	for _, w := range warns {
-		log.Warn("config", "line", w.Line, "key", w.Key, "msg", w.Msg)
+		log.Warn().Int("line", w.Line).Str("key", w.Key).Str("msg", w.Msg).Msg("config")
 	}
 	paths := control.DefaultPaths()
 	switch cmd {
@@ -235,7 +238,7 @@ const errorLinger = 2500 * time.Millisecond
 // toggle starts a dictation (or a command), or stops the running dictation.
 // With kind command, a call while an instance runs is one more press of the
 // command shortcut.
-func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core.Kind, agent agentFactory) error {
+func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind core.Kind, agent agentFactory) error {
 	press := domain.CommandToggle
 	if kind == core.KindCommand {
 		press = domain.CommandPress
@@ -268,11 +271,11 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 	defer func() {
 		_ = overlay.Close() // no-op once closed; Err waits for it
 		if oerr := overlay.Err(); oerr != nil {
-			var logged any = oerr
+			logged := oerr.Error()
 			if kind == core.KindCommand {
 				logged = domain.ErrorClass(oerr)
 			}
-			log.Warn("overlay", "err", logged)
+			log.Warn().Str("err", logged).Msg("overlay")
 		}
 	}()
 	// Fail early on a bad provider or a missing login, before the
@@ -312,11 +315,11 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		mode := domain.DefaultCommandMode
 		if modes, perr := modestate.New(); perr != nil {
 			// No safe place to keep the mode: run without saving it.
-			log.Warn("command mode", "err", domain.ErrorClass(perr))
+			log.Warn().Str("err", domain.ErrorClass(perr)).Msg("command mode")
 		} else {
 			var lerr error
 			if mode, lerr = modes.Load(); lerr != nil {
-				log.Warn("command mode", "err", domain.ErrorClass(lerr))
+				log.Warn().Str("err", domain.ErrorClass(lerr)).Msg("command mode")
 			}
 			s.Modes = modes
 		}
@@ -348,7 +351,7 @@ func (a agentCommand) Submit(ctx context.Context, mode domain.CommandMode, text 
 	return res, domain.WithCommandLoginProvider(err, a.provider)
 }
 
-func newAgent(cfg *config.Config, log *slog.Logger, res *desktopResources) *core.Agent {
+func newAgent(cfg *config.Config, log zerowrap.Logger, res *desktopResources) *core.Agent {
 	p, err := planner.New(planner.Config{
 		Provider: cfg.AgentProvider(), Model: cfg.AgentModel(), Store: fileStore(), Log: log,
 	})
@@ -375,24 +378,25 @@ func newAgent(cfg *config.Config, log *slog.Logger, res *desktopResources) *core
 }
 
 // runSession runs s until it ends and logs its stats, never text.
-func runSession(ctx context.Context, log *slog.Logger, cfg *config.Config, s *core.Session, cmds <-chan domain.Press, what string) error {
+func runSession(ctx context.Context, log zerowrap.Logger, cfg *config.Config, s *core.Session, cmds <-chan domain.Press, what string) error {
 	start := time.Now()
 	err := s.Run(ctx, cmds)
-	var logged any = err
+	logged := fmt.Sprint(err) // "<nil>" on success, as before
 	if s.Kind == core.KindCommand {
 		logged = domain.ErrorClass(err)
 	}
 	st := s.Stats()
-	log.Info(what, "provider", cfg.Provider, "took", time.Since(start).Round(time.Millisecond),
-		"source", st.Source, "fallback", st.Fallback,
-		"first_text", st.FirstText.Round(time.Millisecond), "stop_to_final", st.StopToFinal.Round(time.Millisecond),
-		"skipped", st.Skipped, "max_backspaces", st.MaxBackspaces, "interim_backspaces_total", st.InterimBackspaces,
-		"typed_runes", st.TypedRunes, "final_runes", st.FinalRunes, "prefix_runes", st.PrefixRunes, "suffix_runes", st.SuffixRunes,
-		"final_backspaces", st.FinalBackspaces, "final_insert_runes", st.FinalInsertRunes, "err", logged)
+	// Durations keep their time.Duration text (e.g. 1.234s), as before.
+	log.Info().Str("provider", cfg.Provider).Stringer("took", time.Since(start).Round(time.Millisecond)).
+		Str("source", st.Source).Str("fallback", st.Fallback).
+		Stringer("first_text", st.FirstText.Round(time.Millisecond)).Stringer("stop_to_final", st.StopToFinal.Round(time.Millisecond)).
+		Int("skipped", st.Skipped).Int("max_backspaces", st.MaxBackspaces).Int("interim_backspaces_total", st.InterimBackspaces).
+		Int("typed_runes", st.TypedRunes).Int("final_runes", st.FinalRunes).Int("prefix_runes", st.PrefixRunes).Int("suffix_runes", st.SuffixRunes).
+		Int("final_backspaces", st.FinalBackspaces).Int("final_insert_runes", st.FinalInsertRunes).Str("err", logged).Msg(what)
 	return err
 }
 
-func transcribeFile(log *slog.Logger, cfg *config.Config, path string) error {
+func transcribeFile(log zerowrap.Logger, cfg *config.Config, path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -421,11 +425,11 @@ func fileStore() ports.CredentialStore {
 	return &aibridge.CredentialStore{Inner: aibridge.NewFileStore(aibridge.DefaultPath())}
 }
 
-func deps(cfg *config.Config, log *slog.Logger) stt.Deps {
+func deps(cfg *config.Config, log zerowrap.Logger) stt.Deps {
 	return stt.Deps{Config: cfg, Store: fileStore(), In: os.Stdin, Out: os.Stderr, OpenBrowser: openBrowser, Log: log}
 }
 
-func transcriber(cfg *config.Config, log *slog.Logger) (ports.Transcriber, error) {
+func transcriber(cfg *config.Config, log zerowrap.Logger) (ports.Transcriber, error) {
 	p, err := stt.Lookup(cfg.Provider)
 	if err != nil {
 		return nil, err
@@ -462,8 +466,10 @@ func openBrowser(url string) error {
 }
 
 // newLogger writes to $XDG_STATE_HOME/nefervox/nefervox.log: the compositor
-// spawns nefervox without a terminal. Transcripts are never logged.
-func newLogger() *slog.Logger {
+// spawns nefervox without a terminal. Transcripts are never logged. Several
+// short-lived processes append to the same file, so it is opened with
+// O_APPEND and never rotated.
+func newLogger() zerowrap.Logger {
 	dir := os.Getenv("XDG_STATE_HOME")
 	if dir == "" {
 		home, _ := os.UserHomeDir()
@@ -472,8 +478,20 @@ func newLogger() *slog.Logger {
 	dir = filepath.Join(dir, "nefervox")
 	if err := os.MkdirAll(dir, 0o700); err == nil {
 		if f, err := os.OpenFile(filepath.Join(dir, "nefervox.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-			return slog.New(slog.NewTextHandler(f, nil))
+			return loggerTo(f)
 		}
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, nil))
+	return loggerTo(os.Stderr)
+}
+
+// loggerTo logs at info level to w as one uncolored "time LEVEL message
+// key=value ..." line per entry. zerowrap's console format always colors, so
+// the uncolored console writer is passed as the output of the json format,
+// which writes through it unchanged.
+func loggerTo(w io.Writer) zerowrap.Logger {
+	return zerowrap.New(zerowrap.Config{
+		Level:  "info",
+		Format: "json",
+		Output: zerolog.ConsoleWriter{Out: w, NoColor: true, TimeFormat: time.RFC3339},
+	})
 }

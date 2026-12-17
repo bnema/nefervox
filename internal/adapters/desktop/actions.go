@@ -139,7 +139,7 @@ func (x *executor) gesture(ctx context.Context, id uint64, send func(context.Con
 			return domain.ToolResult{}, ctx.Err()
 		case errors.Is(werr, context.DeadlineExceeded):
 			// The stream lags; the guard still checks the later states.
-			x.log.Warn("desktop state stream lags", "rev", rep.Rev)
+			x.log.Warn().Uint64("rev", rep.Rev).Msg("desktop state stream lags")
 		case werr != nil:
 			return domain.ToolResult{}, werr
 		}
@@ -158,7 +158,7 @@ func (x *executor) dropFocusMark(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	if _, err := x.client.Do(ctx, "unmark "+focusMark, control.Timeout(cleanupTimeout)); err != nil {
-		x.log.Debug("desktop focus mark cleanup", "err", domain.ErrorClass(err))
+		x.log.Debug().Str("err", domain.ErrorClass(err)).Msg("desktop focus mark cleanup")
 	}
 }
 

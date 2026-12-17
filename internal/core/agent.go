@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
+
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -18,7 +19,7 @@ type Agent struct {
 	Modes   map[domain.CommandMode]ports.Executors
 	Confirm ports.Confirmer
 	Limits  domain.AgentLimits // Only Timeout overrides the tool set.
-	Log     *slog.Logger
+	Log     zerowrap.Logger    // the zero Logger discards
 }
 
 var _ ports.CommandSink = (*Agent)(nil)
@@ -28,18 +29,14 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	var turns, actions, shots int
 	var openTime, firstAction time.Duration
 	defer func() {
-		log := a.Log
-		if log == nil {
-			log = slog.Default()
-		}
 		// Provider and adapter errors may contain task text. Log only the type.
 		var errType string
 		if err != nil {
 			errType = fmt.Sprintf("%T", err)
 		}
-		log.Info("agent command", "mode", mode.String(), "turns", turns, "actions", actions, "shots", shots,
-			"open_ms", openTime.Milliseconds(), "first_action_ms", firstAction.Milliseconds(),
-			"total_ms", time.Since(start).Milliseconds(), "err", errType)
+		a.Log.Info().Str("mode", mode.String()).Int("turns", turns).Int("actions", actions).Int("shots", shots).
+			Int64("open_ms", openTime.Milliseconds()).Int64("first_action_ms", firstAction.Milliseconds()).
+			Int64("total_ms", time.Since(start).Milliseconds()).Str("err", errType).Msg("agent command")
 	}()
 
 	ex := a.Modes[mode]

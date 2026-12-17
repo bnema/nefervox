@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"bnema.dev/libnefer/ai"
 	"bnema.dev/libnefer/ai/chat/chatgpt"
 	"bnema.dev/libnefer/ai/chat/claude"
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/adapters/aibridge"
 	"bnema.dev/nefervox/internal/domain"
@@ -39,7 +39,7 @@ type Config struct {
 	Provider string // CLI provider name (chatgpt or anthropic).
 	Model    string
 	Store    ports.CredentialStore
-	Log      *slog.Logger
+	Log      zerowrap.Logger // the zero Logger discards
 }
 
 // New builds a planner without contacting the provider.

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"log/slog"
 	"os"
 	"strconv"
 	"testing"
@@ -12,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	"bnema.dev/zerowrap"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
@@ -67,7 +68,7 @@ func TestAgentSubcommandModes(t *testing.T) {
 			t.Cleanup(func() { stdioIsTerminal = prev })
 			sink := portsmocks.NewMockCommandSink(t)
 			sink.EXPECT().Submit(mock.Anything, tc.mode, "note").Return(domain.CommandResult{Summary: "done"}, nil).Once()
-			err := runWithAgent(slog.New(slog.DiscardHandler), tc.args, func(_ *config.Config, _ *slog.Logger, opts agentOptions) ports.CommandSink {
+			err := runWithAgent(zerowrap.Logger{}, tc.args, func(_ *config.Config, _ zerowrap.Logger, opts agentOptions) ports.CommandSink {
 				require.Equal(t, tc.want.Confirm != nil, opts.Confirm != nil)
 				require.Equal(t, tc.want.NoVision, opts.NoVision)
 				return sink

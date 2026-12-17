@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/adapters/config"
 	"bnema.dev/nefervox/internal/adapters/desktop"
@@ -24,7 +25,7 @@ import (
 
 func TestAgentUsage(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	require.ErrorContains(t, run(slog.New(slog.DiscardHandler), []string{"agent"}), "usage: nefervox agent [--desktop] TEXT")
+	require.ErrorContains(t, run(zerowrap.Logger{}, []string{"agent"}), "usage: nefervox agent [--desktop] TEXT")
 }
 
 func TestCommandFailureLogPrivacy(t *testing.T) {
@@ -38,7 +39,7 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 			require.NoError(t, os.WriteFile(path, []byte("provider = chatgpt\nagent.provider = anthropic\n"), 0600))
 			var logs bytes.Buffer
-			log := slog.New(slog.NewTextHandler(&logs, nil))
+			log := loggerTo(&logs)
 			planner := portsmocks.NewMockPlanner(t)
 			if mode != "speech" {
 				planner.EXPECT().Check().Return(false, failure).Once()
@@ -50,8 +51,8 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 			agent := &core.Agent{Planner: planner, Log: log, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: portsmocks.NewMockExecutors(t)}}
 			var err error
 			if mode == "agent" {
-				err = runWithAgent(log, []string{"agent", "note"}, func(*config.Config, *slog.Logger, agentOptions) ports.CommandSink { return agent })
-				require.Contains(t, logs.String(), "msg=nefervox")
+				err = runWithAgent(log, []string{"agent", "note"}, func(*config.Config, zerowrap.Logger, agentOptions) ports.CommandSink { return agent })
+				require.Contains(t, logs.String(), " ERR nefervox err=")
 			} else {
 				rec := portsmocks.NewMockRecording(t)
 				recorder := portsmocks.NewMockRecorder(t)
@@ -77,7 +78,7 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 				cmds <- domain.Press{Cmd: domain.CommandPress, At: start.Add(time.Second)}
 				s := &core.Session{Kind: core.KindCommand, Mode: domain.ModeHeadless, Start: start, Recorder: recorder, Transcriber: stt, Overlay: overlay, Command: agentCommand{sink: agent, provider: "anthropic"}, SpeechProvider: "chatgpt", Log: log, Timeout: time.Second}
 				err = runSession(context.Background(), log, &config.Config{}, s, cmds, "command")
-				require.Contains(t, logs.String(), "msg=command")
+				require.Contains(t, logs.String(), " INF command ")
 			}
 			require.ErrorIs(t, err, failure)
 			require.NotContains(t, logs.String(), marker)
@@ -97,7 +98,7 @@ func TestNewAgentWiresDesktopMode(t *testing.T) {
 	res := newDesktopResources()
 	t.Cleanup(func() { require.NoError(t, res.Close()) })
 
-	a := newAgent(cfg, slog.New(slog.DiscardHandler), res)
+	a := newAgent(cfg, zerowrap.Logger{}, res)
 	require.IsType(t, headless.Executors{}, a.Modes[domain.ModeHeadless])
 	ex, ok := a.Modes[domain.ModeDesktop].(desktop.Executors)
 	require.True(t, ok)
@@ -119,11 +120,11 @@ func TestNewAgentSinkWithholdsVision(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, res.Close()) })
 	confirm := portsmocks.NewMockConfirmer(t)
 
-	sink := newAgentSink(cfg, slog.New(slog.DiscardHandler), res, agentOptions{Confirm: confirm, NoVision: true})
+	sink := newAgentSink(cfg, zerowrap.Logger{}, res, agentOptions{Confirm: confirm, NoVision: true})
 	require.Same(t, confirm, sink.Confirm)
 	require.IsType(t, textOnlyPlanner{}, sink.Planner)
 
-	sink = newAgentSink(cfg, slog.New(slog.DiscardHandler), res, agentOptions{})
+	sink = newAgentSink(cfg, zerowrap.Logger{}, res, agentOptions{})
 	require.Nil(t, sink.Confirm)
 	_, wrapped := sink.Planner.(textOnlyPlanner)
 	require.False(t, wrapped)

@@ -7,9 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"sync/atomic"
 	"time"
+
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -72,8 +73,8 @@ type Session struct {
 	Command ports.CommandSink
 	// ConfirmTimeout bounds a confirmation prompt; zero uses 15 seconds.
 	ConfirmTimeout time.Duration
-	// Log receives save failures and ignored presses; nil uses slog.Default.
-	Log *slog.Logger
+	// Log receives save failures and ignored presses; the zero Logger discards.
+	Log zerowrap.Logger
 
 	// Start is when the first press arrived, the start of the press cycle.
 	// Zero means the start of Run.
@@ -245,7 +246,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		}
 		modeSaved = true
 		if err := s.Modes.Save(m); err != nil {
-			s.log().Warn("command mode not saved", "err", domain.ErrorClass(err))
+			s.Log.Warn().Str("err", domain.ErrorClass(err)).Msg("command mode not saved")
 		}
 	}
 	// onCmd reports whether a command stops the recording. Cancel is handled
@@ -253,12 +254,12 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 	onCmd := func(p domain.Press) bool {
 		if !command {
 			if p.Cmd == domain.CommandPress {
-				s.log().Debug("command press ignored during a dictation")
+				s.Log.Debug().Msg("command press ignored during a dictation")
 			}
 			return p.Cmd == domain.CommandToggle
 		}
 		if p.Cmd != domain.CommandPress {
-			s.log().Debug("toggle ignored during a command session")
+			s.Log.Debug().Msg("toggle ignored during a command session")
 			return false
 		}
 		r := cycle.Press(p.At)
@@ -600,13 +601,6 @@ func (s *Session) Confirm(ctx context.Context, prompt string) (bool, error) {
 			}
 		}
 	}
-}
-
-func (s *Session) log() *slog.Logger {
-	if s.Log != nil {
-		return s.Log
-	}
-	return slog.Default()
 }
 
 // waitStop waits for a command that stops the recording (onCmd returns true),
