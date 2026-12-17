@@ -233,7 +233,7 @@ type executor struct {
 	highlighter ports.Highlighter
 	linger      time.Duration
 	looker      *looker // nil without vision or capturer
-	displayErr  error   // non-nil: highlight and look run on another display
+	displayErr  error   // non-nil: the session's display is another or unknown; highlight and look are withheld
 	brief       string
 
 	mu       sync.Mutex

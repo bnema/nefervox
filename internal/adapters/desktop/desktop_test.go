@@ -200,7 +200,7 @@ func TestCheckDisplay(t *testing.T) {
 // meta.json), look is withheld (no vision), the brief says that highlight is
 // unavailable, and highlight fails as a tool error before any drawing; the
 // command goes on. On the session's display both work.
-func TestOpenOnAnotherDisplay(t *testing.T) {
+func TestOpenWithoutConfirmedDisplay(t *testing.T) {
 	const note = "highlight is unavailable: nefervox cannot confirm it runs on this session's Wayland display\n"
 	for _, tc := range []struct {
 		name    string
@@ -217,7 +217,7 @@ func TestOpenOnAnotherDisplay(t *testing.T) {
 			if tc.meta != "" {
 				writeMeta(t, srv, tc.meta)
 			}
-			h := portsmocks.NewMockHighlighter(t) // no Show on another display
+			h := portsmocks.NewMockHighlighter(t) // no Show unless on the session's display
 			h.EXPECT().Clear().Return(nil).Once()
 			capturer := desktopmocks.NewMockCapturer(t) // never captures here
 			e := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Display: tc.display, Highlighter: h, Capture: capturer}}
