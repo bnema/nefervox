@@ -125,7 +125,7 @@ func terminal(t *testing.T) (ttyConfirmer, *os.File) {
 			n, ioctlErr = unix.IoctlGetInt(int(fd), unix.TIOCGPTN)
 		}
 	}))
-	require.NoError(t, ioctlErr)
+	skipWithoutPTY(t, ioctlErr)
 	path := "/dev/pts/" + strconv.Itoa(n)
 	// Probe the slave, and keep it open: with no slave open, reads on the
 	// master fail with EIO until Confirm opens its own.
@@ -139,7 +139,8 @@ func terminal(t *testing.T) (ttyConfirmer, *os.File) {
 // some containers.
 func skipWithoutPTY(t *testing.T, err error) {
 	t.Helper()
-	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES) || errors.Is(err, unix.ENXIO) {
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES) || errors.Is(err, unix.ENXIO) ||
+		errors.Is(err, unix.ENODEV) || errors.Is(err, unix.EPERM) {
 		t.Skipf("no pseudo-terminal: %v", err)
 	}
 	require.NoError(t, err)
