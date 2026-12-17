@@ -42,20 +42,10 @@ func newActionFixture(t *testing.T) *actionFixture {
 	c, err := unixsock.Dial(context.Background(), "desktop", control.WithRuntimeDir(f.srv.RuntimeDir()))
 	require.NoError(t, err)
 
-	f.feed = feed{events: make(chan control.Event), errs: make(chan error)}
-	src := desktopmocks.NewMockStateStream(t)
-	src.EXPECT().Next(mock.Anything).RunAndReturn(func(ctx context.Context) (control.Event, error) {
-		select {
-		case ev := <-f.feed.events:
-			return ev, nil
-		case <-ctx.Done():
-			return control.Event{}, ctx.Err()
-		}
-	})
-	src.EXPECT().Close().Return(nil).Once()
+	f.feed = newFeed()
 	f.x = &executor{
 		client: c, log: slog.New(slog.DiscardHandler), highlighter: f.h, brief: brief(f.st),
-		guard: startGuard(src, control.Event{Kind: control.EventReset, Rev: fixtureRev, State: f.st}),
+		guard: startGuard(streamFrom(t, f.feed), control.Event{Kind: control.EventReset, Rev: fixtureRev, State: f.st}),
 	}
 	t.Cleanup(func() {
 		f.h.EXPECT().Clear().Return(nil).Maybe()
@@ -356,15 +346,16 @@ func TestHighlightArea(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrActionFailed, "no area before look")
 
 	// Window 10 is 1024x1152 logical on DP-1 (scale 1.25): a 1270x1430 buffer
-	// shows 1016x1144, inset (4, 4).
+	// shows 1016x1144, inset (4, 4). Its raw size starts look at factor 2, so
+	// the image is 635x715 and one image pixel is 1.6 logical pixels.
 	c.EXPECT().Toplevels(mock.Anything).Return([]capture.Toplevel{{ID: 1, Identifier: "neferwl-10-1"}}, nil).Once()
 	c.EXPECT().Capture(mock.Anything, mock.Anything, mock.Anything).
 		Run(fill(1270, 1430, func(int, int) [4]byte { return [4]byte{} })).Return(nil).Once()
 	res, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolLook, Window: 10})
 	require.NoError(t, err)
-	require.NotEmpty(t, res.Image)
+	require.Equal(t, "image of window 10 attached (635x715 px)", res.Text)
 
-	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", Rect: domain.Rect{X: 104, Y: 204, W: 200, H: 40}}).Return(nil).Once()
+	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", Rect: domain.Rect{X: 204, Y: 404, W: 400, H: 80}}).Return(nil).Once()
 	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10, Area: area})
 	require.NoError(t, err)
 }
