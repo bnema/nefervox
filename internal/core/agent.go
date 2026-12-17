@@ -172,8 +172,10 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			}
 			if tools.Confirm(action) {
 				// One refusal stands for the whole command: never ask again.
+				// Asking anyway is a tool error, so a model that keeps
+				// retrying stops at MaxToolErrors.
 				if declined {
-					return fail(declinedEarlier)
+					return toolError(errDeclinedEarlier)
 				}
 				if a.Confirm == nil {
 					return fail(domain.ErrDeclined.Error())
@@ -262,8 +264,8 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	return domain.CommandResult{Summary: summary, Artifact: artifact}, nil
 }
 
-// declinedEarlier answers confirmations that follow a declined one.
-var declinedEarlier = domain.ErrDeclined.Error() + ": an earlier action in this command was declined"
+// errDeclinedEarlier answers confirmations that follow a declined one.
+var errDeclinedEarlier = fmt.Errorf("%w: an earlier action in this command was declined", domain.ErrDeclined)
 
 func agentContextError(ctx context.Context) error {
 	switch ctx.Err() {

@@ -562,7 +562,7 @@ func TestAgentDeclineStandsForTheCommand(t *testing.T) {
 		got := act(domain.ToolCall{ID: "a", Name: "close_window", Args: []byte(`{"window":42}`)})
 		require.Equal(t, domain.ToolResult{CallID: "a", Text: domain.ErrDeclined.Error(), IsError: true}, got)
 		got = act(domain.ToolCall{ID: "b", Name: "close_window", Args: []byte(`{"window":43}`)})
-		require.Equal(t, domain.ToolResult{CallID: "b", Text: declinedEarlier, IsError: true}, got)
+		require.Equal(t, domain.ToolResult{CallID: "b", Text: errDeclinedEarlier.Error(), IsError: true}, got)
 		require.Contains(t, got.Text, "earlier action in this command was declined")
 		require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
 		return 3, nil
@@ -643,4 +643,31 @@ func TestAgentExecutorWithholdsVision(t *testing.T) {
 	got, err := f.submit(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "done", got.Summary)
+}
+
+// Retrying a declined kind of action counts as a tool error, so a model that
+// keeps asking stops at MaxToolErrors.
+func TestAgentRepeatedDeclineIsBounded(t *testing.T) {
+	f := newAgentFixture(t)
+	f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+	f.set.Limits.MaxToolErrors = 2
+	f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
+	f.ready()
+	c := portsmocks.NewMockConfirmer(t)
+	f.a.Confirm = c
+	f.ws.EXPECT().Prompt(mock.Anything).Return("Close editor?").Once()
+	f.ws.EXPECT().Pause().Return().Once()
+	c.EXPECT().Confirm(mock.Anything, "Close editor?").Return(false, nil).Once()
+	f.ws.EXPECT().Resume().Return().Once()
+	closeCall := domain.ToolCall{Name: "close_window", Args: []byte(`{"window":42}`)}
+	f.turn(func(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+		require.Equal(t, domain.ErrDeclined.Error(), act(closeCall).Text, "the decline itself is no error")
+		require.Equal(t, errDeclinedEarlier.Error(), act(closeCall).Text)
+		require.NoError(t, ctx.Err(), "one tool error")
+		require.Equal(t, errDeclinedEarlier.Error(), act(closeCall).Text)
+		require.ErrorIs(t, ctx.Err(), context.Canceled, "MaxToolErrors reached")
+		return 3, nil
+	})
+	_, err := f.submit(t.Context())
+	require.ErrorIs(t, err, domain.ErrAgentLimit)
 }
