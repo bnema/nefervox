@@ -67,6 +67,8 @@ type Session struct {
 	Modes ports.ModeStore
 	// Command receives the transcript.
 	Command ports.CommandSink
+	// ConfirmTimeout bounds a confirmation prompt; zero uses 15 seconds.
+	ConfirmTimeout time.Duration
 	// Log receives save failures and ignored presses; nil uses slog.Default.
 	Log *slog.Logger
 
@@ -74,7 +76,8 @@ type Session struct {
 	// Zero means the start of Run.
 	Start time.Time
 
-	stats Stats
+	stats        Stats
+	confirmation atomic.Pointer[confirmation]
 }
 
 // Stats describes the last Run with durations and counts, never text.
@@ -406,6 +409,10 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 	if err := resolvePending(); err != nil {
 		return err
 	}
+	var confirmPress chan time.Time
+	if command {
+		confirmPress = make(chan time.Time, 1)
+	}
 	watchDone := make(chan struct{})
 	watchCtx, stopWatch := context.WithCancel(pctx)
 	defer func() { stopWatch(); abort(); <-watchDone }()
@@ -423,6 +430,12 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 					cancelCapture()
 					abort()
 					return
+				}
+				if c.Cmd == domain.CommandPress && confirmPress != nil {
+					select {
+					case confirmPress <- c.At:
+					default:
+					}
 				}
 			}
 		}
@@ -475,11 +488,13 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 			return canceled()
 		}
 		s.Overlay.Show(domain.View{Phase: domain.PhaseWorking})
+		s.confirmation.Store(&confirmation{ctx: pctx, press: confirmPress})
 		res, err := s.Command.Submit(pctx, cycle.Mode(), text)
+		s.confirmation.Store(nil)
+		if aborted() {
+			return domain.ErrCanceled
+		}
 		if err != nil {
-			if aborted() {
-				return domain.ErrCanceled
-			}
 			return err
 		}
 		s.stats.StopToFinal = time.Since(decided)
@@ -510,6 +525,63 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 	}
 	s.stats.StopToFinal = time.Since(decided)
 	return nil
+}
+
+type confirmation struct {
+	ctx   context.Context
+	press <-chan time.Time
+}
+
+var _ ports.Confirmer = (*Session)(nil)
+
+// Confirm is called synchronously by the command sink during Submit.
+func (s *Session) Confirm(ctx context.Context, prompt string) (bool, error) {
+	active := s.confirmation.Load()
+	if active == nil {
+		return false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := active.ctx.Err(); err != nil {
+		return false, err
+	}
+	// The queue holds at most one press. Check timestamps too, since the
+	// watcher may not yet have forwarded a press received before the prompt.
+	select {
+	case <-active.press:
+	default:
+	}
+	started := time.Now()
+	s.Overlay.Show(domain.View{Phase: domain.PhaseConfirm, Message: prompt})
+	defer s.Overlay.Show(domain.View{Phase: domain.PhaseWorking})
+	d := s.ConfirmTimeout
+	if d == 0 {
+		d = 15 * time.Second
+	}
+	deadline := started.Add(d)
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-active.ctx.Done():
+			return false, active.ctx.Err()
+		case <-timer.C:
+			return false, nil
+		case at := <-active.press:
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			if err := active.ctx.Err(); err != nil {
+				return false, err
+			}
+			if !at.Before(started) && at.Before(deadline) {
+				return true, nil
+			}
+		}
+	}
 }
 
 func (s *Session) log() *slog.Logger {
