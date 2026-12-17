@@ -74,3 +74,16 @@ func (c ttyConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) 
 		return false, ctx.Err()
 	}
 }
+
+// stdioIsTerminal reports whether stdin and stdout are both terminals.
+var stdioIsTerminal = func() bool {
+	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+}
+
+// textOnlyPlanner reports no vision, so the agent offers no look tool.
+type textOnlyPlanner struct{ ports.Planner }
+
+func (p textOnlyPlanner) Check() (bool, error) {
+	_, err := p.Planner.Check()
+	return false, err
+}

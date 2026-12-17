@@ -8,7 +8,8 @@
 //	nefervox agent TEXT     run a typed command in an isolated editor
 //	nefervox agent --desktop TEXT
 //	                        run a typed command on the desktop; asks on the
-//	                        terminal before closing a window
+//	                        terminal before closing a window, and offers look
+//	                        only when stdin and stdout are terminals
 //	nefervox cancel         discard the running dictation or command
 //	nefervox transcribe F   transcribe a WAV file and print the text
 //	nefervox type TEXT      type TEXT into the focused window
@@ -74,9 +75,16 @@ func isCommand(args []string) bool {
 	return len(args) > 0 && (args[0] == "agent" || args[0] == "command")
 }
 
-// agentFactory builds the command sink; confirm answers confirmations
-// (nil declines them).
-type agentFactory func(cfg *config.Config, log *slog.Logger, confirm ports.Confirmer) ports.CommandSink
+// agentOptions are the per-caller choices of the command sink.
+type agentOptions struct {
+	// Confirm answers confirmations; nil declines them.
+	Confirm ports.Confirmer
+	// NoVision withholds look: the caller may not be the user at the screen.
+	NoVision bool
+}
+
+// agentFactory builds the command sink.
+type agentFactory func(cfg *config.Config, log *slog.Logger, opts agentOptions) ports.CommandSink
 
 // lingerer is a command sink that can keep the process alive while a
 // highlight is shown.
@@ -97,11 +105,18 @@ func run(log *slog.Logger, args []string) error {
 			log.Warn("desktop", "err", domain.ErrorClass(err))
 		}
 	}()
-	return runWithAgent(log, args, func(cfg *config.Config, log *slog.Logger, confirm ports.Confirmer) ports.CommandSink {
-		a := newAgent(cfg, log, res)
-		a.Confirm = confirm
-		return agentSink{a, res}
+	return runWithAgent(log, args, func(cfg *config.Config, log *slog.Logger, opts agentOptions) ports.CommandSink {
+		return newAgentSink(cfg, log, res, opts)
 	})
+}
+
+func newAgentSink(cfg *config.Config, log *slog.Logger, res *desktopResources, opts agentOptions) agentSink {
+	a := newAgent(cfg, log, res)
+	a.Confirm = opts.Confirm
+	if opts.NoVision {
+		a.Planner = textOnlyPlanner{a.Planner}
+	}
+	return agentSink{a, res}
 }
 
 func runWithAgent(log *slog.Logger, args []string, agent agentFactory) error {
@@ -146,13 +161,15 @@ func dispatch(log *slog.Logger, args []string, agent agentFactory) error {
 		if err != nil {
 			return err
 		}
-		var confirm ports.Confirmer
+		var opts agentOptions
 		if mode == domain.ModeDesktop {
-			confirm = newTTYConfirmer()
+			// Window images reach the model and its summary reaches stdout:
+			// only a user at a terminal may let the agent look.
+			opts = agentOptions{Confirm: newTTYConfirmer(), NoVision: !stdioIsTerminal()}
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		sink := agent(cfg, log, confirm)
+		sink := agent(cfg, log, opts)
 		res, err := agentCommand{sink: sink, provider: cfg.AgentProvider()}.Submit(ctx, mode, domain.Normalize(text))
 		if err != nil {
 			return err
@@ -308,7 +325,7 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		s.SpeechProvider = cfg.Provider
 		// A desktop summary stays as long as its highlight.
 		s.DesktopLinger, s.ConfirmTimeout = cfg.Agent.Highlight, cfg.Agent.ConfirmTimeout
-		s.Command = agentCommand{sink: agent(cfg, log, s), provider: cfg.AgentProvider()}
+		s.Command = agentCommand{sink: agent(cfg, log, agentOptions{Confirm: s}), provider: cfg.AgentProvider()}
 		return runSession(ctx, log, cfg, s, srv.Commands(), "command")
 	}
 	s.Streamer, _ = tr.(ports.StreamTranscriber)

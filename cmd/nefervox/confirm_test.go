@@ -47,24 +47,47 @@ func TestParseAgentArgs(t *testing.T) {
 
 func TestAgentSubcommandModes(t *testing.T) {
 	for _, tc := range []struct {
-		args    []string
-		mode    domain.CommandMode
-		confirm bool
+		name     string
+		args     []string
+		mode     domain.CommandMode
+		terminal bool
+		want     agentOptions // Confirm compared by presence.
 	}{
-		{[]string{"agent", "note"}, domain.ModeHeadless, false},
-		{[]string{"agent", "--desktop", "note"}, domain.ModeDesktop, true},
+		{"headless", []string{"agent", "note"}, domain.ModeHeadless, true, agentOptions{}},
+		{"desktop terminal", []string{"agent", "--desktop", "note"}, domain.ModeDesktop, true, agentOptions{Confirm: ttyConfirmer{}}},
+		{"desktop script", []string{"agent", "--desktop", "note"}, domain.ModeDesktop, false, agentOptions{Confirm: ttyConfirmer{}, NoVision: true}},
 	} {
-		t.Run(tc.mode.String(), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			prev := stdioIsTerminal
+			stdioIsTerminal = func() bool { return tc.terminal }
+			t.Cleanup(func() { stdioIsTerminal = prev })
 			sink := portsmocks.NewMockCommandSink(t)
 			sink.EXPECT().Submit(mock.Anything, tc.mode, "note").Return(domain.CommandResult{Summary: "done"}, nil).Once()
-			err := runWithAgent(slog.New(slog.DiscardHandler), tc.args, func(_ *config.Config, _ *slog.Logger, c ports.Confirmer) ports.CommandSink {
-				require.Equal(t, tc.confirm, c != nil)
+			err := runWithAgent(slog.New(slog.DiscardHandler), tc.args, func(_ *config.Config, _ *slog.Logger, opts agentOptions) ports.CommandSink {
+				require.Equal(t, tc.want.Confirm != nil, opts.Confirm != nil)
+				require.Equal(t, tc.want.NoVision, opts.NoVision)
 				return sink
 			})
 			require.NoError(t, err)
 		})
 	}
+}
+
+// Without a terminal the agent gets no vision, so the desktop tools offer no
+// look; planner errors still come through.
+func TestTextOnlyPlanner(t *testing.T) {
+	planner := portsmocks.NewMockPlanner(t)
+	planner.EXPECT().Check().Return(true, nil).Once()
+	vision, err := textOnlyPlanner{planner}.Check()
+	require.NoError(t, err)
+	require.False(t, vision)
+	for _, spec := range domain.DesktopTools().Specs(vision) {
+		require.NotEqual(t, domain.ToolLook, spec.Name)
+	}
+	planner.EXPECT().Check().Return(true, domain.ErrCapabilityMissing).Once()
+	_, err = textOnlyPlanner{planner}.Check()
+	require.ErrorIs(t, err, domain.ErrCapabilityMissing)
 }
 
 // A pipe is not a terminal, and a missing /dev/tty is no terminal either.

@@ -120,7 +120,12 @@ ring when:
 
 **Security.** Any process of your user can run `nefervox agent --desktop` and,
 through it, use the `read,act` rights granted to nefervox: listing nefervox
-extends those rights to every same-user program.
+extends those rights to every same-user program. Listing nefervox in
+`/etc/neferwl/capture-allow` also lets the agent read window contents through
+`look`. So that another program cannot read your windows this way,
+`nefervox agent --desktop` offers `look` only when both stdin and stdout are
+terminals; from a script or a pipe it works from the window list only. Voice
+commands are not affected.
 
 ### Latency
 

@@ -50,7 +50,7 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 			agent := &core.Agent{Planner: planner, Log: log, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: portsmocks.NewMockExecutors(t)}}
 			var err error
 			if mode == "agent" {
-				err = runWithAgent(log, []string{"agent", "note"}, func(*config.Config, *slog.Logger, ports.Confirmer) ports.CommandSink { return agent })
+				err = runWithAgent(log, []string{"agent", "note"}, func(*config.Config, *slog.Logger, agentOptions) ports.CommandSink { return agent })
 				require.Contains(t, logs.String(), "msg=nefervox")
 			} else {
 				rec := portsmocks.NewMockRecording(t)
@@ -108,4 +108,23 @@ func TestNewAgentWiresDesktopMode(t *testing.T) {
 	require.Equal(t, 6*time.Second, ex.Opts.Linger)
 	require.Same(t, res.capture, ex.Opts.Capture)
 	require.Nil(t, a.Confirm)
+}
+
+func TestNewAgentSinkWithholdsVision(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cfg, _, err := config.Load()
+	require.NoError(t, err)
+	res := newDesktopResources()
+	t.Cleanup(func() { require.NoError(t, res.Close()) })
+	confirm := portsmocks.NewMockConfirmer(t)
+
+	sink := newAgentSink(cfg, slog.New(slog.DiscardHandler), res, agentOptions{Confirm: confirm, NoVision: true})
+	require.Same(t, confirm, sink.Confirm)
+	require.IsType(t, textOnlyPlanner{}, sink.Planner)
+
+	sink = newAgentSink(cfg, slog.New(slog.DiscardHandler), res, agentOptions{})
+	require.Nil(t, sink.Confirm)
+	_, wrapped := sink.Planner.(textOnlyPlanner)
+	require.False(t, wrapped)
 }
