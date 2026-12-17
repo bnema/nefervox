@@ -269,6 +269,9 @@ func (x *executor) highlight(ctx context.Context, a domain.Action) (domain.ToolR
 	region := domain.Highlight{Output: output, Rect: rect, Label: a.Label}
 	if o, ok := findOutput(st, output); ok {
 		region.OutputW, region.OutputH = o.Width, o.Height
+		if o.Width > 0 && o.Height > 0 && (rect.X >= o.Width || rect.Y >= o.Height || rect.X+rect.W <= 0 || rect.Y+rect.H <= 0) {
+			return domain.ToolResult{}, fmt.Errorf("%w: the area is off the window's output; check it against the last look", domain.ErrActionFailed)
+		}
 	}
 	if err := x.highlighter.Show(ctx, region); err != nil {
 		if ctx.Err() != nil {

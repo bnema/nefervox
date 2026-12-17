@@ -35,10 +35,14 @@ type actionFixture struct {
 // newActionFixture builds an executor whose control client talks to a
 // controltest server and whose guard reads a mocked stream that starts with
 // testdata/state.json at fixtureRev. Every do request is answered ok with
-// that state unless the test replaces the handler.
-func newActionFixture(t *testing.T) *actionFixture {
+// that state unless the test replaces the handler. edits change the state
+// first.
+func newActionFixture(t *testing.T, edits ...func(*control.State)) *actionFixture {
 	t.Helper()
 	f := &actionFixture{st: loadState(t), h: portsmocks.NewMockHighlighter(t)}
+	for _, edit := range edits {
+		edit(&f.st)
+	}
 	f.srv = newServer(t, fullCaps, []string{"input"})
 	f.reply(control.Reply{OK: true, Done: control.Settled, Rev: fixtureRev, State: f.st})
 	c, err := unixsock.Dial(context.Background(), "desktop", control.WithRuntimeDir(f.srv.RuntimeDir()))
@@ -338,6 +342,39 @@ func TestHighlightRefusesWindowsOffScreen(t *testing.T) {
 	f := newActionFixture(t)
 	_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 99})
 	require.ErrorIs(t, err, domain.ErrStaleTarget)
+}
+
+// An area of a window that lies partly off its output must be on the
+// output: nothing would show it.
+func TestHighlightAreaOffOutput(t *testing.T) {
+	f := newActionFixture(t, func(st *control.State) {
+		for i, w := range st.Windows {
+			if w.ID == 14 { // floating, DP-1 is 2048 wide
+				st.Windows[i].Rect.X = 1800
+			}
+		}
+	})
+	c := desktopmocks.NewMockCapturer(t)
+	f.x.looker = newLooker(c)
+	releaseFrame(t, f.x.looker)
+	// 640x480 logical at scale 1.25: an 800x600 buffer and image, so an
+	// image pixel is 0.8 logical pixels.
+	c.EXPECT().Toplevels(mock.Anything).Return([]capture.Toplevel{{ID: 1, Identifier: "neferwl-14-1"}}, nil).Once()
+	c.EXPECT().Capture(mock.Anything, mock.Anything, mock.Anything).
+		Run(fill(800, 600, func(int) [4]byte { return [4]byte{} })).Return(nil).Once()
+	_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolLook, Window: 14})
+	require.NoError(t, err)
+
+	// x: 1800 + 400·0.8 = 2120, past the output's right edge: no Show.
+	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 14, Area: &domain.Rect{X: 400, Y: 100, W: 100, H: 50}})
+	require.ErrorIs(t, err, domain.ErrActionFailed)
+	require.ErrorContains(t, err, "the area is off the window's output")
+
+	// The part of the window on the output is highlighted: x 1800 + 200·0.8,
+	// y 301 + 100·0.8.
+	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", OutputW: 2048, OutputH: 1152, Rect: domain.Rect{X: 1960, Y: 381, W: 80, H: 40}}).Return(nil).Once()
+	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 14, Area: &domain.Rect{X: 200, Y: 100, W: 100, H: 50}})
+	require.NoError(t, err)
 }
 
 func TestHighlightArea(t *testing.T) {
