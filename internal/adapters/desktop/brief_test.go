@@ -101,6 +101,34 @@ func TestWindowRect(t *testing.T) {
 	}
 }
 
+// Cases the fixture does not hold, built from it.
+func TestWindowRectEdgeCases(t *testing.T) {
+	t.Run("float over a fullscreen cover", func(t *testing.T) {
+		// A float has its own rect; whether the cover hides it is the
+		// server's visible flag, not the cover.
+		for _, shown := range []bool{true, false} {
+			st := loadState(t)
+			st.Workspaces[0].Cover = 10
+			st.Windows[4].Visible = shown // window 14, floating on a-1
+			output, r, visible := windowRect(st, 14)
+			require.Equal(t, "DP-1", output)
+			require.Equal(t, domain.Rect{X: 600, Y: 301, W: 640, H: 480}, r)
+			require.Equal(t, shown, visible)
+		}
+	})
+	t.Run("window in a visible stash", func(t *testing.T) {
+		// A shown stash makes its windows visible and not hidden, but the
+		// state gives a stashed window no rect and no tile, so it cannot be
+		// highlighted.
+		st := loadState(t)
+		st.Windows[5].Visible, st.Windows[5].Hidden = true, false // window 15
+		output, r, visible := windowRect(st, 15)
+		require.Equal(t, "DP-1", output)
+		require.Equal(t, domain.Rect{}, r)
+		require.False(t, visible)
+	})
+}
+
 func TestCurrentWorkspace(t *testing.T) {
 	st := loadState(t)
 	output, n, ok := currentWorkspace(st)
