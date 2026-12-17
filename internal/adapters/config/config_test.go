@@ -128,3 +128,52 @@ func TestAgentConfig(t *testing.T) {
 		})
 	}
 }
+
+// Invalid desktop settings warn and keep their defaults.
+func TestAgentDesktopConfig(t *testing.T) {
+	const (
+		highlight = 6 * time.Second
+		confirm   = 15 * time.Second
+		session   = SessionID("desktop")
+	)
+	for _, tc := range []struct {
+		name, file string
+		highlight  time.Duration
+		confirm    time.Duration
+		session    SessionID
+		warn, msg  string
+	}{
+		{"defaults", "", highlight, confirm, session, "", ""},
+		{"override", "agent.highlight = 3s\nagent.confirm-timeout = 30s\nagent.desktop-session = work-2\n", 3 * time.Second, 30 * time.Second, "work-2", "", ""},
+		{"lower bounds", "agent.highlight = 1s\nagent.confirm-timeout = 5s\n", time.Second, 5 * time.Second, session, "", ""},
+		{"upper bounds", "agent.highlight = 60s\nagent.confirm-timeout = 2m\nagent.desktop-session = abcdefghijklmnopqrstuvwxyz012345\n", time.Minute, 2 * time.Minute, "abcdefghijklmnopqrstuvwxyz012345", "", ""},
+		{"highlight too short", "agent.highlight = 500ms\n", highlight, confirm, session, "agent.highlight", "at least 1s"},
+		{"highlight too long", "agent.highlight = 61s\n", highlight, confirm, session, "agent.highlight", "at most 60s"},
+		{"confirm too short", "agent.confirm-timeout = 4s\n", highlight, confirm, session, "agent.confirm-timeout", "at least 5s"},
+		{"confirm too long", "agent.confirm-timeout = 3m\n", highlight, confirm, session, "agent.confirm-timeout", "at most 2m"},
+		{"session uppercase", "agent.desktop-session = Desktop\n", highlight, confirm, session, "agent.desktop-session", "a-z, 0-9"},
+		{"session leading dash", "agent.desktop-session = -x\n", highlight, confirm, session, "agent.desktop-session", "not starting with '-'"},
+		{"session too long", "agent.desktop-session = abcdefghijklmnopqrstuvwxyz0123456\n", highlight, confirm, session, "agent.desktop-session", "1 to 32"},
+		{"session path", "agent.desktop-session = ../x\n", highlight, confirm, session, "agent.desktop-session", "a-z, 0-9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			path := filepath.Join(dir, "nefervox", "config")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			require.NoError(t, os.WriteFile(path, []byte(tc.file), 0600))
+			cfg, warns, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.highlight, cfg.Agent.Highlight)
+			require.Equal(t, tc.confirm, cfg.Agent.ConfirmTimeout)
+			require.Equal(t, tc.session, cfg.Agent.DesktopSession)
+			if tc.warn == "" {
+				require.Empty(t, warns)
+				return
+			}
+			require.Len(t, warns, 1)
+			require.Equal(t, tc.warn, warns[0].Key)
+			require.Contains(t, warns[0].Msg, tc.msg)
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"bnema.dev/kvconf"
+	"bnema.dev/libnefer/control"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -82,11 +83,31 @@ type OpenAI struct {
 	APIKeyEnv string `kv:"openai.api-key-env"`
 }
 
-// AgentConfig configures headless commands.
+// AgentConfig configures voice commands.
 type AgentConfig struct {
 	Provider string        `kv:"provider" oneof:"chatgpt|anthropic"`
 	Model    string        `kv:"model"`
 	Timeout  time.Duration `kv:"timeout" min:"10s" max:"10m"`
+	// Highlight is how long a desktop highlight stays after the summary.
+	Highlight time.Duration `kv:"highlight" min:"1s" max:"60s"`
+	// ConfirmTimeout is how long a confirmation prompt waits for the command key.
+	ConfirmTimeout time.Duration `kv:"confirm-timeout" min:"5s" max:"2m"`
+	// DesktopSession is the NeferWL session that desktop commands control.
+	DesktopSession SessionID `kv:"desktop-session"`
+}
+
+// SessionID is a NeferWL session id: 1 to 32 characters from [a-z0-9-],
+// not starting with '-'.
+type SessionID string
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SessionID) UnmarshalText(text []byte) error {
+	id, err := control.ParseSessionID(string(text))
+	if err != nil {
+		return kvconf.ValueError(fmt.Sprintf("must be 1 to %d characters from a-z, 0-9 and '-', not starting with '-'", control.MaxSessionIDLen))
+	}
+	*s = SessionID(id)
+	return nil
 }
 
 // AgentProvider resolves the chat provider independently of speech-to-text.
@@ -127,6 +148,9 @@ func (c *Config) SetDefaults() {
 	c.Position = "bottom"
 	c.CommandWindowMS = DefaultCommandWindowMS
 	c.Agent.Timeout = 2 * time.Minute
+	c.Agent.Highlight = 6 * time.Second
+	c.Agent.ConfirmTimeout = 15 * time.Second
+	c.Agent.DesktopSession = "desktop"
 }
 
 // Load reads the config file; a missing file gives the defaults.
