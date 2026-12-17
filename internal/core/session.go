@@ -537,6 +537,12 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 // confirmGrace ignores presses right after the prompt appears: a press that
 // was meant for something else (a double tap, a press released late) must
 // not confirm an action the user has not had time to read.
+//
+// Press times are not read from the wire: the control server stamps each
+// accepted connection with time.Now, in this process. The comparison with
+// the prompt start therefore uses the monotonic clock, and a wall-clock step
+// during a prompt moves neither the grace nor the timeout. A Press built
+// without a monotonic reading would fall back to the wall clock.
 const confirmGrace = 200 * time.Millisecond
 
 type confirmation struct {
