@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -30,6 +31,10 @@ type ToolSpec struct {
 	Schema      []byte // JSON Schema
 }
 
+// MaxSummaryRunes bounds an agent's finish summary, the text the overlay's
+// bubble shows in full.
+const MaxSummaryRunes = 280
+
 const emptyToolSchema = `{"type":"object","properties":{},"additionalProperties":false}`
 
 var agentTools = func() [5]ToolSpec {
@@ -42,7 +47,7 @@ var agentTools = func() [5]ToolSpec {
 		{ToolPressKey, "Press one editing key.", []byte(`{"type":"object","properties":{"key":{"type":"string","enum":` + string(keys) + `}},"required":["key"],"additionalProperties":false}`)},
 		{ToolReadDocument, "Save the document and return its full text.", []byte(emptyToolSchema)},
 		{ToolLook, "Return a screenshot of the editor. Use only when text is not enough.", []byte(emptyToolSchema)},
-		{ToolFinish, "End the task with a one-sentence summary for the user.", []byte(`{"type":"object","properties":{"summary":{"type":"string","minLength":1,"maxLength":280}},"required":["summary"],"additionalProperties":false}`)},
+		{ToolFinish, "End the task with a one-sentence summary for the user.", []byte(`{"type":"object","properties":{"summary":{"type":"string","minLength":1,"maxLength":` + strconv.Itoa(MaxSummaryRunes) + `}},"required":["summary"],"additionalProperties":false}`)},
 	}
 }()
 
@@ -145,7 +150,7 @@ func ParseAction(c ToolCall) (Action, error) {
 			return Action{}, ErrBadToolCall
 		}
 	case ToolFinish:
-		if !validActionText(a.Summary, 280, false) {
+		if !validActionText(a.Summary, MaxSummaryRunes, false) {
 			return Action{}, ErrBadToolCall
 		}
 	}

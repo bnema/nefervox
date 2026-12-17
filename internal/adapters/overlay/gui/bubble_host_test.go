@@ -2,7 +2,9 @@ package gui_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -41,10 +43,29 @@ func surface(t *testing.T, id neferclient.SurfaceID, r *nefergui.Renderer) *over
 	return s
 }
 
-func logger() (zerowrap.Logger, *bytes.Buffer) {
+func logger() (zerowrap.Logger, *bytes.Buffer) { return loggerAt(zerolog.InfoLevel) }
+
+func loggerAt(level zerolog.Level) (zerowrap.Logger, *bytes.Buffer) {
 	var buf bytes.Buffer
-	return zerowrap.Logger{Logger: zerolog.New(&buf).Level(zerolog.InfoLevel)}, &buf
+	return zerowrap.Logger{Logger: zerolog.New(&buf).Level(level)}, &buf
 }
+
+// lines decodes the JSON log lines in buf.
+func lines(t *testing.T, buf *bytes.Buffer) []map[string]string {
+	t.Helper()
+	var out []map[string]string
+	for line := range bytes.Lines(buf.Bytes()) {
+		var m map[string]string
+		require.NoError(t, json.Unmarshal(line, &m))
+		out = append(out, m)
+	}
+	return out
+}
+
+// layerError is a typed compositor failure, wrapped by the host's callers.
+type layerError struct{ msg string }
+
+func (e *layerError) Error() string { return e.msg }
 
 func TestBubbleOpensOnSummaryOnly(t *testing.T) {
 	host := overlaymocks.NewMockBubbleHost(t)
@@ -88,17 +109,26 @@ func TestBubbleReplacedOnNewText(t *testing.T) {
 }
 
 func TestBubbleClosesWhenSummaryGoes(t *testing.T) {
-	for _, next := range []domain.View{done(""), {Phase: domain.PhaseRecording}, {Phase: domain.PhaseError, Message: "boom"}} {
-		host := overlaymocks.NewMockBubbleHost(t)
-		log, _ := logger()
-		d := gui.NewBubbleDriver(host, log)
-		s := surface(t, 7, renderer(t))
-		host.EXPECT().Open(mock.Anything).Return(s, nil).Once()
-		d.Show(done("Done."), time.Now())
+	for _, tc := range []struct {
+		name string
+		next domain.View
+	}{
+		{"done without summary", done("")},
+		{"recording", domain.View{Phase: domain.PhaseRecording}},
+		{"error", domain.View{Phase: domain.PhaseError, Message: "boom"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := overlaymocks.NewMockBubbleHost(t)
+			log, _ := logger()
+			d := gui.NewBubbleDriver(host, log)
+			s := surface(t, 7, renderer(t))
+			host.EXPECT().Open(mock.Anything).Return(s, nil).Once()
+			d.Show(done("Done."), time.Now())
 
-		s.EXPECT().Close().Return(nil).Once()
-		d.Show(next, time.Now())
-		assert.False(t, d.Open())
+			s.EXPECT().Close().Return(nil).Once()
+			d.Show(tc.next, time.Now())
+			assert.False(t, d.Open())
+		})
 	}
 }
 
@@ -142,25 +172,28 @@ func TestBubbleNeverConfiguredStill(t *testing.T) {
 	assert.False(t, d.Animate(now.Add(time.Millisecond)))
 }
 
-// Bubble failures are logged and close the bubble; nothing reaches the
-// pill, and the next summary gets a new bubble.
+// Bubble failures are logged with their step and the type of the innermost
+// error, and close the bubble; nothing reaches the pill, and the next
+// summary gets a new bubble.
 func TestBubbleFailuresAreNotFatal(t *testing.T) {
 	host := overlaymocks.NewMockBubbleHost(t)
 	log, buf := logger()
 	d := gui.NewBubbleDriver(host, log)
 
-	host.EXPECT().Open(mock.Anything).Return(nil, errors.New("no layer shell")).Once()
+	host.EXPECT().Open(mock.Anything).Return(nil, fmt.Errorf("layer: %w", &layerError{"no layer shell"})).Once()
 	d.Show(done("Done."), time.Now())
 	assert.False(t, d.Open())
-	assert.Contains(t, buf.String(), `"message":"overlay bubble"`)
-	assert.NotContains(t, buf.String(), "no layer shell", "error text only at debug level")
+	logged := lines(t, buf)
+	require.Len(t, logged, 1)
+	assert.Equal(t, map[string]string{"level": "warn", "op": "open", "err": "*gui_test.layerError", "message": "overlay bubble"},
+		logged[0], "no error text at info level")
 
 	r := renderer(t)
 	s := overlaymocks.NewMockBubbleSurface(t)
 	s.EXPECT().ID().Return(7).Maybe()
 	s.EXPECT().Renderer().Return(r).Maybe()
 	s.EXPECT().Invalidate().Maybe()
-	s.EXPECT().Draw().Return(errors.New("gpu lost")).Once()
+	s.EXPECT().Draw().Return(fmt.Errorf("gui: %w", fmt.Errorf("render: %w", &layerError{"gpu lost"}))).Once()
 	s.EXPECT().Close().Return(errors.New("already gone")).Once()
 	host.EXPECT().Open(mock.Anything).Return(s, nil).Once()
 	buf.Reset()
@@ -168,8 +201,30 @@ func TestBubbleFailuresAreNotFatal(t *testing.T) {
 	require.True(t, d.Open())
 	d.Draw(time.Now())
 	assert.False(t, d.Open(), "a failed draw drops the bubble")
-	assert.Equal(t, 2, bytes.Count(buf.Bytes(), []byte(`"overlay bubble"`)), "draw and close failures logged")
+	logged = lines(t, buf)
+	require.Len(t, logged, 2)
+	// The failed draw is logged, then closes the bubble, whose close fails
+	// in turn.
+	assert.Equal(t, "draw", logged[0]["op"])
+	assert.Equal(t, "*gui_test.layerError", logged[0]["err"], "the innermost error")
+	assert.Equal(t, "close", logged[1]["op"])
+	assert.Equal(t, "*errors.errorString", logged[1]["err"])
 	assert.False(t, d.PillClosed())
 
 	d.Draw(time.Now()) // no bubble: nothing to do
+}
+
+// Debug lines carry the whole error text of a bubble failure.
+func TestBubbleFailureTextAtDebug(t *testing.T) {
+	host := overlaymocks.NewMockBubbleHost(t)
+	log, buf := loggerAt(zerolog.DebugLevel)
+	d := gui.NewBubbleDriver(host, log)
+	host.EXPECT().Open(mock.Anything).Return(nil, fmt.Errorf("layer: %w", &layerError{"no layer shell"})).Once()
+	d.Show(done("Done."), time.Now())
+
+	logged := lines(t, buf)
+	require.Len(t, logged, 1)
+	assert.Equal(t, "open", logged[0]["op"])
+	assert.Equal(t, "*gui_test.layerError", logged[0]["err"])
+	assert.Equal(t, "layer: no layer shell", logged[0]["err_text"])
 }

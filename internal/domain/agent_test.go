@@ -12,7 +12,7 @@ import (
 
 func TestParseAction(t *testing.T) {
 	maxText := strings.Repeat("é", 4096)
-	maxSummary := strings.Repeat("é", 280)
+	maxSummary := strings.Repeat("é", domain.MaxSummaryRunes)
 	for _, tc := range []struct {
 		name string
 		tool domain.ToolName
@@ -72,7 +72,8 @@ func TestTools(t *testing.T) {
 			var schema struct {
 				AdditionalProperties *bool `json:"additionalProperties"`
 				Properties           struct {
-					Key struct{ Enum []string }
+					Key     struct{ Enum []string }
+					Summary struct{ MaxLength int }
 				}
 			}
 			require.NoError(t, json.Unmarshal(tool.Schema, &schema), "%s", tool.Name)
@@ -80,6 +81,9 @@ func TestTools(t *testing.T) {
 			require.False(t, *schema.AdditionalProperties, "%s", tool.Name)
 			if tool.Name == domain.ToolPressKey {
 				require.Equal(t, domain.AllowedKeys[:], schema.Properties.Key.Enum)
+			}
+			if tool.Name == domain.ToolFinish {
+				require.Equal(t, domain.MaxSummaryRunes, schema.Properties.Summary.MaxLength)
 			}
 		}
 	}

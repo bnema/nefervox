@@ -81,15 +81,13 @@ func TestBubbleSizeFitsText(t *testing.T) {
 	assert.GreaterOrEqual(t, two-sh, int32(18))
 }
 
-// maxSummary is the longest summary domain.ParseAction accepts: 280 runes.
-const maxSummary = 280
-
 // The longest summary, in wide Latin, CJK or emoji, fits a surface of a
 // reasonable height that holds every line: nothing is capped or clipped.
 func TestBubbleSizeMaxSummary(t *testing.T) {
 	r := testRenderer(t)
-	for _, msg := range []string{strings.Repeat("W", maxSummary), strings.Repeat("Wé ", maxSummary/3),
-		strings.Repeat("漢", maxSummary), strings.Repeat("😀", maxSummary)} {
+	const most = domain.MaxSummaryRunes
+	for _, msg := range []string{strings.Repeat("W", most), strings.Repeat("Wé ", most/3),
+		strings.Repeat("漢", most), strings.Repeat("😀", most)} {
 		m := doneModel(false, msg)
 		w, h, err := bubbleSize(r, m)
 		require.NoError(t, err)
@@ -108,7 +106,8 @@ func TestBubbleSizeMaxSummary(t *testing.T) {
 func TestBubbleSizeEstimateCoversMeasure(t *testing.T) {
 	r := testRenderer(t)
 	for _, msg := range []string{"Done.", longSummary, longSummary + "\n" + longSummary + " " + longSummary,
-		strings.Repeat("W", maxSummary), strings.Repeat("漢字", maxSummary/2), strings.Repeat("😀", maxSummary),
+		strings.Repeat("W", domain.MaxSummaryRunes), strings.Repeat("漢字", domain.MaxSummaryRunes/2),
+		strings.Repeat("😀", domain.MaxSummaryRunes),
 		"完了しました 🎉\n" + strings.Repeat("ファイル", 30)} {
 		m := doneModel(false, msg)
 		mw, mh, err := bubbleSize(r, m)

@@ -137,8 +137,8 @@ func bubbleLayer(top bool, w, h int32) neferclient.LayerConfig {
 // bubbleSize is the logical size of the bubble surface for m's summary:
 // measured by r, or estimated generously when r is not built yet (the
 // bubble then sits against the pill side of the surface). The height is not
-// capped: domain.ParseAction bounds an agent's finish summary to 280 runes,
-// a few lines at bubbleMaxW.
+// capped: domain.ParseAction bounds an agent's finish summary to
+// domain.MaxSummaryRunes, a few lines at bubbleMaxW.
 func bubbleSize(r *nefergui.Renderer, m *model) (w, h int32, err error) {
 	if r == nil {
 		lines := 0
@@ -271,12 +271,12 @@ func (b *bubble) sync(measure *nefergui.Renderer) {
 	b.m.bubbleAt = time.Time{}
 	w, h, err := bubbleSize(measure, b.m)
 	if err != nil {
-		b.fail(err)
+		b.fail("measure", err)
 		return
 	}
 	s, err := b.host.Open(bubbleLayer(b.top, w, h))
 	if err != nil {
-		b.fail(fmt.Errorf("bubble surface: %w", err))
+		b.fail("open", err)
 		return
 	}
 	b.s, b.text = s, text
@@ -291,14 +291,19 @@ func (b *bubble) close() {
 	err := b.s.Close()
 	b.s, b.text, b.w.bubble, b.w.bubbleClosed = nil, "", 0, false
 	if err != nil {
-		b.fail(fmt.Errorf("close bubble: %w", err))
+		b.fail("close", err)
 	}
 }
 
-// fail logs a bubble failure and closes the bubble. Error text may hold the
-// summary, so only debug lines carry it.
-func (b *bubble) fail(err error) {
-	ev := b.log.Warn().Str("err", domain.ErrorClass(err))
+// fail logs the bubble failure of step op (measure, open, draw or close)
+// and closes the bubble. err names the type of the innermost error; error
+// text may hold the summary, so only debug lines carry it.
+func (b *bubble) fail(op string, err error) {
+	root := err
+	for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
+		root = next
+	}
+	ev := b.log.Warn().Str("op", op).Str("err", domain.ErrorClass(root))
 	if b.log.Debug().Enabled() {
 		ev = ev.Str("err_text", err.Error())
 	}
@@ -342,7 +347,7 @@ func (b *bubble) draw(now time.Time) {
 		b.s.Invalidate()
 	}
 	if err := b.s.Draw(); err != nil {
-		b.fail(fmt.Errorf("draw bubble: %w", err))
+		b.fail("draw", err)
 	}
 }
 
