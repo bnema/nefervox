@@ -18,17 +18,17 @@ var (
 
 func (e Executors) Tools() domain.ToolSet { return domain.EditorTools() }
 
-func (e Executors) Check() error { return (&Workspaces{Opts: e.Opts}).Check() }
+func (e Executors) Check() error { return checkWorkspace(e.Opts) }
 
 func (e Executors) Open(ctx context.Context, vision bool) (ports.Executor, error) {
-	ws, err := (&Workspaces{Opts: e.Opts}).Open(ctx, vision)
+	ws, err := openWorkspace(ctx, e.Opts, vision)
 	if err != nil {
 		return nil, err
 	}
 	return executor{ws: ws}, nil
 }
 
-type executor struct{ ws ports.Workspace }
+type executor struct{ ws *workspace }
 
 func (executor) Brief() string {
 	return "Workspace: an empty text document is open in an editor, cursor at the start, in insert mode."

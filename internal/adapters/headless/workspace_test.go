@@ -16,7 +16,7 @@ func TestCheckMissingPrograms(t *testing.T) {
 	before, err := filepath.Glob("/tmp/nvh-*")
 	require.NoError(t, err)
 	for _, bin := range []string{"", "/nonexistent"} {
-		require.ErrorIs(t, (&Workspaces{Opts: Options{Bin: bin}}).Check(), domain.ErrCapabilityMissing)
+		require.ErrorIs(t, (Executors{Opts: Options{Bin: bin}}).Check(), domain.ErrCapabilityMissing)
 	}
 	after, err := filepath.Glob("/tmp/nvh-*")
 	require.NoError(t, err)

@@ -28,8 +28,6 @@ packages:
       CommandSink:
       Planner:
       PlanConversation:
-      Workspaces:
-      Workspace:
       Executors:
       Executor:
       Confirmer:

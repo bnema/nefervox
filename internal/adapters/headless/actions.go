@@ -14,15 +14,9 @@ import (
 
 	"bnema.dev/libnefer/control"
 	"bnema.dev/nefervox/internal/domain"
-	"bnema.dev/nefervox/internal/ports"
 )
 
 const requestTimeout = 10 * time.Second
-
-var (
-	_ ports.Workspaces = (*Workspaces)(nil)
-	_ ports.Workspace  = (*workspace)(nil)
-)
 
 type workspace struct {
 	client             *control.Client

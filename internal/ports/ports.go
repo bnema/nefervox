@@ -131,25 +131,6 @@ type PlanConversation interface {
 	Turn(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (calls int, err error)
 }
 
-// Workspaces opens isolated headless workspaces.
-type Workspaces interface {
-	// Check finds the programs a workspace needs without starting anything.
-	Check() error
-	// Open starts an isolated session with the editor ready; it verifies the session capabilities (capture too when vision) and closes the session on any failure.
-	Open(ctx context.Context, vision bool) (Workspace, error)
-}
-
-// Workspace is one isolated session with the document editor. Errors wrap
-// domain.ErrSessionLost, ErrActionFailed or ErrActionUncertain, or are the context error.
-type Workspace interface {
-	Type(ctx context.Context, text string) (domain.Observation, error)
-	Key(ctx context.Context, key string) (domain.Observation, error)
-	Document(ctx context.Context) (string, error) // saves, then reads at most 64 KiB
-	Look(ctx context.Context) ([]byte, error)     // PNG
-	Keep(ctx context.Context) (string, error)     // saves document.txt and screen.png in a new result dir; returns it
-	Close() error                                 // idempotent; removes the session even after loss
-}
-
 // Executors provides the tools and opens a command executor for one mode.
 type Executors interface {
 	Tools() domain.ToolSet
