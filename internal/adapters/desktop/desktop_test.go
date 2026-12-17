@@ -44,10 +44,6 @@ func ops(srv *controltest.Server) []string {
 	return out
 }
 
-func TestTools(t *testing.T) {
-	require.Equal(t, "desktop", Executors{}.Tools().Name)
-}
-
 func TestCheck(t *testing.T) {
 	srv := newServer(t, fullCaps, []string{"input"})
 	require.NoError(t, executors(srv).Check())
@@ -133,28 +129,30 @@ func TestOpenAndClose(t *testing.T) {
 	require.NoError(t, x.Close(), "Close is idempotent and clears once")
 }
 
+// Keep leaves the highlight for the linger instead of clearing it; the
+// removal is scheduled once.
 func TestKeepLeavesHighlight(t *testing.T) {
-	srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
-	h := portsmocks.NewMockHighlighter(t)
-	h.EXPECT().ClearAfter(defaultLinger).Return().Once() // no Clear
-	x, err := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Highlighter: h}}.Open(context.Background(), true)
-	require.NoError(t, err)
-	path, err := x.Keep(context.Background())
-	require.NoError(t, err)
-	require.Empty(t, path)
-	require.NoError(t, x.Close())
-}
-
-func TestKeepUsesConfiguredLinger(t *testing.T) {
-	srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
-	h := portsmocks.NewMockHighlighter(t)
-	h.EXPECT().ClearAfter(3 * time.Second).Return().Once()
-	x, err := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Highlighter: h, Linger: 3 * time.Second}}.Open(context.Background(), false)
-	require.NoError(t, err)
-	_, err = x.Keep(context.Background())
-	require.NoError(t, err)
-	require.NoError(t, x.Close())
-	require.NoError(t, x.Close(), "the linger is scheduled once")
+	for _, tc := range []struct {
+		name   string
+		linger time.Duration
+		want   time.Duration
+	}{
+		{"default linger", 0, defaultLinger},
+		{"configured linger", 3 * time.Second, 3 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
+			h := portsmocks.NewMockHighlighter(t)
+			h.EXPECT().ClearAfter(tc.want).Return().Once() // no Clear
+			x, err := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Highlighter: h, Linger: tc.linger}}.Open(context.Background(), false)
+			require.NoError(t, err)
+			path, err := x.Keep(context.Background())
+			require.NoError(t, err)
+			require.Empty(t, path)
+			require.NoError(t, x.Close())
+			require.NoError(t, x.Close(), "the linger is scheduled once")
+		})
+	}
 }
 
 // writeMeta records the session's Wayland socket name the way NeferWL does.

@@ -62,9 +62,13 @@ type feed struct {
 	errs   chan error
 }
 
-func startFake(t *testing.T, focus uint64) (*guard, feed) {
+func newFeed() feed { return feed{events: make(chan control.Event), errs: make(chan error)} }
+
+// streamFrom returns a StateStream mock that delivers what f sends and
+// blocks until its context ends otherwise. A zero feed never delivers. It
+// expects exactly one Close.
+func streamFrom(t *testing.T, f feed) *desktopmocks.MockStateStream {
 	t.Helper()
-	f := feed{events: make(chan control.Event), errs: make(chan error)}
 	src := desktopmocks.NewMockStateStream(t)
 	src.EXPECT().Next(mock.Anything).RunAndReturn(func(ctx context.Context) (control.Event, error) {
 		select {
@@ -77,6 +81,13 @@ func startFake(t *testing.T, focus uint64) (*guard, feed) {
 		}
 	})
 	src.EXPECT().Close().Return(nil).Once()
+	return src
+}
+
+func startFake(t *testing.T, focus uint64) (*guard, feed) {
+	t.Helper()
+	f := newFeed()
+	src := streamFrom(t, f)
 	g := startGuard(src, stateEvent(control.EventReset, 1, focus))
 	t.Cleanup(func() { require.NoError(t, g.close()) })
 	return g, f
@@ -244,13 +255,7 @@ func TestGuardPauseKeepsOtherChecks(t *testing.T) {
 
 func TestGuardCloseDoesNotTrip(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		src := desktopmocks.NewMockStateStream(t)
-		src.EXPECT().Next(mock.Anything).RunAndReturn(func(ctx context.Context) (control.Event, error) {
-			<-ctx.Done()
-			return control.Event{}, ctx.Err()
-		})
-		src.EXPECT().Close().Return(nil).Once()
-		g := startGuard(src, stateEvent(control.EventReset, 1, 10))
+		g := startGuard(streamFrom(t, feed{}), stateEvent(control.EventReset, 1, 10))
 		require.NoError(t, g.close())
 		require.False(t, tripped(g))
 		require.NoError(t, g.lossErr())
