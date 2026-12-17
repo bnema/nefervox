@@ -543,6 +543,34 @@ func TestAgentConfirmation(t *testing.T) {
 	}
 }
 
+func TestAgentDeclineStandsForTheCommand(t *testing.T) {
+	f := newAgentFixture(t)
+	f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+	f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
+	f.ready()
+	c := portsmocks.NewMockConfirmer(t)
+	f.a.Confirm = c
+	first := domain.Action{Tool: domain.ToolCloseWindow, Window: 42}
+	// Only the first close is prompted; the mocks fail on a second prompt.
+	f.ws.EXPECT().Prompt(first).Return("Close editor?").Once()
+	f.ws.EXPECT().Pause().Return().Once()
+	c.EXPECT().Confirm(mock.Anything, "Close editor?").Return(false, nil).Once()
+	f.ws.EXPECT().Resume().Return().Once()
+	f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+		got := act(domain.ToolCall{ID: "a", Name: "close_window", Args: []byte(`{"window":42}`)})
+		require.Equal(t, domain.ToolResult{CallID: "a", Text: domain.ErrDeclined.Error(), IsError: true}, got)
+		got = act(domain.ToolCall{ID: "b", Name: "close_window", Args: []byte(`{"window":43}`)})
+		require.Equal(t, domain.ToolResult{CallID: "b", Text: declinedEarlier, IsError: true}, got)
+		require.Contains(t, got.Text, "earlier action in this command was declined")
+		require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+		return 3, nil
+	})
+	f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+	got, err := f.submit(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "done", got.Summary)
+}
+
 func TestAgentLimitStopsBeforeConfirmation(t *testing.T) {
 	f := newAgentFixture(t)
 	f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()

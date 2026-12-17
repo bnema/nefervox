@@ -124,7 +124,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		return domain.CommandResult{}, err
 	}
 	conv := a.Planner.Begin(domain.PlanRequest{Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools})
-	var finished bool
+	var finished, declined bool
 	var summary string
 	retries, toolErrors := 0, 0
 	for turn := 0; turn < limits.MaxTurns && !finished; {
@@ -170,6 +170,10 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				return abort(domain.ErrAgentLimit)
 			}
 			if tools.Confirm(action) {
+				// One refusal stands for the whole command: never ask again.
+				if declined {
+					return fail(declinedEarlier)
+				}
 				if a.Confirm == nil {
 					return fail(domain.ErrDeclined.Error())
 				}
@@ -186,6 +190,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 					return abort(err)
 				}
 				if !ok {
+					declined = true
 					return fail(domain.ErrDeclined.Error())
 				}
 			}
@@ -255,6 +260,9 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	}
 	return domain.CommandResult{Summary: summary, Artifact: artifact}, nil
 }
+
+// declinedEarlier answers confirmations that follow a declined one.
+var declinedEarlier = domain.ErrDeclined.Error() + ": an earlier action in this command was declined"
 
 func agentContextError(ctx context.Context) error {
 	switch ctx.Err() {
