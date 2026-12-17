@@ -49,6 +49,9 @@ type Session struct {
 	ErrorLinger time.Duration
 	// SuccessLinger keeps a command summary visible; zero uses three seconds.
 	SuccessLinger time.Duration
+	// DesktopLinger replaces SuccessLinger for desktop commands, so the
+	// summary stays as long as the highlight; zero uses SuccessLinger.
+	DesktopLinger time.Duration
 	// SpeechProvider identifies the configured login for speech failures.
 	SpeechProvider string
 	// TrailingSpace appends a space so the next dictation does not stick
@@ -489,7 +492,8 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		}
 		s.Overlay.Show(domain.View{Phase: domain.PhaseWorking})
 		s.confirmation.Store(&confirmation{ctx: pctx, press: confirmPress})
-		res, err := s.Command.Submit(pctx, cycle.Mode(), text)
+		mode := cycle.Mode()
+		res, err := s.Command.Submit(pctx, mode, text)
 		s.confirmation.Store(nil)
 		if aborted() {
 			return domain.ErrCanceled
@@ -503,6 +507,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		s.Overlay.Show(domain.View{Phase: domain.PhaseDone, Message: res.Summary})
 		if res.Summary != "" {
 			d := s.SuccessLinger
+			if mode == domain.ModeDesktop && s.DesktopLinger != 0 {
+				d = s.DesktopLinger
+			}
 			if d == 0 {
 				d = 3 * time.Second
 			}

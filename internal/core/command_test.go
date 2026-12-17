@@ -381,15 +381,26 @@ func TestCommandShowsWorkingThenSummary(t *testing.T) {
 }
 
 func TestCommandSummaryLinger(t *testing.T) {
-	for _, dismiss := range []string{"timer", "press", "cancel"} {
-		t.Run(dismiss, func(t *testing.T) {
+	for _, tc := range []struct {
+		dismiss string
+		mode    domain.CommandMode
+		want    time.Duration
+	}{
+		// DesktopLinger is set in every case: only desktop commands use it.
+		{"timer", domain.ModeHeadless, 3 * time.Second},
+		{"timer", domain.ModeDesktop, 6 * time.Second},
+		{"press", domain.ModeHeadless, 0},
+		{"press", domain.ModeDesktop, 0},
+		{"cancel", domain.ModeHeadless, 0},
+	} {
+		t.Run(tc.dismiss+"/"+tc.mode.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newCmdFixture(t)
-				f.s.Mode = domain.ModeHeadless
-				f.modes.EXPECT().Save(domain.ModeHeadless).Return(nil).Once()
+				f.s.Mode, f.s.DesktopLinger = tc.mode, 6*time.Second
+				f.modes.EXPECT().Save(tc.mode).Return(nil).Once()
 				f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
 				f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
-				f.command.EXPECT().Submit(mock.Anything, domain.ModeHeadless, "note").Return(domain.CommandResult{Summary: "done"}, nil).Once()
+				f.command.EXPECT().Submit(mock.Anything, tc.mode, "note").Return(domain.CommandResult{Summary: "done"}, nil).Once()
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				cmds := presses(at(domain.CommandPress, 700))
@@ -400,18 +411,14 @@ func TestCommandSummaryLinger(t *testing.T) {
 				require.NotEmpty(t, f.views)
 				require.Equal(t, domain.PhaseDone, f.views[len(f.views)-1].Phase)
 				f.overlay.AssertNotCalled(t, "Close")
-				switch dismiss {
+				switch tc.dismiss {
 				case "press":
 					cmds <- at(domain.CommandPress, 800)
 				case "cancel":
 					cancel()
 				}
 				require.NoError(t, <-done)
-				want := time.Duration(0)
-				if dismiss == "timer" {
-					want = 3 * time.Second
-				}
-				require.Equal(t, want, time.Since(start))
+				require.Equal(t, tc.want, time.Since(start))
 			})
 		})
 	}

@@ -306,8 +306,8 @@ func toggle(log *slog.Logger, cfg *config.Config, paths control.Paths, kind core
 		s.Sink, s.Fallback = nil, nil
 		s.Kind, s.Mode, s.Window, s.Log, s.Start = core.KindCommand, mode, cfg.CommandWindow(), log, start
 		s.SpeechProvider = cfg.Provider
-		// A desktop highlight stays as long as the summary.
-		s.SuccessLinger, s.ConfirmTimeout = cfg.Agent.Highlight, cfg.Agent.ConfirmTimeout
+		// A desktop summary stays as long as its highlight.
+		s.DesktopLinger, s.ConfirmTimeout = cfg.Agent.Highlight, cfg.Agent.ConfirmTimeout
 		s.Command = agentCommand{sink: agent(cfg, log, s), provider: cfg.AgentProvider()}
 		return runSession(ctx, log, cfg, s, srv.Commands(), "command")
 	}
