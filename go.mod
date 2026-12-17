@@ -7,11 +7,11 @@ require (
 	bnema.dev/kvconf v0.2.0
 	bnema.dev/libnefer v0.3.0
 	bnema.dev/libnefer/ai v0.1.0
-	bnema.dev/neferclient v0.7.1
-	bnema.dev/nefergui v0.12.1
+	bnema.dev/neferclient v0.9.0
+	bnema.dev/nefergui v0.18.5
 	bnema.dev/wlturbo v0.7.0
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
 )
 
