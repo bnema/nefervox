@@ -1,0 +1,7 @@
+# User input before the first gesture, then a state with the same focus.
+# connect
+{"id":1,"ok":true}
+{"event":"state","rev":1,"reset":true,"state":{"output":"DP-1","outputs":[{"name":"DP-1","active":1,"count":1,"width":1280,"height":800,"scale":1}],"window":{"id":10,"app_id":"foot","output":"DP-1","workspace":1,"visible":true},"windows":[{"id":10,"app_id":"foot","output":"DP-1","workspace":1,"visible":true},{"id":11,"app_id":"foot","output":"DP-1","workspace":1,"visible":true}],"workspaces":[]}}
+{"event":"input"}
+{"event":"state","rev":2,"prev":1,"changed":["windows"],"state":{"output":"DP-1","outputs":[{"name":"DP-1","active":1,"count":1,"width":1280,"height":800,"scale":1}],"window":{"id":10,"app_id":"foot","output":"DP-1","workspace":1,"visible":true},"windows":[{"id":10,"app_id":"foot","output":"DP-1","workspace":1,"visible":true},{"id":11,"app_id":"foot","output":"DP-1","workspace":1,"visible":true}],"workspaces":[]}}
+# hold
