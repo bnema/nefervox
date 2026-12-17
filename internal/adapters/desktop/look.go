@@ -18,8 +18,16 @@ import (
 	"bnema.dev/nefervox/internal/domain"
 )
 
-// maxImageBytes bounds the PNG sent to the model.
-const maxImageBytes = 1 << 20
+// Look image limits. Vision models downscale larger images before reading
+// them (Anthropic: long edge over 1568 px or more than ~1.15 megapixels;
+// OpenAI scales to similar sizes), so sending more only costs bytes, and
+// sending less loses detail the model could have used.
+const (
+	maxImageEdge   = 1568      // longest image side, pixels
+	maxImagePixels = 1_150_000 // image area, pixels
+	maxImageBytes  = 1 << 20   // encoded PNG size
+	shrinkStep     = 0.85      // scale applied while the PNG is too large
+)
 
 // Capturer is the part of neferclient's toplevel capture that look uses.
 // Calls never overlap.
@@ -34,8 +42,11 @@ type Capturer interface {
 // lookSize records how the last image of a window maps to its frame.
 type lookSize struct {
 	frameW, frameH int // captured buffer pixels
-	factor         int // image pixel = factor frame pixels
+	imageW, imageH int // image pixels sent to the model
 }
+
+// ratio is the number of frame pixels per image pixel along x.
+func (s lookSize) ratio() float64 { return float64(s.frameW) / float64(s.imageW) }
 
 // looker captures single windows and maps image areas back to logical
 // coordinates. Calls never overlap.
@@ -45,6 +56,9 @@ type looker struct {
 	img   image.RGBA
 	buf   bytes.Buffer
 	enc   png.Encoder
+	xs    resampleAxis
+	ys    resampleAxis
+	acc   []float32
 	sizes map[uint64]lookSize
 }
 
@@ -62,15 +76,16 @@ func newLooker(c Capturer) *looker {
 	}
 }
 
-// startFactor is the smallest power-of-two downscale factor whose raw RGBA
-// image is at most 4×maxImageBytes: a PNG rarely compresses screen content
-// better than 4:1, so encoding larger images is wasted work.
-func startFactor(w, h int) int {
-	factor := 1
-	for ceilDiv(w, factor)*ceilDiv(h, factor)*4 > 4*maxImageBytes {
-		factor *= 2
-	}
-	return factor
+// targetSize is the largest image size, never above the frame size, that fits
+// maxImageEdge and maxImagePixels with the frame's aspect ratio.
+func targetSize(w, h int) (int, int) {
+	s := min(1, float64(maxImageEdge)/float64(max(w, h)), math.Sqrt(float64(maxImagePixels)/(float64(w)*float64(h))))
+	return scaledSize(w, h, s)
+}
+
+// scaledSize is w×h scaled by s, rounded down and at least 1×1.
+func scaledSize(w, h int, s float64) (int, int) {
+	return max(1, int(float64(w)*s)), max(1, int(float64(h)*s))
 }
 
 // look captures window id alone and returns a PNG of at most maxImageBytes.
@@ -86,23 +101,29 @@ func (l *looker) look(ctx context.Context, id uint64) (domain.ToolResult, error)
 	if err := l.c.Capture(ctx, t, &l.frame); err != nil {
 		return domain.ToolResult{}, captureError(ctx, err)
 	}
-	if l.frame.Width <= 0 || l.frame.Height <= 0 {
+	fw, fh := l.frame.Width, l.frame.Height
+	if fw <= 0 || fh <= 0 {
 		return domain.ToolResult{}, fmt.Errorf("%w: empty window image", domain.ErrActionFailed)
 	}
-	for factor := startFactor(l.frame.Width, l.frame.Height); ; factor *= 2 {
-		w, h := ceilDiv(l.frame.Width, factor), ceilDiv(l.frame.Height, factor)
-		l.scaleFrame(factor, w, h)
+	w, h := targetSize(fw, fh)
+	for {
+		l.scaleFrame(w, h)
 		l.buf.Reset()
 		if err := l.enc.Encode(&l.buf, &l.img); err != nil {
 			return domain.ToolResult{}, fmt.Errorf("%w: encode window image: %v", domain.ErrActionFailed, err)
 		}
 		if l.buf.Len() <= maxImageBytes || (w == 1 && h == 1) {
-			l.sizes[id] = lookSize{frameW: l.frame.Width, frameH: l.frame.Height, factor: factor}
+			l.sizes[id] = lookSize{frameW: fw, frameH: fh, imageW: w, imageH: h}
 			return domain.ToolResult{
 				Text:  fmt.Sprintf("image of window %d attached (%dx%d px)", id, w, h),
 				Image: bytes.Clone(l.buf.Bytes()),
 			}, nil
 		}
+		nw, nh := scaledSize(w, h, shrinkStep)
+		if nw == w && nh == h { // tiny images: make progress towards 1x1
+			nw, nh = max(1, w-1), max(1, h-1)
+		}
+		w, h = nw, nh
 	}
 }
 
@@ -134,11 +155,40 @@ func captureError(ctx context.Context, err error) error {
 	}
 }
 
-func ceilDiv(a, b int) int { return (a + b - 1) / b }
+// set computes the area-average weights that shrink src pixels
+// to dst pixels (dst <= src) along one axis. Output pixel i covers source
+// interval [i·src/dst, (i+1)·src/dst); each source pixel weighs the length
+// of its overlap with it, normalized so the weights of one output pixel sum
+// to 1.
+func (r *resampleAxis) set(src, dst int) {
+	r.spans = r.spans[:0]
+	r.weights = r.weights[:0]
+	ratio := float64(src) / float64(dst)
+	for i := range dst {
+		a, b := float64(i)*ratio, min(float64(i+1)*ratio, float64(src))
+		lo, hi := int(a), min(int(math.Ceil(b)), src)
+		off := len(r.weights)
+		for j := lo; j < hi; j++ {
+			r.weights = append(r.weights, float32((min(float64(j+1), b)-max(float64(j), a))/ratio))
+		}
+		r.spans = append(r.spans, resampleSpan{lo: lo, off: off, n: hi - lo})
+	}
+}
 
-// scaleFrame writes the frame into l.img, averaging factor×factor blocks.
+// resampleAxis holds one axis's area-average weights, reused across looks.
+type resampleAxis struct {
+	spans   []resampleSpan
+	weights []float32
+}
+
+// resampleSpan is the source pixels lo..lo+n-1 of one output pixel, weighted
+// by weights[off:off+n].
+type resampleSpan struct{ lo, off, n int }
+
+// scaleFrame writes the frame into l.img resized to w×h (at most the frame
+// size) by area averaging, which handles any ratio without aliasing.
 // The frame is little-endian argb8888 or xrgb8888 (bytes B, G, R, A).
-func (l *looker) scaleFrame(factor, w, h int) {
+func (l *looker) scaleFrame(w, h int) {
 	n := w * h * 4
 	if cap(l.img.Pix) < n {
 		l.img.Pix = make([]byte, n)
@@ -146,33 +196,51 @@ func (l *looker) scaleFrame(factor, w, h int) {
 	l.img.Pix, l.img.Stride, l.img.Rect = l.img.Pix[:n], w*4, image.Rect(0, 0, w, h)
 	f := &l.frame
 	opaque := f.Format == 1 // WL_SHM_FORMAT_XRGB8888
-	for y := range h {
-		y1 := min((y+1)*factor, f.Height)
-		for x := range w {
-			x1 := min((x+1)*factor, f.Width)
-			var r, g, b, a, count int
-			for sy := y * factor; sy < y1; sy++ {
-				row := f.Pix[sy*f.Stride:]
-				for sx := x * factor; sx < x1; sx++ {
-					px := row[sx*4 : sx*4+4]
-					b += int(px[0])
-					g += int(px[1])
-					r += int(px[2])
-					if opaque {
-						a += 0xff
-					} else {
-						a += int(px[3])
+	l.xs.set(f.Width, w)
+	l.ys.set(f.Height, h)
+	if cap(l.acc) < w*4 {
+		l.acc = make([]float32, w*4)
+	}
+	acc := l.acc[:w*4]
+	for y, ys := range l.ys.spans {
+		clear(acc)
+		for k := range ys.n {
+			wy := l.ys.weights[ys.off+k]
+			row := f.Pix[(ys.lo+k)*f.Stride:]
+			for x, xs := range l.xs.spans {
+				var r, g, b, a float32
+				for j := range xs.n {
+					wx := l.xs.weights[xs.off+j]
+					px := row[(xs.lo+j)*4 : (xs.lo+j)*4+4]
+					b += wx * float32(px[0])
+					g += wx * float32(px[1])
+					r += wx * float32(px[2])
+					if !opaque {
+						a += wx * float32(px[3])
 					}
-					count++
 				}
+				o := acc[x*4 : x*4+4]
+				o[0] += wy * r
+				o[1] += wy * g
+				o[2] += wy * b
+				o[3] += wy * a
 			}
-			o := y*l.img.Stride + x*4
-			l.img.Pix[o] = byte(r / count)
-			l.img.Pix[o+1] = byte(g / count)
-			l.img.Pix[o+2] = byte(b / count)
-			l.img.Pix[o+3] = byte(a / count)
+		}
+		out := l.img.Pix[y*l.img.Stride : y*l.img.Stride+w*4]
+		for i, v := range acc {
+			out[i] = channel(v)
+		}
+		if opaque {
+			for i := 3; i < len(out); i += 4 {
+				out[i] = 0xff
+			}
 		}
 	}
+}
+
+// channel rounds an averaged channel value to a byte.
+func channel(v float32) byte {
+	return byte(min(max(v+0.5, 0), 255))
 }
 
 // area maps an area of the last image of window id to output-local logical
@@ -191,14 +259,15 @@ func (l *looker) area(id uint64, a, rect domain.Rect, scale float64) (domain.Rec
 }
 
 // mapArea applies logical = rect.origin + inset + px/scale with
-// inset = (rect.size − frame.size/scale)/2 per axis, px in frame pixels.
+// inset = (rect.size − frame.size/scale)/2 per axis, px in frame pixels:
+// px = image px × frame.size/image.size.
 func mapArea(a domain.Rect, s lookSize, rect domain.Rect, scale float64) (domain.Rect, bool) {
 	if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
 		scale = 1
 	}
-	f := float64(s.factor)
-	axis := func(origin, size, frame, start, length int) (int, int, bool) {
+	axis := func(origin, size, frame, img, start, length int) (int, int, bool) {
 		inset := (float64(size) - float64(frame)/scale) / 2
+		f := float64(frame) / float64(max(img, 1)) // frame pixels per image pixel
 		lo := float64(origin) + inset + float64(start)*f/scale
 		hi := float64(origin) + inset + float64(start+length)*f/scale
 		lo = max(lo, float64(origin))
@@ -206,8 +275,8 @@ func mapArea(a domain.Rect, s lookSize, rect domain.Rect, scale float64) (domain
 		a, b := int(math.Floor(lo)), int(math.Ceil(hi))
 		return a, b - a, b > a
 	}
-	x, w, okX := axis(rect.X, rect.W, s.frameW, a.X, a.W)
-	y, h, okY := axis(rect.Y, rect.H, s.frameH, a.Y, a.H)
+	x, w, okX := axis(rect.X, rect.W, s.frameW, s.imageW, a.X, a.W)
+	y, h, okY := axis(rect.Y, rect.H, s.frameH, s.imageH, a.Y, a.H)
 	if !okX || !okY {
 		return domain.Rect{}, false
 	}

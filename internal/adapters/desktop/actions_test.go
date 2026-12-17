@@ -354,24 +354,27 @@ func TestHighlightArea(t *testing.T) {
 	f.x.log = zerowrap.New(zerowrap.Config{Level: "debug", Format: "json", Output: &logs})
 
 	// Window 10 is 1024x1152 logical on DP-1 (scale 1.25): a 1270x1430 buffer
-	// shows 1016x1144, inset (4, 4). Its raw size starts look at factor 2, so
-	// the image is 635x715 and one image pixel is 1.6 logical pixels.
+	// shows 1016x1144, inset (4, 4). Its 1.82 MP exceed the pixel budget, so
+	// the image is 1010x1137: ratios 1270/1010 and 1430/1137 frame pixels,
+	// about 1.0059 and 1.0062 logical pixels per image pixel.
 	c.EXPECT().Toplevels(mock.Anything).Return([]capture.Toplevel{{ID: 1, Identifier: "neferwl-10-1"}}, nil).Once()
 	c.EXPECT().Capture(mock.Anything, mock.Anything, mock.Anything).
 		Run(fill(1270, 1430, func(int, int) [4]byte { return [4]byte{} })).Return(nil).Once()
 	res, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolLook, Window: 10})
 	require.NoError(t, err)
-	require.Equal(t, "image of window 10 attached (635x715 px)", res.Text)
+	require.Equal(t, "image of window 10 attached (1010x1137 px)", res.Text)
 
-	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", Rect: domain.Rect{X: 204, Y: 404, W: 400, H: 80}}).Return(nil).Once()
+	// x: 4 + 125·1270/1010/1.25 = 129.74 .. 4 + 375·1270/1010/1.25 = 381.23 → 129, 253 wide;
+	// y: 4 + 250·1430/1137/1.25 = 255.54 .. 4 + 300·1430/1137/1.25 = 305.85 → 255, 51 high.
+	f.h.EXPECT().Show(mock.Anything, domain.Highlight{Output: "DP-1", Rect: domain.Rect{X: 129, Y: 255, W: 253, H: 51}}).Return(nil).Once()
 	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10, Area: area})
 	require.NoError(t, err)
 
 	// Debug logs show the mapping inputs and the rectangle sent, never the image.
 	require.Contains(t, logs.String(), `{"level":"debug","window":10,"output":"DP-1","scale":1.25,"window_rect":"`)
-	require.Contains(t, logs.String(), `"frame":"1270x1430","factor":2,"image":"635x715","image_bytes":`)
+	require.Contains(t, logs.String(), `"frame":"1270x1430","image":"1010x1137","ratio":1.2574257425742574,"image_bytes":`)
 	require.Contains(t, logs.String(), `"message":"desktop look"`)
-	require.Contains(t, logs.String(), `"rect":"204,404 400x80","area":"125,250 250x50","frame":"1270x1430","factor":2,`)
+	require.Contains(t, logs.String(), `"rect":"129,255 253x51","area":"125,250 250x50","frame":"1270x1430","image":"1010x1137","ratio":1.2574257425742574`)
 	require.Contains(t, logs.String(), `"message":"desktop highlight"`)
 	require.NotContains(t, logs.String(), "PNG")
 }

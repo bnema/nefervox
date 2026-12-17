@@ -261,7 +261,8 @@ func (x *executor) highlight(ctx context.Context, a domain.Action) (domain.ToolR
 			Str("window_rect", rectText(winRect)).Str("rect", rectText(rect))
 		if a.Area != nil {
 			s := x.looker.sizes[a.Window]
-			ev = ev.Str("area", rectText(*a.Area)).Str("frame", sizeText(s.frameW, s.frameH)).Int("factor", s.factor)
+			ev = ev.Str("area", rectText(*a.Area)).Str("frame", sizeText(s.frameW, s.frameH)).
+				Str("image", sizeText(s.imageW, s.imageH)).Float64("ratio", s.ratio())
 		}
 		ev.Msg("desktop highlight")
 	}
@@ -297,8 +298,8 @@ func (x *executor) look(ctx context.Context, a domain.Action) (domain.ToolResult
 		s := x.looker.sizes[a.Window]
 		output, rect, _ := windowRect(st, a.Window)
 		ev.Uint64("window", a.Window).Str("output", output).Float64("scale", outputScale(st, output)).
-			Str("window_rect", rectText(rect)).Str("frame", sizeText(s.frameW, s.frameH)).Int("factor", s.factor).
-			Str("image", sizeText(ceilDiv(s.frameW, s.factor), ceilDiv(s.frameH, s.factor))).Int("image_bytes", len(res.Image)).
+			Str("window_rect", rectText(rect)).Str("frame", sizeText(s.frameW, s.frameH)).
+			Str("image", sizeText(s.imageW, s.imageH)).Float64("ratio", s.ratio()).Int("image_bytes", len(res.Image)).
 			Msg("desktop look")
 	}
 	return res, nil
