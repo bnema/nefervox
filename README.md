@@ -13,6 +13,7 @@ Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows t
 nefervox                 # start, or stop and type
 nefervox command         # start a command, or press again (see Commands)
 nefervox agent "TEXT"    # run a typed command in the headless editor
+nefervox agent --desktop "TEXT"  # run a typed command on the desktop
 nefervox cancel          # discard the running dictation or command
 nefervox login [P]       # log in to provider P (default: the configured one)
 nefervox logout P
@@ -49,14 +50,77 @@ summary. Results are saved in `$XDG_STATE_HOME/nefervox/results/` (default
 `~/.local/state/nefervox/results/`) as `document.txt` and, when capture is
 available, `screen.png`.
 
-Desktop commands are not available yet. A dictation shortcut pressed during a
-command, or the command shortcut during a dictation, is ignored. The mode is
-stored in `$XDG_STATE_HOME/nefervox/command-mode` (default
+A dictation shortcut pressed during a command, or the command shortcut during a
+dictation, is ignored. The mode is stored in
+`$XDG_STATE_HOME/nefervox/command-mode` (default
 `~/.local/state/nefervox/command-mode`).
 
-Use `nefervox agent "TEXT"` to run a Headless command directly, without
-recording. It prints one JSON line with `summary` and `artifact` (the result
-directory). Log in to the configured agent provider with `nefervox login <name>`.
+Use `nefervox agent [--desktop] "TEXT"` to run a command directly, without
+recording: Headless by default, Desktop with `--desktop`. It prints one JSON
+line with `summary` and `artifact` (the Headless result directory). Log in to
+the configured agent provider with `nefervox login <name>`.
+
+### Desktop commands
+
+Desktop mode acts on your visible NeferWL desktop (NeferWL v0.20.0 or later)
+through its control socket. It moves and focuses windows and points at things;
+it never clicks, types or moves the pointer.
+
+Setup:
+
+1. Set `control.desktop = on` in the NeferWL config and restart NeferWL.
+2. Allow nefervox in `/etc/neferwl/control-allow`:
+
+   ```text
+   /usr/bin/nefervox read,act
+   ```
+
+3. Optional, for `look`: add `/usr/bin/nefervox` to
+   `/etc/neferwl/capture-allow` (the file replaces NeferWL's built-in list, so
+   keep the entries you need). Without it, commands work from the window list
+   only.
+
+Without the socket or the `read,act` rights, a Desktop command stops before
+any model call and says what is missing.
+
+The agent receives a text list of outputs, shown workspaces and windows (id,
+app ID, output, workspace, visible, focused, floating, fullscreen), never
+window titles. Its tools:
+
+| Tool | Effect |
+|---|---|
+| `move_window` | Move a window to workspace 1–99 or `current` (the focused one) |
+| `focus_window`, `focus_workspace` | Focus a window or a workspace |
+| `toggle_fullscreen`, `toggle_floating` | Toggle a window state |
+| `highlight` | Draw an amber click-through ring around a window, or around an area of its last `look` image |
+| `look` | Capture one window alone and send the image to the model |
+| `close_window` | Close a window, after you confirm |
+| `finish` | End with a one-sentence summary |
+
+The ring stays for `agent.highlight` after the summary.
+
+**Confirmation.** Before `close_window`, the pill shows "Close <app>?" with an
+amber dot. One press of the command shortcut within `agent.confirm-timeout`
+confirms; a timeout or `nefervox cancel` declines, and the agent is told "not
+confirmed". `nefervox agent --desktop` asks on the terminal (`y` confirms) and
+declines when there is no terminal.
+
+**Guard.** The command stops at once, with no further gesture, and clears the
+ring when:
+
+- you use the keyboard, mouse or touchpad after its first gesture (takeover);
+- the desktop locks;
+- the focus moves to a window the agent did not focus;
+- a target window no longer exists;
+- the NeferWL session ends;
+- you run `nefervox cancel` (bind it to a key to stop any command).
+
+**Limits.** A Desktop command uses at most 6 model turns, 16 actions and 3
+`look` images, within `agent.timeout`.
+
+**Security.** Any process of your user can run `nefervox agent --desktop` and,
+through it, use the `read,act` rights granted to nefervox: listing nefervox
+extends those rights to every same-user program.
 
 ### Latency
 
@@ -117,6 +181,9 @@ openai.api-key-env = OPENAI_API_KEY
 # agent.provider = chatgpt   # follows provider for chatgpt/anthropic; otherwise chatgpt
 # agent.model = gpt-5.5      # defaults to gpt-5.5 or claude-sonnet-5-5 by provider
 agent.timeout = 2m            # total agent timeout (10s–10m)
+agent.highlight = 6s          # how long the desktop ring stays after the summary (1s–60s)
+agent.confirm-timeout = 15s   # wait for the command key on a confirmation (5s–2m)
+agent.desktop-session = desktop  # NeferWL session that Desktop commands control
 # recorder = cmd,arg,...      # must write raw s16le mono 24 kHz to stdout
 ```
 
