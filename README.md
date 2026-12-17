@@ -97,13 +97,21 @@ window titles. Its tools:
 | `close_window` | Close a window, after you confirm |
 | `finish` | End with a one-sentence summary |
 
-The ring stays for `agent.highlight` after the summary.
+The ring stays for `agent.highlight` after the summary, and the summary stays
+as long. `nefervox agent --desktop` prints its JSON result, then waits while a
+ring is shown; Ctrl+C ends the wait early.
+
+`look` and `highlight` need nefervox to run on the Wayland display of
+`agent.desktop-session`; on another display they fail and the command goes on
+without them.
 
 **Confirmation.** Before `close_window`, the pill shows "Close <app>?" with an
 amber dot. One press of the command shortcut within `agent.confirm-timeout`
-confirms; a timeout declines, and the agent is told "not confirmed".
-`nefervox cancel` stops the whole command. `nefervox agent --desktop` asks on the terminal (`y` confirms) and
-declines when there is no terminal.
+confirms; presses in the first 200 ms are ignored, so a stray press cannot
+confirm a prompt you have not read. A timeout declines, and the agent is told
+"not confirmed". After one decline, the command closes nothing else.
+`nefervox cancel` stops the whole command. `nefervox agent --desktop` asks on
+the terminal (`y` confirms) and declines when there is no terminal.
 
 **Guard.** The command stops at once, with no further gesture, and clears the
 ring when:
@@ -131,15 +139,15 @@ commands are not affected.
 
 A control round trip takes about 0.02 ms and a 1280×800 screenshot about 24 ms
 in the reference measurements; Headless sessions here are 1024×640. Model
-turns typically dominate at 1–5 s. The session starts while the first turn
-streams, and each validated tool call runs as soon as it is complete. The
+turns typically dominate at 1–5 s. The session opens before the first model
+turn, and each validated tool call runs as soon as it is complete. The
 planner asks the model to check the document text first and use a screenshot
 only when needed. Document contents returned by `read_document` and screenshots
 requested through `look` are sent to the configured model provider.
 
-The command log in `~/.local/state/nefervox/nefervox.log` records `turns`,
-`actions`, `shots`, `open_ms`, `first_action_ms`, `total_ms`, and `err`, not the
-transcript.
+The command log in `~/.local/state/nefervox/nefervox.log` records one
+`agent command` line per command with `mode`, `turns`, `actions`, `shots`,
+`open_ms`, `first_action_ms`, `total_ms`, and `err`, not the transcript.
 
 ## Providers
 
@@ -194,7 +202,7 @@ agent.desktop-session = desktop  # NeferWL session that Desktop commands control
 
 ## Architecture
 
-Hexagonal: `internal/core` runs dictation and headless commands through the interfaces in `internal/ports`; types live in `internal/domain`; `internal/adapters` implement the ports.
+Hexagonal: `internal/core` runs dictation, headless and desktop commands through the interfaces in `internal/ports`; types live in `internal/domain`; `internal/adapters` implement the ports.
 
 Adding a provider: a package under `internal/adapters/stt/` implementing `ports.Transcriber` (multipart APIs reuse `stt/upload`), plus one `stt.Providers` entry giving its transcriber and its `ports.Authenticator` (`credentials/apikey` covers API keys). The ChatGPT and Claude subscription logins and transcribers come from [`bnema.dev/libnefer/ai`](https://bnema.dev/libnefer/ai), adapted to the ports by `internal/adapters/aibridge`.
 
