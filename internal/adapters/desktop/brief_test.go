@@ -41,11 +41,11 @@ Windows (id, app, screen, workspace, state):
 - 12 "foot", DP-1, workspace 1, not on screen
 - 15 "keepassxc", DP-1, workspace 1, not on screen, stashed
 - 22 "signal", DP-1, workspace 2, not on screen
-`, brief(loadState(t)))
+`, brief(loadState(t), ""))
 }
 
 func TestBriefEmpty(t *testing.T) {
-	require.Equal(t, "Desktop state.\nScreens:\nWindows: none\n", brief(control.State{}))
+	require.Equal(t, "Desktop state.\nScreens:\nWindows: none\n", brief(control.State{}, ""))
 }
 
 func TestBriefTruncates(t *testing.T) {
@@ -57,7 +57,7 @@ func TestBriefTruncates(t *testing.T) {
 			ID: uint64(i + 1), AppID: long, Output: "DP-1", Workspace: 1, Visible: i%2 == 0,
 		})
 	}
-	got := brief(st)
+	got := brief(st, "")
 	require.LessOrEqual(t, len(got), maxBriefBytes)
 	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
 	listed := 0

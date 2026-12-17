@@ -136,16 +136,22 @@ func (e Executors) Open(ctx context.Context, vision bool) (_ ports.Executor, err
 	}
 	x := &executor{
 		client: c, log: e.Opts.Log, highlighter: e.Opts.Highlighter, linger: e.Opts.Linger,
-		brief: brief(first.State), guard: startGuard(sub, first),
+		guard: startGuard(sub, first),
 	}
-	if vision && e.Opts.Capture != nil {
+	if x.highlighter != nil || (vision && e.Opts.Capture != nil) {
+		x.displayErr = checkDisplay(dir, sid, e.Opts.Display)
+	}
+	// Images of another display would show the wrong screen: no look.
+	if vision && e.Opts.Capture != nil && x.displayErr == nil {
 		x.looker = newLooker(e.Opts.Capture)
 	}
+	var note string
+	if x.displayErr != nil {
+		note = "highlight is unavailable: nefervox runs on another Wayland display\n"
+	}
+	x.brief = brief(first.State, note)
 	if x.log == nil {
 		x.log = slog.New(slog.DiscardHandler)
-	}
-	if x.highlighter != nil || x.looker != nil {
-		x.displayErr = checkDisplay(dir, sid, e.Opts.Display)
 	}
 	return x, nil
 }
@@ -237,6 +243,10 @@ type executor struct {
 }
 
 func (x *executor) Brief() string { return x.brief }
+
+// Vision is false without a looker: no vision, no capturer or another
+// Wayland display.
+func (x *executor) Vision() bool { return x.looker != nil }
 
 // Pause and Resume let the user answer a confirmation without tripping
 // the guard; see guard.pause.

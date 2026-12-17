@@ -62,6 +62,7 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 			return ws, nil
 		}).Once()
 		ws.EXPECT().Lost().Return(nil).Once()
+		ws.EXPECT().Vision().Return(true).Maybe() // asked only when the planner has vision
 		ws.EXPECT().Brief().Return("editor brief").Once()
 		planner.EXPECT().Begin(planMatches(transcript, "editor brief", false, set)).RunAndReturn(func(domain.PlanRequest) ports.PlanConversation {
 			sequence = append(sequence, "begin")
@@ -158,6 +159,7 @@ func (f *agentFixture) ready() {
 
 func (f *agentFixture) begin() {
 	f.ws.EXPECT().Lost().Return(f.lost).Once()
+	f.ws.EXPECT().Vision().Return(true).Maybe()
 	f.ws.EXPECT().Brief().Return("brief").Once()
 	f.planner.EXPECT().Begin(planMatches("request", "brief", true, f.set)).Return(f.conv).Once()
 }
@@ -616,4 +618,29 @@ func TestAgentExecutorLossCancelsActiveTurn(t *testing.T) {
 		require.ErrorIs(t, err, domain.ErrUserTakeover)
 		require.Empty(t, got)
 	})
+}
+
+// An executor that cannot return images withholds look even when the
+// planner supports them.
+func TestAgentExecutorWithholdsVision(t *testing.T) {
+	f := newAgentFixture(t)
+	f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+	f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
+	f.preflight() // the planner reports vision
+	f.workspaces.EXPECT().Open(mock.Anything, true).Return(f.ws, nil).Once()
+	f.ws.EXPECT().Close().Return(nil).Once()
+	f.ws.EXPECT().Lost().Return(nil).Once()
+	f.ws.EXPECT().Vision().Return(false).Once()
+	f.ws.EXPECT().Brief().Return("brief").Once()
+	f.planner.EXPECT().Begin(planMatches("request", "brief", false, f.set)).Return(f.conv).Once()
+	f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+		got := act(domain.ToolCall{ID: "look", Name: "look", Args: []byte(`{"window":1}`)})
+		require.Equal(t, domain.ToolResult{CallID: "look", Text: domain.ErrBadToolCall.Error(), IsError: true}, got)
+		require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+		return 2, nil
+	})
+	f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+	got, err := f.submit(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "done", got.Summary)
 }

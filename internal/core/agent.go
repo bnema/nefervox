@@ -123,6 +123,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	if err := runError(); err != nil {
 		return domain.CommandResult{}, err
 	}
+	vision = vision && ws.Vision()
 	conv := a.Planner.Begin(domain.PlanRequest{Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools})
 	var finished, declined bool
 	var summary string

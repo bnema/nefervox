@@ -143,6 +143,9 @@ type Executors interface {
 // Executor runs actions for one command.
 type Executor interface {
 	Brief() string
+	// Vision reports whether Run can return images. false withholds look
+	// even when the planner supports images.
+	Vision() bool
 	// Run may return tool errors wrapping domain.ErrActionFailed or
 	// domain.ErrActionUncertain; other errors abort the command.
 	Run(ctx context.Context, a domain.Action) (domain.ToolResult, error)

@@ -109,9 +109,10 @@ func TestOpenCanceled(t *testing.T) {
 
 func TestOpenAndClose(t *testing.T) {
 	srv := newServer(t, fullCaps, []string{"state", "locked", "end", "input"}, "open.jsonl")
+	writeMeta(t, srv, `{"id":"desktop","wayland":"wayland-1"}`)
 	h := portsmocks.NewMockHighlighter(t)
 	h.EXPECT().Clear().Return(nil).Once()
-	e := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Highlighter: h}}
+	e := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Display: "wayland-1", Highlighter: h}}
 
 	x, err := e.Open(context.Background(), false)
 	require.NoError(t, err)
@@ -119,7 +120,7 @@ func TestOpenAndClose(t *testing.T) {
 	require.NoError(t, err)
 	var st control.State
 	require.NoError(t, st.UnmarshalJSON(b))
-	require.Equal(t, brief(st), x.Brief())
+	require.Equal(t, brief(st, ""), x.Brief())
 	require.NotEmpty(t, x.Brief())
 	require.Equal(t, []string{control.OpHello, control.OpSubscribe}, ops(srv))
 	require.NotNil(t, x.Lost())
@@ -194,23 +195,65 @@ func TestCheckDisplay(t *testing.T) {
 	}
 }
 
-// On another display, highlight and look fail as tool errors before any
-// drawing or capture; the command goes on.
-func TestOpenRefusesHighlightAndLookOnAnotherDisplay(t *testing.T) {
-	srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
-	writeMeta(t, srv, `{"id":"desktop","wayland":"wayland-1"}`)
-	h := portsmocks.NewMockHighlighter(t) // no Show
-	h.EXPECT().Clear().Return(nil).Once()
-	capturer := desktopmocks.NewMockCapturer(t) // no capture
-	e := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Display: "wayland-2", Highlighter: h, Capture: capturer}}
-	x, err := e.Open(context.Background(), true)
-	require.NoError(t, err)
-	st := loadState(t)
-	id := st.Windows[0].ID
-	for _, tool := range []domain.ToolName{domain.ToolHighlight, domain.ToolLook} {
-		_, err = x.Run(context.Background(), domain.Action{Tool: tool, Window: id})
-		require.ErrorIs(t, err, domain.ErrActionFailed, "%s", tool)
-		require.ErrorContains(t, err, "Wayland display")
+// On another display, look is withheld (no vision), the brief says that
+// highlight is unavailable, and highlight fails as a tool error before any
+// drawing; the command goes on. On the session's display both work.
+func TestOpenOnAnotherDisplay(t *testing.T) {
+	const note = "highlight is unavailable: nefervox runs on another Wayland display\n"
+	for _, tc := range []struct {
+		name    string
+		display string
+		same    bool
+	}{
+		{"same display", "wayland-1", true},
+		{"other display", "wayland-2", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
+			writeMeta(t, srv, `{"id":"desktop","wayland":"wayland-1"}`)
+			h := portsmocks.NewMockHighlighter(t) // no Show on another display
+			h.EXPECT().Clear().Return(nil).Once()
+			capturer := desktopmocks.NewMockCapturer(t) // never captures here
+			e := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Display: tc.display, Highlighter: h, Capture: capturer}}
+			x, err := e.Open(context.Background(), true)
+			require.NoError(t, err)
+			st := loadState(t)
+			require.Equal(t, tc.same, x.Vision())
+			if tc.same {
+				require.Equal(t, brief(st, ""), x.Brief())
+				require.NotContains(t, x.Brief(), "unavailable")
+			} else {
+				require.Equal(t, brief(st, note), x.Brief())
+				require.True(t, strings.HasPrefix(x.Brief(), "Desktop state.\n"+note))
+				_, err = x.Run(context.Background(), domain.Action{Tool: domain.ToolHighlight, Window: st.Windows[0].ID})
+				require.ErrorIs(t, err, domain.ErrActionFailed)
+				require.ErrorContains(t, err, "Wayland display")
+			}
+			require.NoError(t, x.Close())
+		})
 	}
-	require.NoError(t, x.Close())
+}
+
+// Without vision or a capturer there is no look, whatever the display.
+func TestOpenWithoutVision(t *testing.T) {
+	for name, tc := range map[string]struct {
+		vision  bool
+		capture bool
+	}{
+		"no vision":   {false, true},
+		"no capturer": {true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
+			writeMeta(t, srv, `{"id":"desktop","wayland":"wayland-1"}`)
+			opts := Options{RuntimeDir: srv.RuntimeDir(), Display: "wayland-1"}
+			if tc.capture {
+				opts.Capture = desktopmocks.NewMockCapturer(t)
+			}
+			x, err := Executors{Opts: opts}.Open(context.Background(), tc.vision)
+			require.NoError(t, err)
+			require.False(t, x.Vision())
+			require.NoError(t, x.Close())
+		})
+	}
 }

@@ -102,8 +102,8 @@ as long. `nefervox agent --desktop` prints its JSON result, then waits while a
 ring is shown; Ctrl+C ends the wait early.
 
 `look` and `highlight` need nefervox to run on the Wayland display of
-`agent.desktop-session`; on another display they fail and the command goes on
-without them.
+`agent.desktop-session`. On another display the agent gets no `look` and is
+told that highlight is unavailable; the command goes on without them.
 
 **Confirmation.** Before `close_window`, the pill shows "Close <app>?" with an
 amber dot. One press of the command shortcut within `agent.confirm-timeout`

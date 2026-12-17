@@ -34,6 +34,9 @@ func (executor) Brief() string {
 	return "Workspace: an empty text document is open in an editor, cursor at the start, in insert mode."
 }
 
+// Vision is true: the editor screenshot needs no extra rights.
+func (executor) Vision() bool { return true }
+
 func (executor) Prompt(domain.Action) string { return "" }
 func (executor) Lost() <-chan struct{}       { return nil }
 func (executor) LossErr() error              { return nil }

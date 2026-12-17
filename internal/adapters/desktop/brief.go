@@ -19,12 +19,14 @@ const maxBriefBytes = 4 << 10
 const maxAppIDRunes = 48
 
 // brief describes the outputs, their shown workspaces and the windows in at
-// most maxBriefBytes. Windows on screen come first; the ones that do not fit
-// are counted in a final "+N more" line.
-func brief(st control.State) string {
+// most maxBriefBytes, after an optional note line. Windows on screen come
+// first; the ones that do not fit are counted in a final "+N more" line.
+func brief(st control.State, note string) string {
 	var b strings.Builder
 	b.Grow(1024)
-	b.WriteString("Desktop state.\nScreens:\n")
+	b.WriteString("Desktop state.\n")
+	b.WriteString(note) // counts against the size limit below
+	b.WriteString("Screens:\n")
 	for _, o := range st.Outputs {
 		line := outputLine(st, o)
 		if b.Len()+len(line) > maxBriefBytes/2 {
