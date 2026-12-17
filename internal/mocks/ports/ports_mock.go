@@ -3014,6 +3014,50 @@ func (_c *MockExecutor_Keep_Call) RunAndReturn(run func(ctx context.Context) (st
 	return _c
 }
 
+// LossErr provides a mock function for the type MockExecutor
+func (_mock *MockExecutor) LossErr() error {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for LossErr")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func() error); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockExecutor_LossErr_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LossErr'
+type MockExecutor_LossErr_Call struct {
+	*mock.Call
+}
+
+// LossErr is a helper method to define mock.On call
+func (_e *MockExecutor_Expecter) LossErr() *MockExecutor_LossErr_Call {
+	return &MockExecutor_LossErr_Call{Call: _e.mock.On("LossErr")}
+}
+
+func (_c *MockExecutor_LossErr_Call) Run(run func()) *MockExecutor_LossErr_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockExecutor_LossErr_Call) Return(err error) *MockExecutor_LossErr_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockExecutor_LossErr_Call) RunAndReturn(run func() error) *MockExecutor_LossErr_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Lost provides a mock function for the type MockExecutor
 func (_mock *MockExecutor) Lost() <-chan struct{} {
 	ret := _mock.Called()

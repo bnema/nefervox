@@ -36,6 +36,7 @@ func (executor) Brief() string {
 
 func (executor) Prompt(domain.Action) string { return "" }
 func (executor) Lost() <-chan struct{}       { return nil }
+func (executor) LossErr() error              { return nil }
 
 func (e executor) Keep(ctx context.Context) (string, error) { return e.ws.Keep(ctx) }
 func (e executor) Close() error                             { return e.ws.Close() }
@@ -54,6 +55,8 @@ func (e executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult, 
 		obs, err = e.ws.Type(ctx, a.Text)
 	case domain.ToolPressKey:
 		obs, err = e.ws.Key(ctx, a.Key)
+	default:
+		return domain.ToolResult{}, fmt.Errorf("%w: unsupported editor tool", domain.ErrActionFailed)
 	}
 	if err != nil {
 		return domain.ToolResult{}, err

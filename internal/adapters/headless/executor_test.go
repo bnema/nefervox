@@ -62,3 +62,13 @@ func TestExecutorRunLostFocus(t *testing.T) {
 		require.Empty(t, got)
 	}
 }
+
+func TestExecutorRejectsUnsupportedTool(t *testing.T) {
+	e := executor{}
+	got, err := e.Run(t.Context(), domain.Action{Tool: domain.ToolCloseWindow})
+	require.ErrorIs(t, err, domain.ErrActionFailed)
+	require.ErrorContains(t, err, "unsupported editor tool")
+	require.Empty(t, got)
+	require.Nil(t, e.Lost())
+	require.NoError(t, e.LossErr())
+}

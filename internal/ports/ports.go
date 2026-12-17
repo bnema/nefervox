@@ -168,6 +168,8 @@ type Executor interface {
 	Prompt(a domain.Action) string
 	// Lost closes when the guard trips. A nil channel never signals loss.
 	Lost() <-chan struct{}
+	// LossErr returns the guard error after Lost closes, or nil before.
+	LossErr() error
 	// Keep preserves the successful result and returns its artifact path, if any.
 	Keep(ctx context.Context) (string, error)
 	// Close is idempotent and clears the highlight unless Keep succeeded.
