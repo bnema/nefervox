@@ -2556,6 +2556,39 @@ func (_c *MockExecutor_Lost_Call) RunAndReturn(run func() <-chan struct{}) *Mock
 	return _c
 }
 
+// Pause provides a mock function for the type MockExecutor
+func (_mock *MockExecutor) Pause() {
+	_mock.Called()
+	return
+}
+
+// MockExecutor_Pause_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Pause'
+type MockExecutor_Pause_Call struct {
+	*mock.Call
+}
+
+// Pause is a helper method to define mock.On call
+func (_e *MockExecutor_Expecter) Pause() *MockExecutor_Pause_Call {
+	return &MockExecutor_Pause_Call{Call: _e.mock.On("Pause")}
+}
+
+func (_c *MockExecutor_Pause_Call) Run(run func()) *MockExecutor_Pause_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockExecutor_Pause_Call) Return() *MockExecutor_Pause_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockExecutor_Pause_Call) RunAndReturn(run func()) *MockExecutor_Pause_Call {
+	_c.Run(run)
+	return _c
+}
+
 // Prompt provides a mock function for the type MockExecutor
 func (_mock *MockExecutor) Prompt(a domain.Action) string {
 	ret := _mock.Called(a)
@@ -2604,6 +2637,39 @@ func (_c *MockExecutor_Prompt_Call) Return(s string) *MockExecutor_Prompt_Call {
 
 func (_c *MockExecutor_Prompt_Call) RunAndReturn(run func(a domain.Action) string) *MockExecutor_Prompt_Call {
 	_c.Call.Return(run)
+	return _c
+}
+
+// Resume provides a mock function for the type MockExecutor
+func (_mock *MockExecutor) Resume() {
+	_mock.Called()
+	return
+}
+
+// MockExecutor_Resume_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Resume'
+type MockExecutor_Resume_Call struct {
+	*mock.Call
+}
+
+// Resume is a helper method to define mock.On call
+func (_e *MockExecutor_Expecter) Resume() *MockExecutor_Resume_Call {
+	return &MockExecutor_Resume_Call{Call: _e.mock.On("Resume")}
+}
+
+func (_c *MockExecutor_Resume_Call) Run(run func()) *MockExecutor_Resume_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockExecutor_Resume_Call) Return() *MockExecutor_Resume_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockExecutor_Resume_Call) RunAndReturn(run func()) *MockExecutor_Resume_Call {
+	_c.Run(run)
 	return _c
 }
 

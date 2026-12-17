@@ -170,7 +170,12 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				if a.Confirm == nil {
 					return fail(domain.ErrDeclined.Error())
 				}
-				ok, err := a.Confirm.Confirm(turnCtx, ws.Prompt(action))
+				prompt := ws.Prompt(action)
+				// The confirming key press is user input: the guard must not
+				// take it for a takeover.
+				ws.Pause()
+				ok, err := a.Confirm.Confirm(turnCtx, prompt)
+				ws.Resume()
 				if ctxErr := runError(); ctxErr != nil {
 					return abort(ctxErr)
 				}

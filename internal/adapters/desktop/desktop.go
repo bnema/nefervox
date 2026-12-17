@@ -200,6 +200,9 @@ func (x *executor) Run(context.Context, domain.Action) (domain.ToolResult, error
 
 func (x *executor) Prompt(domain.Action) string { return "" }
 
+func (x *executor) Pause()  {}
+func (x *executor) Resume() {}
+
 func (x *executor) Lost() <-chan struct{} { return x.lost }
 
 func (x *executor) LossErr() error {

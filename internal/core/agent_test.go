@@ -518,9 +518,11 @@ func TestAgentConfirmation(t *testing.T) {
 				c := portsmocks.NewMockConfirmer(t)
 				f.a.Confirm = c
 				f.ws.EXPECT().Prompt(action).Return("Close editor?").Once()
-				confirmed := c.EXPECT().Confirm(mock.Anything, "Close editor?").Return(tc.accepted, nil).Once()
+				paused := f.ws.EXPECT().Pause().Return().Once()
+				confirmed := c.EXPECT().Confirm(mock.Anything, "Close editor?").Return(tc.accepted, nil).Once().NotBefore(paused)
+				resumed := f.ws.EXPECT().Resume().Return().Once().NotBefore(confirmed)
 				if tc.accepted {
-					f.ws.EXPECT().Run(mock.Anything, action).Return(domain.ToolResult{Text: "closed"}, nil).Once().NotBefore(confirmed)
+					f.ws.EXPECT().Run(mock.Anything, action).Return(domain.ToolResult{Text: "closed"}, nil).Once().NotBefore(resumed)
 				}
 			}
 			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
