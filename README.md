@@ -94,7 +94,7 @@ window titles. Its tools:
 | `move_window` | Move a window to workspace 1–99 or `current` (the focused one) |
 | `focus_window`, `focus_workspace` | Focus a window or a workspace |
 | `toggle_fullscreen`, `toggle_floating` | Toggle a window state |
-| `highlight` | Draw an amber click-through ring around a window, or around an area of its last `look` image |
+| `highlight` | Draw an amber click-through ring around a window, or around an area of its last `look` image; an optional label shows in a callout outside the ring, pointing at it |
 | `look` | Capture one window alone and send the image to the model |
 | `close_window` | Close a window, after you confirm |
 | `finish` | End with a one-sentence summary |
