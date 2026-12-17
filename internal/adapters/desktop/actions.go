@@ -262,7 +262,7 @@ func (x *executor) highlight(ctx context.Context, a domain.Action) (domain.ToolR
 		if a.Area != nil {
 			s := x.looker.sizes[a.Window]
 			ev = ev.Str("area", rectText(*a.Area)).Str("frame", sizeText(s.frameW, s.frameH)).
-				Str("image", sizeText(s.imageW, s.imageH)).Float64("ratio", s.ratio())
+				Str("image", sizeText(s.imageW, s.imageH))
 		}
 		ev.Msg("desktop highlight")
 	}
@@ -299,7 +299,7 @@ func (x *executor) look(ctx context.Context, a domain.Action) (domain.ToolResult
 		output, rect, _ := windowRect(st, a.Window)
 		ev.Uint64("window", a.Window).Str("output", output).Float64("scale", outputScale(st, output)).
 			Str("window_rect", rectText(rect)).Str("frame", sizeText(s.frameW, s.frameH)).
-			Str("image", sizeText(s.imageW, s.imageH)).Float64("ratio", s.ratio()).Int("image_bytes", len(res.Image)).
+			Str("image", sizeText(s.imageW, s.imageH)).Int("image_bytes", len(res.Image)).
 			Msg("desktop look")
 	}
 	return res, nil

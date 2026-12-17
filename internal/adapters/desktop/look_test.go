@@ -19,15 +19,35 @@ import (
 
 const formatXRGB8888 = 1
 
-func fill(w, h int, pixel func(x, y int) [4]byte) func(context.Context, capture.Toplevel, *capture.Frame) {
+// fill captures a w×h xrgb frame whose rows all repeat pixel(x).
+func fill(w, h int, pixel func(x int) [4]byte) func(context.Context, capture.Toplevel, *capture.Frame) {
 	return func(_ context.Context, _ capture.Toplevel, f *capture.Frame) {
 		f.Resize(w, h, w*4, formatXRGB8888)
-		for y := range h {
-			for x := range w {
-				p := pixel(x, y)
-				copy(f.Pix[y*f.Stride+x*4:], p[:])
-			}
+		row := f.Pix[:w*4]
+		for x := range w {
+			p := pixel(x)
+			copy(row[x*4:], p[:])
 		}
+		for y := 1; y < h; y++ {
+			copy(f.Pix[y*f.Stride:], row)
+		}
+	}
+}
+
+// releaseFrame drops l's frame pixels when the test ends, before the mock
+// capturer's AssertExpectations formats the recorded *capture.Frame
+// argument: printing megabytes of pixels dominates the test time.
+// Cleanups run last-registered first, so call it after creating the mock.
+func releaseFrame(t *testing.T, l *looker) {
+	t.Cleanup(func() { l.frame = capture.Frame{} })
+}
+
+// fillNoise captures a w×h xrgb frame of seeded random bytes, which PNG
+// barely compresses.
+func fillNoise(w, h int) func(context.Context, capture.Toplevel, *capture.Frame) {
+	return func(_ context.Context, _ capture.Toplevel, f *capture.Frame) {
+		f.Resize(w, h, w*4, formatXRGB8888)
+		_, _ = rand.NewChaCha8([32]byte{1, 2}).Read(f.Pix)
 	}
 }
 
@@ -41,7 +61,7 @@ func TestLookMatchesWindowID(t *testing.T) {
 	}
 	c.EXPECT().Toplevels(mock.Anything).Return(tops, nil).Once()
 	c.EXPECT().Capture(mock.Anything, tops[3], mock.Anything).
-		Run(fill(4, 2, func(x, _ int) [4]byte { return [4]byte{0x10, 0x20, byte(0x30 + x), 0} })).
+		Run(fill(4, 2, func(x int) [4]byte { return [4]byte{0x10, 0x20, byte(0x30 + x), 0} })).
 		Return(nil).Once()
 
 	res, err := newLooker(c).look(context.Background(), 3)
@@ -101,20 +121,19 @@ func TestLookImageSize(t *testing.T) {
 		wantW, wantH   int
 	}{
 		// The window of the field report, once sent as 634x532: the pixel
-		// budget binds.
+		// budget binds. TestTargetSize covers other shapes.
 		{"large window", 2535, 2128, 1170, 982},
-		// Ultrawide: the long edge binds.
-		{"ultrawide", 5120, 2160, 1568, 661},
 		{"small window at full size", 800, 600, 800, 600},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := desktopmocks.NewMockCapturer(t)
 			c.EXPECT().Toplevels(mock.Anything).Return([]capture.Toplevel{{ID: 1, Identifier: "neferwl-9-1"}}, nil).Once()
 			c.EXPECT().Capture(mock.Anything, mock.Anything, mock.Anything).
-				Run(fill(tc.frameW, tc.frameH, func(x, y int) [4]byte { return [4]byte{byte(x / 8), byte(y / 8), 0x40, 0} })).
+				Run(fill(tc.frameW, tc.frameH, func(x int) [4]byte { return [4]byte{byte(x / 8), byte(x), 0x40, 0} })).
 				Return(nil).Once()
 
 			l := newLooker(c)
+			releaseFrame(t, l)
 			res, err := l.look(context.Background(), 9)
 			require.NoError(t, err)
 			require.LessOrEqual(t, len(res.Image), maxImageBytes)
@@ -130,29 +149,41 @@ func TestLookImageSize(t *testing.T) {
 }
 
 func TestLookShrinksLargePNGs(t *testing.T) {
-	// Noise barely compresses: 1000x800 raw is 3.2 MB, so the PNG must
-	// shrink below the pixel limits until it fits maxImageBytes.
-	rng := rand.New(rand.NewPCG(1, 2))
+	// Noise barely compresses (about 3 bytes per opaque pixel): 700x600 is
+	// within the pixel limits but its PNG is over 1.2 MB, so look must
+	// shrink until it fits maxImageBytes.
+	const fw, fh = 700, 600
 	c := desktopmocks.NewMockCapturer(t)
 	c.EXPECT().Toplevels(mock.Anything).Return([]capture.Toplevel{{ID: 1, Identifier: "neferwl-9-1"}}, nil).Once()
-	c.EXPECT().Capture(mock.Anything, mock.Anything, mock.Anything).
-		Run(fill(1000, 800, func(int, int) [4]byte {
-			v := rng.Uint32()
-			return [4]byte{byte(v), byte(v >> 8), byte(v >> 16), 0}
-		})).
-		Return(nil).Once()
+	c.EXPECT().Capture(mock.Anything, mock.Anything, mock.Anything).Run(fillNoise(fw, fh)).Return(nil).Once()
 
 	l := newLooker(c)
+	releaseFrame(t, l)
 	res, err := l.look(context.Background(), 9)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(res.Image), maxImageBytes)
-	cfg, err := png.DecodeConfig(bytes.NewReader(res.Image))
-	require.NoError(t, err)
-	require.Less(t, cfg.Width, 1000)
-	// Not shrunk more than needed: the previous step, about 1/shrinkStep
-	// larger per side, held more than maxImageBytes of noise (3 bytes/pixel).
-	require.Greater(t, int(float64(cfg.Width)/shrinkStep)*int(float64(cfg.Height)/shrinkStep)*3, maxImageBytes)
-	require.Equal(t, lookSize{frameW: 1000, frameH: 800, imageW: cfg.Width, imageH: cfg.Height}, l.sizes[9])
+
+	// Replay the step sequence on the same frame: targetSize, then
+	// shrinkStep until the PNG fits.
+	ref := newLooker(nil)
+	fillNoise(fw, fh)(t.Context(), capture.Toplevel{}, &ref.frame)
+	var steps [][2]int
+	for w, h := targetSize(fw, fh); ; w, h = scaledSize(w, h, shrinkStep) {
+		steps = append(steps, [2]int{w, h})
+		ref.scaleFrame(w, h)
+		ref.buf.Reset()
+		require.NoError(t, ref.enc.Encode(&ref.buf, &ref.img))
+		if ref.buf.Len() <= maxImageBytes {
+			break
+		}
+		require.Greater(t, w*h, 1, "noise must fit before 1x1")
+	}
+	require.Greater(t, len(steps), 1, "the first step must not fit")
+	got, prev := steps[len(steps)-1], steps[len(steps)-2]
+	require.Equal(t, lookSize{frameW: fw, frameH: fh, imageW: got[0], imageH: got[1]}, l.sizes[9])
+	require.Equal(t, res.Image, ref.buf.Bytes())
+	require.Greater(t, prev[0], got[0])
+	require.Greater(t, prev[1], got[1])
 }
 
 func TestTargetSize(t *testing.T) {
@@ -163,12 +194,38 @@ func TestTargetSize(t *testing.T) {
 		{1073, 1073, 1072, 1072}, // just over the pixel budget
 		{3840, 2160, 1429, 804},
 		{2160, 3840, 804, 1429},
+		{5120, 2160, 1568, 661}, // ultrawide: the edge binds
+		// 2093·(1568/2093) rounds down to 1567 in floats: the edge stays 1568.
+		{2093, 100, 1568, 74},
+		{100, 2093, 74, 1568},
 		{20000, 1, 1568, 1}, // never below 1 pixel
 	} {
 		w, h := targetSize(tc.w, tc.h)
 		require.Equal(t, [2]int{tc.wantW, tc.wantH}, [2]int{w, h}, "%dx%d", tc.w, tc.h)
 		require.LessOrEqual(t, max(w, h), maxImageEdge)
 		require.LessOrEqual(t, w*h, maxImagePixels)
+	}
+	// The pixel budget holds exactly for every shape near it.
+	for w := 1000; w < 1600; w += 7 {
+		for h := 700; h < 1300; h += 11 {
+			tw, th := targetSize(w, h)
+			require.LessOrEqual(t, tw*th, maxImagePixels, "%dx%d", w, h)
+			require.LessOrEqual(t, max(tw, th), maxImageEdge, "%dx%d", w, h)
+		}
+	}
+}
+
+func TestShrinkStepReachesOnePixel(t *testing.T) {
+	// maxImageBytes is a constant, so look's 1x1 escape is not reachable in
+	// tests; this checks the step sequence it relies on.
+	for _, start := range [][2]int{{1568, 661}, {1170, 982}, {2, 1}, {1568, 1}, {3, 3}} {
+		w, h := start[0], start[1]
+		for w > 1 || h > 1 {
+			nw, nh := scaledSize(w, h, shrinkStep)
+			require.True(t, (nw < w || w == 1) && (nh < h || h == 1), "%dx%d → %dx%d", w, h, nw, nh)
+			require.GreaterOrEqual(t, min(nw, nh), 1)
+			w, h = nw, nh
+		}
 	}
 }
 
@@ -211,6 +268,7 @@ func TestScaleFrame(t *testing.T) {
 }
 
 func TestScaleFrameNonIntegerRatio(t *testing.T) {
+	const formatARGB8888 = 0
 	// 3 source pixels into 2: output 0 covers source [0, 1.5), output 1
 	// covers [1.5, 3). Values 0, 90, 180 give 30 and 150.
 	l := newLooker(nil)
@@ -225,6 +283,14 @@ func TestScaleFrameNonIntegerRatio(t *testing.T) {
 	l.scaleFrame(3, 1)
 	require.Equal(t, []byte{0, 0, 0, 0xff, 90, 90, 90, 0xff, 180, 180, 180, 0xff}, l.img.Pix)
 
+	// Premultiplied argb averages color and alpha alike: a transparent pixel
+	// (0,0,0,0) next to an opaque one stays premultiplied (color ≤ alpha).
+	l.frame.Resize(3, 1, 3*4, formatARGB8888)
+	copy(l.frame.Pix, []byte{0, 0, 0, 0, 60, 120, 240, 240, 30, 60, 120, 120})
+	l.scaleFrame(2, 1)
+	// Output 0: (0·1 + p1·0.5)/1.5; output 1: (p1·0.5 + p2·1)/1.5.
+	require.Equal(t, []byte{80, 40, 20, 80, 160, 80, 40, 160}, l.img.Pix)
+
 	// A uniform frame stays uniform at any ratio (weights sum to 1).
 	l.frame.Resize(2535, 7, 2535*4, formatXRGB8888)
 	for i := range l.frame.Pix {
@@ -237,6 +303,34 @@ func TestScaleFrameNonIntegerRatio(t *testing.T) {
 		} else {
 			require.Equal(t, byte(0x7b), v, "channel %d", i)
 		}
+	}
+}
+
+func TestScaleFrameUnevenRatioEdges(t *testing.T) {
+	// 5x5 into 3x3, ratio 5/3 on both axes. Column x is blue 50x, row y is
+	// green 50y. Output weights: [0.6 0.4], [0.2 0.6 0.2], [0.4 0.6], so
+	// 0,50,100,150,200 → 20, 100, 180, including the last row and column.
+	for _, stride := range []int{5 * 4, 5*4 + 12} {
+		t.Run(fmt.Sprintf("stride %d", stride), func(t *testing.T) {
+			l := newLooker(nil)
+			l.frame.Resize(5, 5, stride, formatXRGB8888)
+			for i := range l.frame.Pix {
+				l.frame.Pix[i] = 0xee // padding must never be read
+			}
+			for y := range 5 {
+				for x := range 5 {
+					copy(l.frame.Pix[y*stride+x*4:], []byte{byte(50 * x), byte(50 * y), 7, 0})
+				}
+			}
+			l.scaleFrame(3, 3)
+			want := []byte{20, 100, 180}
+			for y := range 3 {
+				for x := range 3 {
+					o := y*l.img.Stride + x*4
+					require.Equal(t, []byte{7, want[y], want[x], 0xff}, l.img.Pix[o:o+4], "pixel %d,%d", x, y)
+				}
+			}
+		})
 	}
 }
 
@@ -264,6 +358,13 @@ func TestAreaMapping(t *testing.T) {
 		{"whole image", size, domain.Rect{X: 0, Y: 0, W: 5000, H: 5000}, domain.Rect{X: 104, Y: 54, W: 796, H: 596}, true},
 		// A buffer larger than the window (1050/1.25 = 840 > 800): inset -20, clamped to the rect.
 		{"clamped to the window", lookSize{1050, 800, 1050, 800}, domain.Rect{X: 0, Y: 0, W: 1050, H: 800}, rect, true},
+		// Buffer 1050x800 at scale 1.25 shows 840x640 in 800x600: inset (-20, -20).
+		// Image 700x500: ratios 1.5 and 1.6, so one image pixel is 1.2 x 1.28 logical.
+		// x: 80 + 20·1.2 = 104 .. 80 + 30·1.2 = 116; y: 30 + 20·1.28 = 55.6 .. 30 + 30·1.28 = 68.4.
+		{"negative inset, non-integer ratio", lookSize{1050, 800, 700, 500}, domain.Rect{X: 20, Y: 20, W: 10, H: 10}, domain.Rect{X: 104, Y: 55, W: 12, H: 14}, true},
+		// An area starting above-left of the image: x 80 − 12 = 68 → 100 .. 80 + 90·1.2 = 188;
+		// y 30 − 12.8 → 50 .. 30 + 40·1.28 = 81.2.
+		{"partly above and left", lookSize{1050, 800, 700, 500}, domain.Rect{X: -10, Y: -10, W: 100, H: 50}, domain.Rect{X: 100, Y: 50, W: 88, H: 32}, true},
 		{"outside the window", size, domain.Rect{X: 2000, Y: 0, W: 10, H: 10}, domain.Rect{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

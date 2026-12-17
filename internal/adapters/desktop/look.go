@@ -45,9 +45,6 @@ type lookSize struct {
 	imageW, imageH int // image pixels sent to the model
 }
 
-// ratio is the number of frame pixels per image pixel along x.
-func (s lookSize) ratio() float64 { return float64(s.frameW) / float64(s.imageW) }
-
 // looker captures single windows and maps image areas back to logical
 // coordinates. Calls never overlap.
 type looker struct {
@@ -79,8 +76,24 @@ func newLooker(c Capturer) *looker {
 // targetSize is the largest image size, never above the frame size, that fits
 // maxImageEdge and maxImagePixels with the frame's aspect ratio.
 func targetSize(w, h int) (int, int) {
-	s := min(1, float64(maxImageEdge)/float64(max(w, h)), math.Sqrt(float64(maxImagePixels)/(float64(w)*float64(h))))
-	return scaledSize(w, h, s)
+	edge := float64(maxImageEdge) / float64(max(w, h))
+	s := min(1, edge, math.Sqrt(float64(maxImagePixels)/(float64(w)*float64(h))))
+	tw, th := scaledSize(w, h, s)
+	if s == edge && s < 1 { // the edge binds: rounding must not lose a pixel
+		if w >= h {
+			tw = maxImageEdge
+		} else {
+			th = maxImageEdge
+		}
+	}
+	for tw*th > maxImagePixels { // float rounding at the pixel budget
+		if tw >= th {
+			tw--
+		} else {
+			th--
+		}
+	}
+	return tw, th
 }
 
 // scaledSize is w×h scaled by s, rounded down and at least 1×1.
@@ -119,11 +132,9 @@ func (l *looker) look(ctx context.Context, id uint64) (domain.ToolResult, error)
 				Image: bytes.Clone(l.buf.Bytes()),
 			}, nil
 		}
-		nw, nh := scaledSize(w, h, shrinkStep)
-		if nw == w && nh == h { // tiny images: make progress towards 1x1
-			nw, nh = max(1, w-1), max(1, h-1)
-		}
-		w, h = nw, nh
+		// scaledSize(·, shrinkStep) strictly shrinks every side of at least
+		// 2 pixels and keeps 1, so the loop reaches 1x1.
+		w, h = scaledSize(w, h, shrinkStep)
 	}
 }
 

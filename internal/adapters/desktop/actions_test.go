@@ -348,6 +348,7 @@ func TestHighlightArea(t *testing.T) {
 
 	c := desktopmocks.NewMockCapturer(t)
 	f.x.looker = newLooker(c)
+	releaseFrame(t, f.x.looker)
 	_, err = f.x.Run(t.Context(), domain.Action{Tool: domain.ToolHighlight, Window: 10, Area: area})
 	require.ErrorIs(t, err, domain.ErrActionFailed, "no area before look")
 	var logs bytes.Buffer
@@ -359,7 +360,7 @@ func TestHighlightArea(t *testing.T) {
 	// about 1.0059 and 1.0062 logical pixels per image pixel.
 	c.EXPECT().Toplevels(mock.Anything).Return([]capture.Toplevel{{ID: 1, Identifier: "neferwl-10-1"}}, nil).Once()
 	c.EXPECT().Capture(mock.Anything, mock.Anything, mock.Anything).
-		Run(fill(1270, 1430, func(int, int) [4]byte { return [4]byte{} })).Return(nil).Once()
+		Run(fill(1270, 1430, func(int) [4]byte { return [4]byte{} })).Return(nil).Once()
 	res, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolLook, Window: 10})
 	require.NoError(t, err)
 	require.Equal(t, "image of window 10 attached (1010x1137 px)", res.Text)
@@ -372,9 +373,9 @@ func TestHighlightArea(t *testing.T) {
 
 	// Debug logs show the mapping inputs and the rectangle sent, never the image.
 	require.Contains(t, logs.String(), `{"level":"debug","window":10,"output":"DP-1","scale":1.25,"window_rect":"`)
-	require.Contains(t, logs.String(), `"frame":"1270x1430","image":"1010x1137","ratio":1.2574257425742574,"image_bytes":`)
+	require.Contains(t, logs.String(), `"frame":"1270x1430","image":"1010x1137","image_bytes":`)
 	require.Contains(t, logs.String(), `"message":"desktop look"`)
-	require.Contains(t, logs.String(), `"rect":"129,255 253x51","area":"125,250 250x50","frame":"1270x1430","image":"1010x1137","ratio":1.2574257425742574`)
+	require.Contains(t, logs.String(), `"rect":"129,255 253x51","area":"125,250 250x50","frame":"1270x1430","image":"1010x1137"`)
 	require.Contains(t, logs.String(), `"message":"desktop highlight"`)
 	require.NotContains(t, logs.String(), "PNG")
 }
