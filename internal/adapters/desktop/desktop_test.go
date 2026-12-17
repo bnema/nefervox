@@ -1,0 +1,142 @@
+package desktop
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"bnema.dev/libnefer/control"
+	"bnema.dev/libnefer/control/controltest"
+	"github.com/stretchr/testify/require"
+
+	"bnema.dev/nefervox/internal/domain"
+	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
+)
+
+var fullCaps = []string{"read", "act", "input", "capture"}
+
+// newServer serves a desktop session whose hello advertises caps and events.
+func newServer(t *testing.T, caps, events []string, streams ...string) *controltest.Server {
+	t.Helper()
+	srv := controltest.NewServer(t, "desktop")
+	srv.Handle(control.OpHello, func(control.Request) control.Reply {
+		return control.Reply{OK: true, V: 1, Caps: caps, Events: events}
+	})
+	for _, s := range streams {
+		srv.ReplayStream(filepath.Join("testdata", "stream", s))
+	}
+	return srv
+}
+
+func executors(srv *controltest.Server) Executors {
+	return Executors{Opts: Options{RuntimeDir: srv.RuntimeDir()}}
+}
+
+func ops(srv *controltest.Server) []string {
+	var out []string
+	for _, r := range srv.Requests() {
+		out = append(out, r.Op)
+	}
+	return out
+}
+
+func TestTools(t *testing.T) {
+	require.Equal(t, "desktop", Executors{}.Tools().Name)
+}
+
+func TestCheck(t *testing.T) {
+	srv := newServer(t, fullCaps, []string{"input"})
+	require.NoError(t, executors(srv).Check())
+	require.Empty(t, srv.Requests(), "Check does not connect")
+
+	err := Executors{Opts: Options{RuntimeDir: t.TempDir()}}.Check()
+	require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
+	require.ErrorContains(t, err, "control.desktop = on")
+
+	err = Executors{Opts: Options{SessionID: "Bad", RuntimeDir: t.TempDir()}}.Check()
+	require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
+}
+
+func TestOpenNoSocket(t *testing.T) {
+	_, err := Executors{Opts: Options{RuntimeDir: t.TempDir()}}.Open(context.Background(), false)
+	require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
+	require.ErrorContains(t, err, "control.desktop = on")
+}
+
+func TestOpenRefusesMissingCaps(t *testing.T) {
+	for _, caps := range [][]string{{}, {"read"}, {"act", "input"}} {
+		srv := newServer(t, caps, []string{"state", "locked", "end", "input"}, "open.jsonl")
+		_, err := executors(srv).Open(context.Background(), false)
+		require.ErrorIs(t, err, domain.ErrDesktopUnavailable, "caps %v", caps)
+		require.ErrorContains(t, err, "/etc/neferwl/control-allow")
+		require.Equal(t, []string{control.OpHello}, ops(srv), "no subscribe without rights")
+	}
+}
+
+func TestOpenRequiresInputEvents(t *testing.T) {
+	for name, events := range map[string][]string{
+		"no events":  nil,
+		"no input":   {"state", "locked", "end"},
+		"empty list": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newServer(t, fullCaps, events, "open.jsonl")
+			_, err := executors(srv).Open(context.Background(), false)
+			require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
+			require.ErrorContains(t, err, "NeferWL v0.20.0 or later is required")
+			require.Equal(t, []string{control.OpHello}, ops(srv), "no subscribe sent")
+		})
+	}
+}
+
+func TestOpenFirstEvent(t *testing.T) {
+	srv := newServer(t, fullCaps, []string{"input"}, "locked.jsonl")
+	_, err := executors(srv).Open(context.Background(), false)
+	require.ErrorIs(t, err, domain.ErrDesktopLocked)
+
+	srv = newServer(t, fullCaps, []string{"input"}, "dropped.jsonl")
+	_, err = executors(srv).Open(context.Background(), false)
+	require.ErrorIs(t, err, domain.ErrSessionLost)
+}
+
+func TestOpenCanceled(t *testing.T) {
+	srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := executors(srv).Open(ctx, false)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestOpenAndClose(t *testing.T) {
+	srv := newServer(t, fullCaps, []string{"state", "locked", "end", "input"}, "open.jsonl")
+	h := portsmocks.NewMockHighlighter(t)
+	h.EXPECT().Clear().Return(nil).Once()
+	e := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Highlighter: h}}
+
+	x, err := e.Open(context.Background(), false)
+	require.NoError(t, err)
+	b, err := os.ReadFile(filepath.Join("testdata", "state.json"))
+	require.NoError(t, err)
+	var st control.State
+	require.NoError(t, st.UnmarshalJSON(b))
+	require.Equal(t, brief(st), x.Brief())
+	require.NotEmpty(t, x.Brief())
+	require.Equal(t, []string{control.OpHello, control.OpSubscribe}, ops(srv))
+	require.NotNil(t, x.Lost())
+	require.NoError(t, x.LossErr())
+
+	require.NoError(t, x.Close())
+	require.NoError(t, x.Close(), "Close is idempotent and clears once")
+}
+
+func TestKeepLeavesHighlight(t *testing.T) {
+	srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
+	h := portsmocks.NewMockHighlighter(t) // no Clear expected
+	x, err := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Highlighter: h}}.Open(context.Background(), true)
+	require.NoError(t, err)
+	path, err := x.Keep(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, path)
+	require.NoError(t, x.Close())
+}

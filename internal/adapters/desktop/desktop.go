@@ -1,0 +1,237 @@
+// Package desktop drives the user's visible NeferWL desktop through its
+// control socket for agent commands.
+package desktop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"bnema.dev/libnefer/control"
+	"bnema.dev/libnefer/control/unixsock"
+
+	"bnema.dev/nefervox/internal/domain"
+	"bnema.dev/nefervox/internal/ports"
+)
+
+// firstResetTimeout bounds the wait for the subscription's first state.
+const firstResetTimeout = 2 * time.Second
+
+// Options configures desktop executors.
+type Options struct {
+	// SessionID is the NeferWL session to control; "" means "desktop".
+	SessionID string
+	// RuntimeDir holds the session sockets; "" means $XDG_RUNTIME_DIR.
+	RuntimeDir string
+	// Display is the Wayland socket of the session, for the default
+	// capturer (NewWaylandCapture); "" means $WAYLAND_DISPLAY.
+	Display string
+	// Highlighter draws highlights; nil disables highlight.
+	Highlighter ports.Highlighter
+	// Capture captures single windows; nil disables look. It outlives the
+	// executors: the caller closes it.
+	Capture Capturer
+	Log     *slog.Logger
+}
+
+// Executors opens desktop executors over the control socket.
+type Executors struct{ Opts Options }
+
+var (
+	_ ports.Executors = Executors{}
+	_ ports.Executor  = (*executor)(nil)
+)
+
+func (e Executors) Tools() domain.ToolSet { return domain.DesktopTools() }
+
+// Check verifies that the session's control socket exists, without
+// connecting to it.
+func (e Executors) Check() error {
+	sid, dir, err := e.target()
+	if err != nil {
+		return err
+	}
+	path := control.SocketPath(dir, sid)
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("%w: no control socket for session %q: set control.desktop = on in NeferWL", domain.ErrDesktopUnavailable, sid)
+	}
+	return nil
+}
+
+func (e Executors) target() (control.SessionID, string, error) {
+	id := e.Opts.SessionID
+	if id == "" {
+		id = "desktop"
+	}
+	sid, err := control.ParseSessionID(id)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %w", domain.ErrDesktopUnavailable, err)
+	}
+	dir := e.Opts.RuntimeDir
+	if dir == "" {
+		dir = os.Getenv("XDG_RUNTIME_DIR")
+	}
+	if dir == "" {
+		return "", "", fmt.Errorf("%w: XDG_RUNTIME_DIR is not set", domain.ErrDesktopUnavailable)
+	}
+	return sid, dir, nil
+}
+
+// Open connects, checks the rights and the event kinds the guard needs,
+// subscribes and reads the first state. It fails closed: anything missing is
+// ErrDesktopUnavailable.
+func (e Executors) Open(ctx context.Context, vision bool) (_ ports.Executor, err error) {
+	sid, dir, err := e.target()
+	if err != nil {
+		return nil, err
+	}
+	opts := []control.Option{control.WithRuntimeDir(dir)}
+	c, err := unixsock.Dial(ctx, string(sid), opts...)
+	if err != nil {
+		return nil, openError(ctx, sid, err)
+	}
+	defer func() {
+		if err != nil {
+			_ = c.Close()
+		}
+	}()
+	hello := c.Hello()
+	for _, cap := range []string{"read", "act"} {
+		if !slices.Contains(hello.Caps, cap) {
+			return nil, fmt.Errorf("%w: nefervox lacks %s: add it to /etc/neferwl/control-allow with read,act", domain.ErrDesktopUnavailable, cap)
+		}
+	}
+	if !slices.Contains(hello.Events, "input") {
+		// Without input events the guard cannot see the user take over.
+		return nil, fmt.Errorf("%w: NeferWL v0.20.0 or later is required", domain.ErrDesktopUnavailable)
+	}
+	// No reconnection: a lost stream aborts the command.
+	sub, err := unixsock.Subscribe(ctx, string(sid), append(opts, control.WithBackoff(100*time.Millisecond, time.Second, 0))...)
+	if err != nil {
+		return nil, openError(ctx, sid, err)
+	}
+	defer func() {
+		if err != nil {
+			_ = sub.Close()
+		}
+	}()
+	st, err := firstState(ctx, sub)
+	if err != nil {
+		return nil, err
+	}
+	x := &executor{
+		client: c, sub: sub, log: e.Opts.Log, highlighter: e.Opts.Highlighter,
+		brief: brief(st), lost: make(chan struct{}),
+	}
+	if vision && e.Opts.Capture != nil {
+		x.looker = newLooker(e.Opts.Capture)
+	}
+	if x.log == nil {
+		x.log = slog.New(slog.DiscardHandler)
+	}
+	return x, nil
+}
+
+// firstState waits for the subscription's first reset.
+func firstState(ctx context.Context, sub *control.Subscription) (control.State, error) {
+	wait, cancel := context.WithTimeout(ctx, firstResetTimeout)
+	defer cancel()
+	ev, err := sub.Next(wait)
+	if err != nil {
+		if ctx.Err() != nil {
+			return control.State{}, ctx.Err()
+		}
+		return control.State{}, fmt.Errorf("%w: no desktop state: %w", domain.ErrDesktopUnavailable, err)
+	}
+	switch ev.Kind {
+	case control.EventReset:
+		return ev.State, nil
+	case control.EventLocked:
+		return control.State{}, domain.ErrDesktopLocked
+	case control.EventEnd, control.EventDisconnected:
+		return control.State{}, fmt.Errorf("%w: desktop state stream: %w", domain.ErrSessionLost, ev.Err)
+	default:
+		return control.State{}, fmt.Errorf("%w: desktop state stream starts with %s", domain.ErrDesktopUnavailable, ev.Kind)
+	}
+}
+
+func openError(ctx context.Context, sid control.SessionID, err error) error {
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, control.ErrSessionNotFound):
+		return fmt.Errorf("%w: no control socket for session %q: set control.desktop = on in NeferWL", domain.ErrDesktopUnavailable, sid)
+	case errors.Is(err, control.ErrForbidden):
+		return fmt.Errorf("%w: nefervox may not follow the desktop: add it to /etc/neferwl/control-allow with read,act", domain.ErrDesktopUnavailable)
+	default:
+		return fmt.Errorf("%w: %w", domain.ErrDesktopUnavailable, err)
+	}
+}
+
+// executor controls the desktop for one command. The guard (lost, lossErr)
+// and the actions are added on top of this connection.
+type executor struct {
+	client      *control.Client
+	sub         *control.Subscription
+	log         *slog.Logger
+	highlighter ports.Highlighter
+	looker      *looker // nil without vision or capturer
+	brief       string
+
+	lost    chan struct{}
+	lossErr error
+
+	mu       sync.Mutex
+	kept     bool
+	closed   bool
+	closeErr error
+}
+
+func (x *executor) Brief() string { return x.brief }
+
+func (x *executor) Run(context.Context, domain.Action) (domain.ToolResult, error) {
+	return domain.ToolResult{}, fmt.Errorf("%w: desktop actions are not available", domain.ErrActionFailed)
+}
+
+func (x *executor) Prompt(domain.Action) string { return "" }
+
+func (x *executor) Lost() <-chan struct{} { return x.lost }
+
+func (x *executor) LossErr() error {
+	select {
+	case <-x.lost:
+		return x.lossErr
+	default:
+		return nil
+	}
+}
+
+// Keep leaves the current highlight on screen after Close.
+func (x *executor) Keep(context.Context) (string, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.kept = true
+	return "", nil
+}
+
+// Close ends the subscription and the control connection and clears the
+// highlight unless Keep ran. It is idempotent.
+func (x *executor) Close() error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.closed {
+		return x.closeErr
+	}
+	x.closed = true
+	err := errors.Join(x.sub.Close(), x.client.Close())
+	if x.highlighter != nil && !x.kept {
+		err = errors.Join(err, x.highlighter.Clear())
+	}
+	x.closeErr = err
+	return err
+}

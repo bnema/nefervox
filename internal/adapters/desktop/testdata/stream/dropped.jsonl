@@ -1,0 +1,4 @@
+# The stream drops before any state.
+# connect
+{"id":1,"ok":true}
+# drop

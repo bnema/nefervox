@@ -1,0 +1,5 @@
+# The desktop is locked when the command starts.
+# connect
+{"id":1,"ok":true}
+{"event":"locked"}
+# hold
