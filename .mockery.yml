@@ -47,6 +47,16 @@ packages:
       filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
     interfaces:
       Surface:
+      # The Wayland seam: its mocks import this package, so they live apart
+      # from the Surface mock that its internal tests use.
+      LayerHost:
+        config:
+          dir: internal/mocks/highlighthost
+          pkgname: highlighthostmocks
+      Layer:
+        config:
+          dir: internal/mocks/highlighthost
+          pkgname: highlighthostmocks
   bnema.dev/nefervox/internal/adapters/sink/vkbd:
     config:
       dir: internal/mocks/vkbd

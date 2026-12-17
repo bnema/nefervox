@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"bnema.dev/neferclient"
-	"bnema.dev/neferclient/gui"
 	"bnema.dev/nefergui"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -36,11 +35,16 @@ var _ Surface = (*Highlighter)(nil)
 // Start starts the worker. It connects on the first Show; an empty display
 // selects the default Wayland display.
 func Start(display string) *Highlighter {
+	return start(func(ctx context.Context) (LayerHost, error) { return dial(ctx, display) })
+}
+
+// start starts the worker on the host dial returns.
+func start(dial func(context.Context) (LayerHost, error)) *Highlighter {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Highlighter{requests: make(chan request), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(h.done)
-		h.err = run(ctx, display, h.requests)
+		h.err = run(ctx, dial, h.requests)
 	}()
 	return h
 }
@@ -275,10 +279,13 @@ func union(a, b box) box {
 	return box{x, y, max(a.right(), b.right()) - x, max(a.bottom(), b.bottom()) - y}
 }
 
-// labelSize is the pill's logical size for label: measured by r, or
-// estimated generously when there is no renderer yet or measuring fails.
+// labelSize is the pill's logical size for label, 0 x 0 without one:
+// measured by r, or estimated generously when there is no renderer yet or measuring fails.
 // The view shrink-wraps the pill inside an estimated callout.
 func labelSize(r *nefergui.Renderer, label string) (w, h int) {
+	if label == "" {
+		return 0, 0
+	}
 	if r != nil {
 		fw, fh, err := r.Measure(&label, pillView, 4096)
 		if err == nil && fw > 0 && fh > 0 {
@@ -302,144 +309,35 @@ func columns(s string) int {
 	return n
 }
 
-type owner struct {
-	neferclient.NopHandler
-	closed neferclient.SurfaceID
-}
-
-func (o *owner) Closed(id neferclient.SurfaceID) { o.closed = id }
-
-func run(ctx context.Context, display string, requests <-chan request) (err error) {
-	var conn *neferclient.Conn
-	var s *gui.Surface[model]
-	var wake <-chan struct{}
-	// shown is the region on s; measured reports whether its label was
-	// measured, not estimated.
-	var shown domain.Highlight
-	var measured bool
-	// measure sizes labels before their surface exists. It is built once,
-	// from the first surface's dmabuf feedback, and lives with conn.
-	var measure *nefergui.Renderer
-	var surf *neferclient.Surface
-	o := &owner{}
-	router := gui.NewRouter(o)
-	clear := func() error {
-		if s == nil {
-			return nil
-		}
-		id := s.ID()
-		err := s.Close()
-		router.Remove(id)
-		s = nil
-		return err
-	}
-	defer func() {
-		if conn != nil {
-			err = errors.Join(err, conn.Close())
-		}
-		if s != nil {
-			err = errors.Join(err, s.CloseAfterConn())
-		}
-		if measure != nil {
-			err = errors.Join(err, measure.Close())
-		}
-	}()
-	// open replaces s with a surface for region, its label measured by r
-	// (nil estimates it).
-	open := func(region domain.Highlight, r *nefergui.Renderer) error {
-		w, h := 0, 0
-		if region.Label != "" {
-			w, h = labelSize(r, region.Label)
-		}
-		cfg, m := plan(region, w, h)
-		if err := clear(); err != nil {
-			return err
-		}
-		var err error
-		if surf, err = conn.NewLayerSurface(cfg); err != nil {
-			return fmt.Errorf("highlight: surface: %w", err)
-		}
-		s = gui.NewSurface(conn, surf, gui.Config{Renderer: base}, &m, view)
-		router.Add(s)
-		shown, measured = region, r != nil || region.Label == ""
-		return nil
-	}
-	apply := func(r request) error {
-		if err := r.ctx.Err(); err != nil {
-			return err
-		}
-		if r.region == nil {
-			return clear()
-		}
-		if conn == nil {
-			dialCtx, cancel := context.WithCancel(r.ctx)
-			stop := context.AfterFunc(ctx, cancel)
-			defer cancel()
-			defer stop()
-			c, err := neferclient.Connect(dialCtx, display)
-			if err != nil {
-				return fmt.Errorf("highlight: connect: %w", err)
-			}
-			conn, wake = c, c.Wake()
-		}
-		if err := r.ctx.Err(); err != nil {
-			return err
-		}
-		if err := open(*r.region, measure); err != nil {
-			return err
-		}
-		if err := r.ctx.Err(); err != nil {
-			return errors.Join(err, clear())
-		}
-		return nil
-	}
+// run serves requests until ctx ends or the connection fails.
+func run(ctx context.Context, dial func(context.Context) (LayerHost, error), requests <-chan request) (err error) {
+	w := &worker{ctx: ctx, dial: dial}
+	defer func() { err = errors.Join(err, w.close()) }()
 	for {
 		// Read the surface channels on every pass: the renderer replaces
 		// them when it rebuilds.
-		var draw <-chan struct{}
+		var events, draw <-chan struct{}
 		var timer <-chan time.Time
-		if s != nil {
-			draw, timer = s.Wake(), s.Timer()
+		if w.host != nil {
+			events = w.host.Wake()
+		}
+		if w.s != nil {
+			draw, timer = w.s.Wake(), w.s.Timer()
 		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case r := <-requests:
-			r.reply <- apply(r)
-		case <-wake:
-			if err := conn.Dispatch(router); err != nil {
+			r.reply <- w.apply(r)
+		case <-events:
+			if err := w.host.Dispatch(); err != nil {
 				return fmt.Errorf("highlight: dispatch: %w", err)
 			}
 		case <-draw:
 		case <-timer:
 		}
-		if s == nil {
-			continue
-		}
-		if s.ID() == o.closed {
-			if err := clear(); err != nil {
-				return err
-			}
-			continue
-		}
-		// Before the first frame of a label sized by estimate (no measuring
-		// renderer yet), build the measuring renderer from this surface's
-		// feedback and reopen the surface at the measured size.
-		if !measured && s.Renderer() != nil {
-			measured = true
-			if measure == nil {
-				// On failure the estimate stays: it is never smaller.
-				measure, _ = nefergui.NewRenderer(gui.RendererConfig(surf.Feedback(), base))
-			}
-			if measure != nil {
-				if err := open(shown, measure); err != nil {
-					return err
-				}
-				continue
-			}
-		}
-		if err := s.Draw(); err != nil {
-			return fmt.Errorf("highlight: draw: %w", err)
+		if err := w.step(); err != nil {
+			return err
 		}
 	}
 }
