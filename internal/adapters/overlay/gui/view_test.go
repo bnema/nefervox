@@ -43,3 +43,13 @@ func TestDoneLabel(t *testing.T) {
 	assert.Equal(t, "✓ Note written", doneLabel("Note\nwritten"))
 	assert.Equal(t, "✓ "+strings.Repeat("é", 59)+"…", doneLabel(strings.Repeat("é", 100)))
 }
+
+func TestConfirmPill(t *testing.T) {
+	dot, label := confirmPill("  Close Firefox?\nPress the command key to confirm.  ")
+	assert.Contains(t, dot, "background-color:#ffb300")
+	assert.Contains(t, dot, "opacity:1.00")
+	assert.Equal(t, "Close Firefox? Press the command key to confirm.", label)
+
+	_, label = confirmPill(strings.Repeat("é", 61))
+	assert.Equal(t, strings.Repeat("é", 59)+"…", label)
+}

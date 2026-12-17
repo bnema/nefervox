@@ -101,6 +101,10 @@ func view(f *nefergui.Frame, m *model, now time.Time) {
 		pill.Text(phaseLabel(m.v.Phase), nefergui.Key("label"), nefergui.Inline(cssLabel))
 	case domain.PhaseDone:
 		pill.Text(doneLabel(m.v.Message), nefergui.Key("label"), nefergui.Inline(cssLabel))
+	case domain.PhaseConfirm:
+		dot, label := confirmPill(m.v.Message)
+		pill.Box(nefergui.Key("dot"), nefergui.Inline(dot))
+		pill.Text(label, nefergui.Key("label"), nefergui.Inline(cssLabel))
 	case domain.PhaseError:
 		pill.Box(nefergui.Key("dot"), nefergui.Inline(cssDot("#ff8a80", 1)))
 		pill.Text(oneLine(m.v.Message), nefergui.Key("label"), nefergui.Inline(cssError))
@@ -117,6 +121,10 @@ func phaseLabel(phase domain.Phase) string {
 		return "Working"
 	}
 	return ""
+}
+
+func confirmPill(message string) (dot, label string) {
+	return cssDot("#ffb300", 1), oneLine(message)
 }
 
 func doneLabel(msg string) string {
