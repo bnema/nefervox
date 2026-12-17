@@ -61,9 +61,39 @@ type ToolCall struct {
 	Args     []byte
 }
 
+type Rect struct{ X, Y, W, H int }
+
 type Action struct {
-	Tool               ToolName
-	Text, Key, Summary string
+	Tool                      ToolName
+	Text, Key, Summary, Label string
+	Window                    uint64
+	Workspace                 int // -1 means current.
+	Area                      *Rect
+}
+
+// ToolSet defines the tools and policy for one agent mode.
+type ToolSet struct {
+	Name    string
+	System  string
+	Limits  AgentLimits
+	Specs   func(vision bool) []ToolSpec // Returns shared, read-only specs.
+	Parse   func(ToolCall) (Action, error)
+	Confirm func(Action) bool
+}
+
+type PlanRequest struct {
+	Text, Brief string
+	Vision      bool
+	Tools       ToolSet
+}
+
+const editorSystemPrompt = "You operate an isolated text editor for the user, through tools only. The request comes from speech and may contain recognition errors. The editor shows one document in insert mode. Edit it with type_text and press_key, batching several calls in one reply. Call read_document to check the result before you finish; call look only if text is not enough. Never ask questions. Call finish exactly once with a one-sentence summary in the user's language. If the request cannot be done in this editor, call finish and say why. Type whole lines or paragraphs in one type_text call."
+
+func EditorTools() ToolSet {
+	return ToolSet{
+		Name: "headless", System: editorSystemPrompt, Limits: DefaultAgentLimits,
+		Specs: Tools, Parse: ParseAction, Confirm: func(Action) bool { return false },
+	}
 }
 
 // ParseAction validates one complete tool call before it can become an action.

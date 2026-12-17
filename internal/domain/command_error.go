@@ -48,7 +48,7 @@ func CommandErrorMessage(err error) string {
 		}
 		return "Provider login required: run nefervox login <provider>"
 	}
-	for _, known := range []error{ErrNoSpeech, ErrCapabilityMissing, ErrSessionLost, ErrActionFailed, ErrActionUncertain, ErrUnexpectedState, ErrAgentLimit, ErrAgentStopped, ErrModelTransient} {
+	for _, known := range []error{ErrNoSpeech, ErrCapabilityMissing, ErrSessionLost, ErrActionFailed, ErrActionUncertain, ErrUnexpectedState, ErrAgentLimit, ErrAgentStopped, ErrModelTransient, ErrDesktopUnavailable, ErrUserTakeover, ErrDesktopLocked, ErrStaleTarget, ErrFocusChanged, ErrDeclined} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

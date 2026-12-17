@@ -20,7 +20,7 @@ import (
 	"bnema.dev/nefervox/internal/ports"
 )
 
-const systemPrompt = "You operate an isolated text editor for the user, through tools only. The request comes from speech and may contain recognition errors. The editor shows one document in insert mode. Edit it with type_text and press_key, batching several calls in one reply. Call read_document to check the result before you finish; call look only if text is not enough. Never ask questions. Call finish exactly once with a one-sentence summary in the user's language. If the request cannot be done in this editor, call finish and say why."
+var systemPrompt = domain.EditorTools().System
 
 // Planner builds conversations backed by a streaming chat provider.
 type Planner struct {

@@ -44,6 +44,7 @@ const (
 	PhaseDone
 	PhaseError
 	PhaseWorking
+	PhaseConfirm
 )
 
 // View is one overlay state. Level is polled while recording.
