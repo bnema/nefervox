@@ -26,13 +26,14 @@ func TestLayer(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestViewRenderKeys(t *testing.T) {
-	require.Equal(t, "ring", ringKey)
-	require.Equal(t, "label", labelKey)
+// The ring fills the surface inside its padding, and the label sits at its
+// top-left corner only when set.
+func TestViewLayout(t *testing.T) {
 	r, err := neferguitest.NewRenderer(nefergui.RendererConfig{Transparent: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
-	r.Resize(266, 176, 1)
+	const w, h = 266, 176
+	r.Resize(w, h, 1)
 	var out nefergui.Output
 	for _, label := range []string{"", "Downloads", ""} {
 		r.Invalidate()
@@ -40,6 +41,14 @@ func TestViewRenderKeys(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.NoError(t, r.Released(out.Buffer))
+		require.Equal(t, [2]int32{w, h}, [2]int32{out.Width, out.Height})
+
+		require.False(t, r.HitWithin(padding/2, h/2, ringKey), "padding is outside the ring")
+		require.True(t, r.HitWithin(padding+1, h/2, ringKey), "left border")
+		require.True(t, r.HitWithin(w-padding-1, h/2, ringKey), "right border")
+		require.True(t, r.HitWithin(w/2, h-padding-1, ringKey), "bottom border")
+		require.Equal(t, label != "", r.HitWithin(padding+12, padding+12, labelKey), "label %q", label)
+		require.False(t, r.HitWithin(w/2, h/2, labelKey))
 	}
 }
 
