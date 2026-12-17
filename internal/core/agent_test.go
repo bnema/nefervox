@@ -159,7 +159,7 @@ func (f *agentFixture) ready() {
 
 func (f *agentFixture) begin() {
 	f.ws.EXPECT().Lost().Return(f.lost).Once()
-	f.ws.EXPECT().Vision().Return(true).Maybe()
+	f.ws.EXPECT().Vision().Return(true).Once()
 	f.ws.EXPECT().Brief().Return("brief").Once()
 	f.planner.EXPECT().Begin(planMatches("request", "brief", true, f.set)).Return(f.conv).Once()
 }
@@ -645,8 +645,45 @@ func TestAgentExecutorWithholdsVision(t *testing.T) {
 	require.Equal(t, "done", got.Summary)
 }
 
-// Retrying a declined kind of action counts as a tool error, so a model that
-// keeps asking stops at MaxToolErrors.
+// Calls batched in the declining turn were planned before the model saw the
+// refusal: they are rejected without a prompt and without counting as tool
+// errors, so the model still gets to summarize.
+func TestAgentDeclineInBatchedTurnReachesFinish(t *testing.T) {
+	f := newAgentFixture(t)
+	f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+	f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
+	f.ready()
+	c := portsmocks.NewMockConfirmer(t)
+	f.a.Confirm = c
+	// Only the first close is prompted; the mocks fail on a second prompt.
+	f.ws.EXPECT().Prompt(mock.Anything).Return("Close terminal?").Once()
+	f.ws.EXPECT().Pause().Return().Once()
+	c.EXPECT().Confirm(mock.Anything, "Close terminal?").Return(false, nil).Once()
+	f.ws.EXPECT().Resume().Return().Once()
+	batch := f.set.Limits.MaxToolErrors + 1
+	f.turn(func(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+		closeCall := domain.ToolCall{Name: "close_window", Args: []byte(`{"window":42}`)}
+		require.Equal(t, domain.ErrDeclined.Error(), act(closeCall).Text)
+		for range batch - 1 {
+			got := act(closeCall)
+			require.True(t, got.IsError)
+			require.Equal(t, errDeclinedEarlier.Error(), got.Text)
+		}
+		require.NoError(t, ctx.Err(), "batched repeats are no tool errors")
+		return batch, nil
+	})
+	f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+		require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"not confirmed"}`)}).IsError)
+		return 1, nil
+	})
+	f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+	got, err := f.submit(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "not confirmed", got.Summary)
+}
+
+// Retrying a declined kind of action in a later turn counts as a tool error,
+// so a model that keeps asking stops at MaxToolErrors.
 func TestAgentRepeatedDeclineIsBounded(t *testing.T) {
 	f := newAgentFixture(t)
 	f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
@@ -660,13 +697,16 @@ func TestAgentRepeatedDeclineIsBounded(t *testing.T) {
 	c.EXPECT().Confirm(mock.Anything, "Close editor?").Return(false, nil).Once()
 	f.ws.EXPECT().Resume().Return().Once()
 	closeCall := domain.ToolCall{Name: "close_window", Args: []byte(`{"window":42}`)}
-	f.turn(func(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+	f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
 		require.Equal(t, domain.ErrDeclined.Error(), act(closeCall).Text, "the decline itself is no error")
+		return 1, nil
+	})
+	f.turn(func(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
 		require.Equal(t, errDeclinedEarlier.Error(), act(closeCall).Text)
 		require.NoError(t, ctx.Err(), "one tool error")
 		require.Equal(t, errDeclinedEarlier.Error(), act(closeCall).Text)
 		require.ErrorIs(t, ctx.Err(), context.Canceled, "MaxToolErrors reached")
-		return 3, nil
+		return 2, nil
 	})
 	_, err := f.submit(t.Context())
 	require.ErrorIs(t, err, domain.ErrAgentLimit)

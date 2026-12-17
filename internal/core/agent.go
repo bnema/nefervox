@@ -125,7 +125,8 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	}
 	vision = vision && ws.Vision()
 	conv := a.Planner.Begin(domain.PlanRequest{Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools})
-	var finished, declined bool
+	var finished bool
+	declinedTurn := -1 // the turn in which the user declined, -1 if none
 	var summary string
 	retries, toolErrors := 0, 0
 	for turn := 0; turn < limits.MaxTurns && !finished; {
@@ -172,9 +173,14 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			}
 			if tools.Confirm(action) {
 				// One refusal stands for the whole command: never ask again.
-				// Asking anyway is a tool error, so a model that keeps
-				// retrying stops at MaxToolErrors.
-				if declined {
+				// Calls batched in the declining turn were planned before the
+				// model saw the refusal, so they are rejected without counting.
+				// Asking again in a later turn is a tool error, so a model that
+				// keeps retrying stops at MaxToolErrors.
+				if declinedTurn == turn {
+					return fail(errDeclinedEarlier.Error())
+				}
+				if declinedTurn >= 0 {
 					return toolError(errDeclinedEarlier)
 				}
 				if a.Confirm == nil {
@@ -193,7 +199,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 					return abort(err)
 				}
 				if !ok {
-					declined = true
+					declinedTurn = turn
 					return fail(domain.ErrDeclined.Error())
 				}
 			}
