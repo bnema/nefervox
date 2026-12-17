@@ -112,8 +112,7 @@ func (o *owner) Closed(id neferclient.SurfaceID) { o.closed = id }
 func run(ctx context.Context, display string, requests <-chan request) (err error) {
 	var conn *neferclient.Conn
 	var s *gui.Surface[string]
-	var wake, draw <-chan struct{}
-	var timer <-chan time.Time
+	var wake <-chan struct{}
 	o := &owner{}
 	router := gui.NewRouter(o)
 	clear := func() error {
@@ -123,7 +122,7 @@ func run(ctx context.Context, display string, requests <-chan request) (err erro
 		id := s.ID()
 		err := s.Close()
 		router.Remove(id)
-		s, draw, timer = nil, nil, nil
+		s = nil
 		return err
 	}
 	defer func() {
@@ -161,13 +160,19 @@ func run(ctx context.Context, display string, requests <-chan request) (err erro
 		}
 		s = gui.NewSurface(conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, &r.label, view)
 		router.Add(s)
-		draw, timer = s.Wake(), s.Timer()
 		if err := r.ctx.Err(); err != nil {
 			return errors.Join(err, clear())
 		}
 		return nil
 	}
 	for {
+		// Read the surface channels on every pass: the renderer replaces
+		// them when it rebuilds.
+		var draw <-chan struct{}
+		var timer <-chan time.Time
+		if s != nil {
+			draw, timer = s.Wake(), s.Timer()
+		}
 		select {
 		case <-ctx.Done():
 			return nil
