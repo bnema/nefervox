@@ -48,7 +48,9 @@ func (c ttyConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) 
 	if err != nil {
 		return false, nil
 	}
-	if !c.isTerminal(int(tty.Fd())) {
+	// Fd would switch the file to blocking mode, and Close could then no
+	// longer end the read below.
+	if !c.terminal(tty) {
 		_ = tty.Close()
 		return false, nil
 	}
@@ -61,6 +63,7 @@ func (c ttyConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) 
 		line, _ := bufio.NewReader(tty).ReadString('\n')
 		answer <- line
 	}()
+	// The reader ends before Confirm returns: Close unblocks its read.
 	select {
 	case line := <-answer:
 		_ = tty.Close()
@@ -70,9 +73,22 @@ func (c ttyConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) 
 		}
 		return false, nil
 	case <-ctx.Done():
-		_ = tty.Close() // ends the read
+		_ = tty.Close()
+		<-answer
 		return false, ctx.Err()
 	}
+}
+
+func (c ttyConfirmer) terminal(f *os.File) bool {
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return false
+	}
+	is := false
+	if err := raw.Control(func(fd uintptr) { is = c.isTerminal(int(fd)) }); err != nil {
+		return false
+	}
+	return is
 }
 
 // stdioIsTerminal reports whether stdin and stdout are both terminals.

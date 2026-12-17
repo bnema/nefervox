@@ -5,11 +5,12 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"syscall"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
 	"bnema.dev/nefervox/internal/adapters/config"
@@ -106,15 +107,25 @@ func TestTTYConfirmerDeclinesWithoutTerminal(t *testing.T) {
 	require.False(t, ok)
 }
 
-// terminal returns a confirmer reading a socket pair it treats as a
-// terminal, and the user's end.
+// terminal returns a confirmer reading a real pseudo-terminal opened like
+// /dev/tty, and the user's end (the pty master).
 func terminal(t *testing.T) (ttyConfirmer, *os.File) {
 	t.Helper()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	user, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	require.NoError(t, err)
-	tty, user := os.NewFile(uintptr(fds[0]), "tty"), os.NewFile(uintptr(fds[1]), "user")
 	t.Cleanup(func() { _ = user.Close() })
-	return ttyConfirmer{open: func() (*os.File, error) { return tty, nil }, isTerminal: func(int) bool { return true }}, user
+	raw, err := user.SyscallConn()
+	require.NoError(t, err)
+	var n int
+	var ioctlErr error
+	require.NoError(t, raw.Control(func(fd uintptr) {
+		if ioctlErr = unix.IoctlSetPointerInt(int(fd), unix.TIOCSPTLCK, 0); ioctlErr == nil {
+			n, ioctlErr = unix.IoctlGetInt(int(fd), unix.TIOCGPTN)
+		}
+	}))
+	require.NoError(t, ioctlErr)
+	path := "/dev/pts/" + strconv.Itoa(n)
+	return ttyConfirmer{open: func() (*os.File, error) { return os.OpenFile(path, os.O_RDWR, 0) }, isTerminal: term.IsTerminal}, user
 }
 
 func TestTTYConfirmerAnswers(t *testing.T) {
@@ -134,11 +145,10 @@ func TestTTYConfirmerAnswers(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "Close firefox? [y/N] ", string(prompt))
 			if answer == "" {
-				require.NoError(t, syscall.Shutdown(int(user.Fd()), syscall.SHUT_WR)) // end of input
-			} else {
-				_, err = user.WriteString(answer)
-				require.NoError(t, err)
+				answer = "\x04" // ^D: end of input
 			}
+			_, err = user.WriteString(answer)
+			require.NoError(t, err)
 			got := <-done
 			require.NoError(t, got.err)
 			require.Equal(t, want, got.ok)
@@ -157,5 +167,7 @@ func TestTTYConfirmerCanceled(t *testing.T) {
 	_, err := bufio.NewReader(user).ReadString(' ')
 	require.NoError(t, err)
 	cancel()
+	// Confirm returns only once its reader goroutine has ended: Close must
+	// interrupt the read, which fails if the terminal went blocking.
 	require.ErrorIs(t, <-done, context.Canceled)
 }
