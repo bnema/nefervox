@@ -196,22 +196,27 @@ func TestCheckDisplay(t *testing.T) {
 	}
 }
 
-// On another display, look is withheld (no vision), the brief says that
-// highlight is unavailable, and highlight fails as a tool error before any
-// drawing; the command goes on. On the session's display both work.
+// On another display, or when the session's display is unknown (no
+// meta.json), look is withheld (no vision), the brief says that highlight is
+// unavailable, and highlight fails as a tool error before any drawing; the
+// command goes on. On the session's display both work.
 func TestOpenOnAnotherDisplay(t *testing.T) {
-	const note = "highlight is unavailable: nefervox runs on another Wayland display\n"
+	const note = "highlight is unavailable: nefervox cannot confirm it runs on this session's Wayland display\n"
 	for _, tc := range []struct {
 		name    string
+		meta    string
 		display string
 		same    bool
 	}{
-		{"same display", "wayland-1", true},
-		{"other display", "wayland-2", false},
+		{"same display", `{"id":"desktop","wayland":"wayland-1"}`, "wayland-1", true},
+		{"other display", `{"id":"desktop","wayland":"wayland-1"}`, "wayland-2", false},
+		{"no meta", "", "wayland-1", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
-			writeMeta(t, srv, `{"id":"desktop","wayland":"wayland-1"}`)
+			if tc.meta != "" {
+				writeMeta(t, srv, tc.meta)
+			}
 			h := portsmocks.NewMockHighlighter(t) // no Show on another display
 			h.EXPECT().Clear().Return(nil).Once()
 			capturer := desktopmocks.NewMockCapturer(t) // never captures here

@@ -141,13 +141,13 @@ func (e Executors) Open(ctx context.Context, vision bool) (_ ports.Executor, err
 	if x.highlighter != nil || (vision && e.Opts.Capture != nil) {
 		x.displayErr = checkDisplay(dir, sid, e.Opts.Display)
 	}
-	// Images of another display would show the wrong screen: no look.
+	// Images of another or unknown display could show the wrong screen: no look.
 	if vision && e.Opts.Capture != nil && x.displayErr == nil {
 		x.looker = newLooker(e.Opts.Capture)
 	}
 	var note string
 	if x.displayErr != nil {
-		note = "highlight is unavailable: nefervox runs on another Wayland display\n"
+		note = "highlight is unavailable: nefervox cannot confirm it runs on this session's Wayland display\n"
 	}
 	x.brief = brief(first.State, note)
 	if x.log == nil {
