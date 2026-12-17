@@ -32,6 +32,13 @@ packages:
       Executor:
       Confirmer:
       Highlighter:
+  bnema.dev/nefervox/internal/adapters/desktop:
+    config:
+      dir: internal/mocks/desktop
+      pkgname: desktopmocks
+      filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
+    interfaces:
+      Capturer:
   bnema.dev/nefervox/internal/adapters/sink/vkbd:
     config:
       dir: internal/mocks/vkbd
