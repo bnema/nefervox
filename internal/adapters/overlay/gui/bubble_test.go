@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +51,7 @@ func span(r *nefergui.Renderer, key string, n int, at func(i int) (x, y float64)
 func renderAt(t *testing.T, r *nefergui.Renderer, w, h int, m *model, v func(*nefergui.Frame, *model)) {
 	t.Helper()
 	r.Resize(w, h, 1)
+	r.Invalidate() // a new model at the same size still rebuilds
 	var out nefergui.Output
 	ok, err := r.Render(&out, m, v)
 	require.NoError(t, err)
@@ -72,7 +74,6 @@ func TestBubbleSizeFitsText(t *testing.T) {
 	// three of them take about three times the lines.
 	assert.GreaterOrEqual(t, lh-sh, int32(2*21), "long text is taller")
 	assert.Greater(t, vh-lh, 2*(lh-sh), "height follows the text")
-	assert.Less(t, vh, int32(bubbleMaxH))
 
 	// Line breaks of the summary are kept: two short lines are taller than one.
 	_, two, err := bubbleSize(r, doneModel(false, "Done.\nAll good."))
@@ -80,11 +81,35 @@ func TestBubbleSizeFitsText(t *testing.T) {
 	assert.GreaterOrEqual(t, two-sh, int32(18))
 }
 
+// maxSummary is the longest summary domain.ParseAction accepts: 280 runes.
+const maxSummary = 280
+
+// The longest summary, in wide Latin, CJK or emoji, fits a surface of a
+// reasonable height that holds every line: nothing is capped or clipped.
+func TestBubbleSizeMaxSummary(t *testing.T) {
+	r := testRenderer(t)
+	for _, msg := range []string{strings.Repeat("W", maxSummary), strings.Repeat("Wé ", maxSummary/3),
+		strings.Repeat("漢", maxSummary), strings.Repeat("😀", maxSummary)} {
+		m := doneModel(false, msg)
+		w, h, err := bubbleSize(r, m)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, w, int32(bubbleMaxW))
+		assert.Less(t, h, int32(400), "a few lines")
+		m.bubbleAt = time.Now().Add(-time.Second)
+		renderAt(t, r, int(w), int(h), m, bubbleNow)
+		_, end, ok := span(r, "bubble", int(h), func(i int) (float64, float64) { return float64(w) / 2, float64(i) + 0.5 })
+		require.True(t, ok)
+		assert.Equal(t, int(h)-1-bubbleSlide-tailH, end, "the bubble ends at its tail, inside the surface")
+	}
+}
+
 // Without the pill's renderer the bubble surface is estimated, never
-// smaller than the measured one.
+// smaller than the measured one, for wide Latin, CJK and emoji too.
 func TestBubbleSizeEstimateCoversMeasure(t *testing.T) {
 	r := testRenderer(t)
-	for _, msg := range []string{"Done.", longSummary, longSummary + "\n" + longSummary + " " + longSummary} {
+	for _, msg := range []string{"Done.", longSummary, longSummary + "\n" + longSummary + " " + longSummary,
+		strings.Repeat("W", maxSummary), strings.Repeat("漢字", maxSummary/2), strings.Repeat("😀", maxSummary),
+		"完了しました 🎉\n" + strings.Repeat("ファイル", 30)} {
 		m := doneModel(false, msg)
 		mw, mh, err := bubbleSize(r, m)
 		require.NoError(t, err)

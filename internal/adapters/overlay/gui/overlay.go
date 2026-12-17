@@ -17,6 +17,7 @@ import (
 	"bnema.dev/neferclient"
 	"bnema.dev/neferclient/gui"
 	"bnema.dev/nefergui"
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
@@ -38,13 +39,14 @@ const (
 	pillEdge = margin + (surfaceH+pillH)/2
 	// tailH is the height of the bubble's tail, from cssTail.
 	tailH = 8
-	// bubbleMaxH caps the bubble surface; a summary that long is not one.
-	bubbleMaxH = 900
 )
 
 // Options places the overlay.
 type Options struct {
 	Top bool // top edge instead of bottom
+	// Log receives bubble failures, which never stop the pill; the zero
+	// Logger discards.
+	Log zerowrap.Logger
 }
 
 // Overlay implements ports.Overlay. Show never blocks.
@@ -134,23 +136,38 @@ func bubbleLayer(top bool, w, h int32) neferclient.LayerConfig {
 
 // bubbleSize is the logical size of the bubble surface for m's summary:
 // measured by r, or estimated generously when r is not built yet (the
-// bubble then sits against the pill side of the surface).
+// bubble then sits against the pill side of the surface). The height is not
+// capped: domain.ParseAction bounds an agent's finish summary to 280 runes,
+// a few lines at bubbleMaxW.
 func bubbleSize(r *nefergui.Renderer, m *model) (w, h int32, err error) {
 	if r == nil {
 		lines := 0
 		for line := range strings.Lines(m.summary()) {
-			// About 45 runes fit a 560px line at 15px; one more line
-			// absorbs the wrap at word boundaries.
-			lines += len([]rune(line))/45 + 2
+			// A 560px line holds about 35 columns of 15px text at the
+			// widest; a wide rune takes two. One more line absorbs the
+			// wrap at word boundaries.
+			lines += columns(line)/35 + 2
 		}
-		h := 2*12 + lines*21 + bubbleSlide + tailH
-		return bubbleMaxW, int32(min(h, bubbleMaxH)), nil
+		return bubbleMaxW, int32(2*12 + lines*21 + bubbleSlide + tailH), nil
 	}
 	fw, fh, err := r.Measure(m, func(f *nefergui.Frame, m *model) { bubbleView(f, m, time.Time{}, false) }, bubbleMaxW)
 	if err != nil {
 		return 0, 0, fmt.Errorf("measure bubble: %w", err)
 	}
-	return int32(math.Ceil(fw)), int32(min(math.Ceil(fh), bubbleMaxH)), nil
+	return int32(math.Ceil(fw)), int32(math.Ceil(fh)), nil
+}
+
+// columns counts s in text columns: CJK, Hangul, fullwidth forms and emoji
+// (from U+2E80, and the Hangul Jamo block) take two.
+func columns(s string) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r >= 0x2e80 || (r >= 0x1100 && r <= 0x115f) {
+			n++
+		}
+	}
+	return n
 }
 
 // owner is the app handler behind the gui.Router; everything runs on run's
@@ -180,57 +197,118 @@ func (w *owner) Closed(id neferclient.SurfaceID) {
 func viewNow(f *nefergui.Frame, m *model)   { view(f, m, time.Now()) }
 func bubbleNow(f *nefergui.Frame, m *model) { bubbleView(f, m, time.Now(), true) }
 
-// bubble owns the summary bubble's surface while a summary is shown.
-type bubble struct {
-	conn   *neferclient.Conn
-	router *gui.Router
-	w      *owner
-	top    bool
-	s      *gui.Surface[model]
-	text   string // the summary s shows
+// BubbleHost opens the bubble's layer surfaces, hosted on the overlay's
+// connection and drawing the overlay's model.
+type BubbleHost interface {
+	Open(cfg neferclient.LayerConfig) (BubbleSurface, error)
 }
 
-// sync shows m's summary, if any, on a surface sized to it, replacing a
-// bubble with another text and closing it once there is no summary.
-func (b *bubble) sync(m *model, measure *nefergui.Renderer) error {
-	text := m.summary()
+// BubbleSurface is one hosted bubble surface; Close also stops hosting it.
+type BubbleSurface interface {
+	ID() neferclient.SurfaceID
+	Renderer() *nefergui.Renderer
+	Invalidate()
+	Draw() error
+	Wake() <-chan struct{}
+	Timer() <-chan time.Time
+	Close() error
+	CloseAfterConn() error
+}
+
+// connHost is the BubbleHost of a live connection.
+type connHost struct {
+	conn   *neferclient.Conn
+	router *gui.Router
+	m      *model
+}
+
+func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
+	surf, err := h.conn.NewLayerSurface(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s := gui.NewSurface(h.conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, h.m, bubbleNow)
+	h.router.Add(s)
+	return &hosted{Surface: s, router: h.router}, nil
+}
+
+// hosted is a bubble surface the router feeds until Close.
+type hosted struct {
+	*gui.Surface[model]
+	router *gui.Router
+}
+
+func (s *hosted) Close() error {
+	s.router.Remove(s.ID())
+	return s.Surface.Close()
+}
+
+// bubble owns the summary bubble's surface while a summary is shown. Its
+// failures are logged and close the bubble: the pill goes on without it.
+type bubble struct {
+	host BubbleHost
+	w    *owner
+	m    *model
+	top  bool
+	log  zerowrap.Logger
+	s    BubbleSurface
+	text string // the summary s shows
+}
+
+// sync shows the model's summary, if any, on a surface sized to it,
+// replacing a bubble with another text and closing it once there is no
+// summary. measure is the pill's renderer: it shares the fonts and styles
+// the bubble's renderer will have; nil estimates the size.
+func (b *bubble) sync(measure *nefergui.Renderer) {
+	text := b.m.summary()
 	if b.s != nil && text == b.text {
-		return nil
+		return
 	}
-	if err := b.close(); err != nil {
-		return err
-	}
+	b.close()
 	if text == "" {
-		return nil
+		return
 	}
-	w, h, err := bubbleSize(measure, m)
+	b.m.bubbleAt = time.Time{}
+	w, h, err := bubbleSize(measure, b.m)
 	if err != nil {
-		return fmt.Errorf("overlay: %w", err)
+		b.fail(err)
+		return
 	}
-	surf, err := b.conn.NewLayerSurface(bubbleLayer(b.top, w, h))
+	s, err := b.host.Open(bubbleLayer(b.top, w, h))
 	if err != nil {
-		return fmt.Errorf("overlay: bubble surface: %w", err)
+		b.fail(fmt.Errorf("bubble surface: %w", err))
+		return
 	}
-	m.bubbleAt = time.Time{}
-	b.s = gui.NewSurface(b.conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, m, bubbleNow)
-	b.text = text
-	b.w.bubble, b.w.bubbleClosed = b.s.ID(), false
-	b.router.Add(b.s)
-	return nil
+	b.s, b.text = s, text
+	b.w.bubble, b.w.bubbleClosed = s.ID(), false
 }
 
 // close removes the bubble's surface, if any.
-func (b *bubble) close() error {
+func (b *bubble) close() {
 	if b.s == nil {
-		return nil
+		return
 	}
-	b.router.Remove(b.s.ID())
 	err := b.s.Close()
 	b.s, b.text, b.w.bubble, b.w.bubbleClosed = nil, "", 0, false
 	if err != nil {
-		return fmt.Errorf("overlay: close bubble: %w", err)
+		b.fail(fmt.Errorf("close bubble: %w", err))
 	}
-	return nil
+}
+
+// fail logs a bubble failure and closes the bubble. Error text may hold the
+// summary, so only debug lines carry it.
+func (b *bubble) fail(err error) {
+	ev := b.log.Warn().Str("err", domain.ErrorClass(err))
+	if b.log.Debug().Enabled() {
+		ev = ev.Str("err_text", err.Error())
+	}
+	ev.Msg("overlay bubble")
+	b.close()
+}
+
+// animate reports whether a live bubble is still sliding in.
+func (b *bubble) animate(now time.Time) bool {
+	return b.s != nil && b.m.bubbleFading(now)
 }
 
 // wake and timer are the bubble surface's channels; nil (never ready)
@@ -250,21 +328,22 @@ func (b *bubble) timer() <-chan time.Time {
 }
 
 // draw starts the bubble's slide once its renderer exists, then draws it.
-func (b *bubble) draw(m *model, now time.Time) error {
+// A bubble the compositor closed is dropped.
+func (b *bubble) draw(now time.Time) {
 	if b.s == nil {
-		return nil
+		return
 	}
 	if b.w.bubbleClosed {
-		return b.close()
+		b.close()
+		return
 	}
-	if m.bubbleAt.IsZero() && b.s.Renderer() != nil {
-		m.bubbleAt = now
+	if b.m.bubbleAt.IsZero() && b.s.Renderer() != nil {
+		b.m.bubbleAt = now
 		b.s.Invalidate()
 	}
 	if err := b.s.Draw(); err != nil {
-		return fmt.Errorf("overlay: bubble: %w", err)
+		b.fail(fmt.Errorf("draw bubble: %w", err))
 	}
-	return nil
 }
 
 func run(ctx context.Context, opts Options, views <-chan domain.View) (err error) {
@@ -276,7 +355,8 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 		return fmt.Errorf("overlay: connect: %w", err)
 	}
 	var s *gui.Surface[model]
-	b := &bubble{conn: conn, top: opts.Top}
+	m := newModel(opts.Top)
+	b := &bubble{m: m, top: opts.Top, log: opts.Log}
 	// Close the connection first (it drops every Wayland object and
 	// descriptor watch), then free the renderers' GPU resources.
 	defer func() {
@@ -292,13 +372,12 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 	if err != nil {
 		return fmt.Errorf("overlay: surface: %w", err)
 	}
-	m := newModel(opts.Top)
 	// The input region stays the click-through one from the layer config.
 	s = gui.NewSurface(conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, m, viewNow)
 	w := &owner{id: s.ID()}
 	router := gui.NewRouter(w)
 	router.Add(s)
-	b.router, b.w = router, w
+	b.host, b.w = &connHost{conn: conn, router: router, m: m}, w
 
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
@@ -313,17 +392,13 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 		case v := <-views:
 			m.set(v, time.Now())
 			s.Invalidate()
-			// The pill's renderer measures the bubble: it shares the
-			// fonts and styles the bubble's renderer will have.
-			if err := b.sync(m, s.Renderer()); err != nil {
-				return err
-			}
+			b.sync(s.Renderer())
 		case now := <-ticker.C:
 			if m.animate(now) {
 				s.Invalidate()
-				if b.s != nil {
-					b.s.Invalidate()
-				}
+			}
+			if b.animate(now) {
+				b.s.Invalidate()
 			}
 		case <-s.Wake():
 		case <-s.Timer(): // a frame waits for the GPU
@@ -336,8 +411,6 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 		if err := s.Draw(); err != nil {
 			return fmt.Errorf("overlay: %w", err)
 		}
-		if err := b.draw(m, time.Now()); err != nil {
-			return err
-		}
+		b.draw(time.Now())
 	}
 }

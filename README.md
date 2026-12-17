@@ -2,7 +2,7 @@
 
 Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows the microphone level. Press it again to stop capture and finish dictation. `anthropic` and `chatgpt` stream audio during capture, even with `live = false`; `openai` uploads it after capture stops.
 
-- Overlay: a click-through layer-shell pill drawn with NeferGUI; it never takes focus.
+- Overlay: a click-through layer-shell pill drawn with NeferGUI, and a speech bubble next to it for an agent's full summary; neither takes focus.
 - Typing: `zwp_virtual_keyboard_v1` with a keymap built from the transcript, so accents, `'`, `~`, `^` and non-Latin text come out exactly, whatever the keyboard layout or dead keys. Line breaks become spaces.
 - If typing fails, the text goes to the clipboard (`wl-copy`).
 - Audio: `pw-record`, 24 kHz mono, kept in memory.
@@ -46,9 +46,9 @@ Headless mode sends only the final transcript to the agent. Each command runs
 in a private NeferWL session with a text editor. The agent edits that document
 through a fixed set of tools and does not type into the focused desktop window
 or copy the transcript to the clipboard. The pill shows progress; the final
-summary appears in full in a speech bubble next to it. Results are saved in `$XDG_STATE_HOME/nefervox/results/` (default
-`~/.local/state/nefervox/results/`) as `document.txt` and, when capture is
-available, `screen.png`.
+summary appears in full in a speech bubble next to it. Results are saved in
+`$XDG_STATE_HOME/nefervox/results/` (default `~/.local/state/nefervox/results/`)
+as `document.txt` and, when capture is available, `screen.png`.
 
 A dictation shortcut pressed during a command, or the command shortcut during a
 dictation, is ignored. The mode is stored in

@@ -281,7 +281,7 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	overlay := gui.Start(gui.Options{Top: cfg.Position == "top"})
+	overlay := gui.Start(gui.Options{Top: cfg.Position == "top", Log: log})
 	defer func() {
 		_ = overlay.Close() // no-op once closed; Err waits for it
 		if oerr := overlay.Err(); oerr != nil {

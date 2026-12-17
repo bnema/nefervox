@@ -56,11 +56,15 @@ func (m *model) animate(now time.Time) bool {
 		return true
 	case domain.PhaseTranscribing, domain.PhaseWorking:
 		return true
-	case domain.PhaseDone:
-		// One frame past the end settles the bubble in its final place.
-		return m.summary() != "" && (m.bubbleAt.IsZero() || now.Sub(m.bubbleAt) < bubbleIn+tick)
 	}
+	// Done is still: only the bubble moves, see bubbleFading.
 	return false
+}
+
+// bubbleFading reports whether the bubble's slide, once started, still
+// moves. One frame past the end settles it in its final place.
+func (m *model) bubbleFading(now time.Time) bool {
+	return m.summary() != "" && !m.bubbleAt.IsZero() && now.Sub(m.bubbleAt) < bubbleIn+tick
 }
 
 // summary is the text of the bubble, or "" when there is none.

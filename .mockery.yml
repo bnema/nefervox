@@ -72,3 +72,11 @@ packages:
       filename: '{{.InterfaceName | snakecase}}_mock.go'
     interfaces:
       Closer:
+  bnema.dev/nefervox/internal/adapters/overlay/gui:
+    config:
+      dir: internal/mocks/overlay
+      pkgname: overlaymocks
+      filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
+    interfaces:
+      BubbleHost:
+      BubbleSurface:
