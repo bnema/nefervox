@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"strconv"
@@ -112,7 +113,7 @@ func TestTTYConfirmerDeclinesWithoutTerminal(t *testing.T) {
 func terminal(t *testing.T) (ttyConfirmer, *os.File) {
 	t.Helper()
 	user, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
-	require.NoError(t, err)
+	skipWithoutPTY(t, err)
 	t.Cleanup(func() { _ = user.Close() })
 	raw, err := user.SyscallConn()
 	require.NoError(t, err)
@@ -125,7 +126,22 @@ func terminal(t *testing.T) (ttyConfirmer, *os.File) {
 	}))
 	require.NoError(t, ioctlErr)
 	path := "/dev/pts/" + strconv.Itoa(n)
+	// Probe the slave, and keep it open: with no slave open, reads on the
+	// master fail with EIO until Confirm opens its own.
+	probe, err := os.OpenFile(path, os.O_RDWR, 0)
+	skipWithoutPTY(t, err)
+	t.Cleanup(func() { _ = probe.Close() })
 	return ttyConfirmer{open: func() (*os.File, error) { return os.OpenFile(path, os.O_RDWR, 0) }, isTerminal: term.IsTerminal}, user
+}
+
+// skipWithoutPTY skips when the host has no usable pseudo-terminals, as in
+// some containers.
+func skipWithoutPTY(t *testing.T, err error) {
+	t.Helper()
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES) || errors.Is(err, unix.ENXIO) {
+		t.Skipf("no pseudo-terminal: %v", err)
+	}
+	require.NoError(t, err)
 }
 
 func TestTTYConfirmerAnswers(t *testing.T) {
@@ -167,7 +183,7 @@ func TestTTYConfirmerCanceled(t *testing.T) {
 	_, err := bufio.NewReader(user).ReadString(' ')
 	require.NoError(t, err)
 	cancel()
-	// Confirm returns only once its reader goroutine has ended: Close must
+	// Confirm returns once its reader goroutine has ended: Close must
 	// interrupt the read, which fails if the terminal went blocking.
 	require.ErrorIs(t, <-done, context.Canceled)
 }
