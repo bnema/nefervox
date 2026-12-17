@@ -17,13 +17,15 @@ func TestSessionConfirm(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		press            domain.Command
+		pressAt          time.Duration // After the prompt appears.
 		timeout, elapsed time.Duration
 		want             bool
 	}{
-		{"press after prompt", domain.CommandPress, time.Second, 0, true},
-		{"stale press and default timeout", 0, 0, 15 * time.Second, false},
-		{"configured timeout", 0, 2 * time.Second, 2 * time.Second, false},
-		{"cancel", domain.CommandCancel, time.Second, 0, false},
+		{"press after grace", domain.CommandPress, 250 * time.Millisecond, time.Second, 0, true},
+		{"press inside grace", domain.CommandPress, 100 * time.Millisecond, time.Second, time.Second, false},
+		{"stale press and default timeout", 0, 0, 0, 15 * time.Second, false},
+		{"configured timeout", 0, 0, 2 * time.Second, 2 * time.Second, false},
+		{"cancel", domain.CommandCancel, 0, time.Second, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -61,7 +63,7 @@ func TestSessionConfirm(t *testing.T) {
 				cmds <- stale
 				synctest.Wait()
 				if tc.press != 0 {
-					cmds <- domain.Press{Cmd: tc.press, At: time.Now()}
+					cmds <- domain.Press{Cmd: tc.press, At: time.Now().Add(tc.pressAt)}
 				}
 				err := <-done
 				require.Equal(t, tc.want, confirmed)

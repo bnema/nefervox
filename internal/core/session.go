@@ -527,6 +527,11 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 	return nil
 }
 
+// confirmGrace ignores presses right after the prompt appears: a press that
+// was meant for something else (a double tap, a press released late) must
+// not confirm an action the user has not had time to read.
+const confirmGrace = 200 * time.Millisecond
+
 type confirmation struct {
 	ctx   context.Context
 	press <-chan time.Time
@@ -577,7 +582,7 @@ func (s *Session) Confirm(ctx context.Context, prompt string) (bool, error) {
 			if err := active.ctx.Err(); err != nil {
 				return false, err
 			}
-			if !at.Before(started) && at.Before(deadline) {
+			if !at.Before(started.Add(confirmGrace)) && at.Before(deadline) {
 				return true, nil
 			}
 		}
