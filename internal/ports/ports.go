@@ -143,8 +143,8 @@ type Executors interface {
 // Executor runs actions for one command.
 type Executor interface {
 	Brief() string
-	// Vision reports whether Run can return images. false withholds look
-	// even when the planner supports images.
+	// Vision reports whether Run can return images. false withholds look;
+	// the agent ANDs it with the planner's vision. Headless returns true.
 	Vision() bool
 	// Run may return tool errors wrapping domain.ErrActionFailed or
 	// domain.ErrActionUncertain; other errors abort the command.

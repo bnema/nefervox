@@ -67,7 +67,9 @@ func (c ttyConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) 
 		line, _ := bufio.NewReader(tty).ReadString('\n')
 		answer <- line
 	}()
-	// The reader ends before Confirm returns: Close unblocks its read.
+	// On a pollable terminal the reader ends before Confirm returns: Close
+	// unblocks its read. A descriptor the runtime cannot poll is handled in
+	// the cancel branch below.
 	select {
 	case line := <-answer:
 		_ = tty.Close()
@@ -78,9 +80,12 @@ func (c ttyConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) 
 		return false, nil
 	case <-ctx.Done():
 		_ = tty.Close()
-		// Close interrupts the read of a pollable terminal at once. Bound
-		// the wait anyway, so a descriptor the runtime cannot poll never
-		// hangs the command; the reader then ends with the process.
+		// Close interrupts the read of a pollable terminal at once. On a
+		// descriptor the runtime cannot poll, Close does not interrupt the
+		// read: the fd stays open until the in-flight read returns, which
+		// drops the last reference and closes it. Bound the wait, so such a
+		// descriptor never hangs the command; the reader then ends with
+		// its read or with the process.
 		d := c.joinTimeout
 		if d <= 0 {
 			d = time.Second
