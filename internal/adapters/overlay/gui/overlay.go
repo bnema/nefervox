@@ -423,7 +423,13 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 	}
 	var s *gui.Surface[model]
 	m := newModel(opts.Top)
+	m.stack.log = opts.Log
 	b := &bubble{m: m, top: opts.Top, log: opts.Log}
+	defer func() {
+		for _, e := range m.stack.entries {
+			m.stack.removed(e, "overlay closed")
+		}
+	}()
 	// Close the connection first (it drops every Wayland object and
 	// descriptor watch), then free the renderers' GPU resources.
 	defer func() {

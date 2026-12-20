@@ -112,6 +112,17 @@ func messageFor(v domain.View) bubbleMessage {
 	return msg
 }
 
+func (k bubbleKind) String() string {
+	switch k {
+	case bubbleError:
+		return "error"
+	case bubbleConfirm:
+		return "confirm"
+	default:
+		return "info"
+	}
+}
+
 func (k bubbleKind) borderColor() string {
 	switch k {
 	case bubbleError:

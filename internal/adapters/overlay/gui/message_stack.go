@@ -1,7 +1,11 @@
 package gui
 
 import (
+	"strconv"
 	"time"
+	"unicode/utf8"
+
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/core"
 )
@@ -18,12 +22,14 @@ type messageStack struct {
 	entries []stackEntry // newest first, regardless of pill position
 	nextID  uint64
 	paused  time.Time
+	log     zerowrap.Logger
 }
 
 type stackEntry struct {
 	message     bubbleMessage
 	id          uint64
 	fadeAt      time.Time
+	fading      bool
 	from        float64
 	target      int
 	slideAt     time.Time
@@ -59,11 +65,14 @@ func (s *messageStack) add(message bubbleMessage, now time.Time) {
 	s.nextID++
 	entry := stackEntry{message: message, id: s.nextID, fadeAt: s.fadeClock(now).Add(hold), slideAt: now}
 	if len(s.entries) == stackLimit {
+		s.removed(s.entries[stackLimit-1], "capacity")
 		s.entries = s.entries[:stackLimit-1]
 	}
 	s.entries = append(s.entries, stackEntry{})
 	copy(s.entries[1:], s.entries)
 	s.entries[0] = entry
+	s.log.Info().Str("component", "overlay").Str("id", strconv.FormatUint(entry.id, 10)).Str("kind", message.kind.String()).Int("len", utf8.RuneCountInString(message.full)).Msg("bubble shown")
+	s.log.Debug().Str("component", "overlay").Str("id", strconv.FormatUint(entry.id, 10)).Str("text", message.full).Msg("bubble text")
 	s.retarget(now)
 }
 
@@ -79,8 +88,14 @@ func (s *messageStack) retarget(now time.Time) {
 func (s *messageStack) expire(now time.Time) {
 	kept := s.entries[:0]
 	for _, e := range s.entries {
+		if !e.fading && !s.fadeClock(now).Before(e.fadeAt) {
+			e.fading = true
+			s.log.Info().Str("component", "overlay").Str("id", strconv.FormatUint(e.id, 10)).Msg("bubble fade")
+		}
 		if s.opacity(e, now) > 0 {
 			kept = append(kept, e)
+		} else {
+			s.removed(e, "expired")
 		}
 	}
 	clear(s.entries[len(kept):])
@@ -94,10 +109,16 @@ func (s *messageStack) hover(on bool, now time.Time) {
 	if on && s.paused.IsZero() {
 		s.expire(now)
 		s.paused = now
+		s.log.Info().Str("component", "overlay").Msg("bubble hover pause")
 	} else if !on && !s.paused.IsZero() {
 		for i := range s.entries {
 			s.entries[i].fadeAt = s.entries[i].fadeAt.Add(now.Sub(s.paused))
 		}
 		s.paused = time.Time{}
+		s.log.Info().Str("component", "overlay").Msg("bubble hover resume")
 	}
+}
+
+func (s *messageStack) removed(e stackEntry, reason string) {
+	s.log.Info().Str("component", "overlay").Str("id", strconv.FormatUint(e.id, 10)).Str("reason", reason).Msg("bubble removed")
 }
