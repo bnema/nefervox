@@ -39,6 +39,10 @@ func (x *executor) launch(ctx context.Context, id string, before model) (domain.
 			x.log.Debug().Err(err).Str("app_id", id).Msg("application spawn failed")
 			return model{}, fmt.Errorf("%w: could not open %s", domain.ErrActionFailed, entry.Name)
 		}
+		if x.looker != nil {
+			x.looker.previous = lastLook{}
+		}
+		x.guard.recordLook(focusState{})
 		after, err := x.waitModelFor(ctx, launchTimeout, func(m model) (bool, error) {
 			for _, w := range m.Windows {
 				seen = seen || match(w)

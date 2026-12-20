@@ -35,6 +35,9 @@ func TestRunLaunch(t *testing.T) {
 				defer func() { require.NoError(t, x.Close()) }()
 				sp := newAppSpawnerDouble(t)
 				x.catalog[entry.ID], x.spawner = entry, sp
+				x.hands = &hands{} // No display: the keyboard must reject before injection.
+				x.looker = &outputLooker{previous: lastLook{output: "DP-1"}}
+				x.guard.recordLook(focusOf(c.Snapshot()))
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				sp.EXPECT().Spawn(entry, display).RunAndReturn(func(apps.Entry, string) (int, error) {
@@ -85,6 +88,12 @@ func TestRunLaunch(t *testing.T) {
 					require.ErrorIs(t, x.guard.check(), domain.ErrFocusChanged)
 				case "no window", "new window without focus":
 					require.Equal(t, "launched Editor; no new window appeared, look again", got.Text)
+					_, err := x.Run(ctx, domain.Action{Tool: domain.ToolTypeText, Text: "hello"})
+					require.ErrorContains(t, err, "call look first")
+					require.ErrorIs(t, x.guard.beginGesture(true, true), domain.ErrKeyboardTargetUnverified)
+					x.guard.recordLook(focusOf(c.Snapshot()))
+					require.NoError(t, x.guard.beginGesture(true, true))
+					x.guard.settleHand()
 					require.NoError(t, x.guard.check())
 				case "spawn error":
 					require.NotContains(t, err.Error(), "private exec detail")
