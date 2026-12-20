@@ -99,7 +99,40 @@ func (e Executors) Open(ctx context.Context, vision bool) (ports.Executor, error
 		}
 		return nil, errors.Join(ctx.Err(), c.Shutdown())
 	}
+	if src != nil {
+		if err := awaitInputReady(ctx, src); err != nil {
+			return nil, errors.Join(err, src.Close(), c.Shutdown())
+		}
+	}
 	return newExecutor(c, src, e.Opts, vision), nil
+}
+
+const inputReadyTimeout = 2 * time.Second
+
+// awaitInputReady waits for the first reset of a new input subscription so
+// that a locked or ended session fails Open instead of the first action.
+// Other events before the reset are skipped. A silent stream fails after
+// inputReadyTimeout.
+func awaitInputReady(ctx context.Context, src InputStream) error {
+	waitCtx, cancel := context.WithTimeout(ctx, inputReadyTimeout)
+	defer cancel()
+	for {
+		ev, err := src.Next(waitCtx)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil:
+			return sessionLoss("desktop input stream", err)
+		}
+		switch ev.Kind {
+		case control.EventReset:
+			return nil
+		case control.EventLocked:
+			return domain.ErrDesktopLocked
+		case control.EventEnd, control.EventDisconnected:
+			return sessionLoss("desktop input stream", ev.Err)
+		}
+	}
 }
 
 func (o NeferWLOptions) subscribe(ctx context.Context) (InputStream, error) {

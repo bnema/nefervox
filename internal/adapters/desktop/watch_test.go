@@ -312,3 +312,67 @@ func TestHandFocusSettleWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestAwaitInputReady(t *testing.T) {
+	ended := errors.New("session ended")
+	for _, tt := range []struct {
+		name   string
+		events []control.Event
+		err    error
+		cancel bool
+		want   error
+	}{
+		{name: "reset", events: []control.Event{{Kind: control.EventReset}}},
+		{name: "input before reset", events: []control.Event{{Kind: control.EventInput}, {Kind: control.EventReset}}},
+		{name: "locked", events: []control.Event{{Kind: control.EventLocked}}, want: domain.ErrDesktopLocked},
+		{name: "end", events: []control.Event{{Kind: control.EventEnd, Err: ended}}, want: domain.ErrSessionLost},
+		{name: "disconnected", events: []control.Event{{Kind: control.EventDisconnected}}, want: domain.ErrSessionLost},
+		{name: "error", err: ended, want: domain.ErrSessionLost},
+		{name: "silent", want: context.DeadlineExceeded},
+		{name: "cancelled", cancel: true, want: context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFeed()
+				src := desktopmocks.NewMockInputStream(t)
+				src.EXPECT().Next(mock.Anything).RunAndReturn(func(ctx context.Context) (control.Event, error) {
+					select {
+					case ev := <-f.events:
+						return ev, nil
+					case err := <-f.errs:
+						return control.Event{}, err
+					case <-ctx.Done():
+						return control.Event{}, ctx.Err()
+					}
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go func() {
+					for _, ev := range tt.events {
+						f.events <- ev
+					}
+					if tt.err != nil {
+						f.errs <- tt.err
+					}
+					if tt.cancel {
+						cancel()
+					}
+				}()
+				start := time.Now()
+				err := awaitInputReady(ctx, src)
+				if tt.want == nil {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorIs(t, err, tt.want)
+				if tt.name == "silent" {
+					require.ErrorIs(t, err, domain.ErrSessionLost)
+					require.Equal(t, inputReadyTimeout, time.Since(start))
+				}
+				if tt.name == "end" {
+					require.ErrorIs(t, err, ended)
+				}
+			})
+		})
+	}
+}
