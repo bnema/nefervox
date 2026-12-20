@@ -38,3 +38,29 @@ func TestStackInputRects(t *testing.T) {
 		})
 	}
 }
+
+func TestCardShrinkWrap(t *testing.T) {
+	r := testRenderer(t)
+	for _, tc := range []struct {
+		name       string
+		kind       bubbleKind
+		text       string
+		minH, maxH int32
+	}{
+		{"info", bubbleInfo, "Short text", 46, 53},
+		{"confirm", bubbleConfirm, "Short text", 46, 53},
+		{"error title", bubbleError, "Short text", 62, 70},
+		{"wrap", bubbleConfirm, longSummary, 65, 115},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box, err := measureCard(r, bubbleMessage{text: tc.text, kind: tc.kind})
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, box.h, tc.minH)
+			assert.LessOrEqual(t, box.h, tc.maxH)
+			assert.LessOrEqual(t, box.w, int32(bubbleMaxW))
+			if tc.name != "wrap" {
+				assert.Less(t, box.w, int32(200))
+			}
+		})
+	}
+}

@@ -279,6 +279,7 @@ type bubble struct {
 	log           zerowrap.Logger
 	s             BubbleSurface
 	width, height int32
+	estimated     bool
 }
 
 // sync measures added entries and only replaces the layer when its size changes.
@@ -292,18 +293,27 @@ func (b *bubble) sync(measure *nefergui.Renderer, now time.Time) {
 	if b.m.layout.icons == nil {
 		b.m.layout.icons = make(iconCache)
 	}
+	if b.estimated && measure != nil {
+		b.m.layout.boxes = nil
+	}
+	b.estimated = measure == nil
 	boxes := make(map[uint64]bubbleBox, len(stack.entries))
 	var w int32
 	h := int32(stackGap)
 	for _, e := range stack.entries {
 		box, ok := b.m.layout.boxes[e.id]
 		if !ok {
-			bw, bh, err := bubbleSize(measure, &model{message: e.message})
-			if err != nil {
-				b.fail("measure", err)
-				return
+			if measure == nil {
+				bw, bh, _ := bubbleSize(nil, &model{message: e.message})
+				box = bubbleBox{bw, bh - bubbleSlide - tailH + 20}
+			} else {
+				var err error
+				box, err = measureCard(measure, e.message)
+				if err != nil {
+					b.fail("measure", err)
+					return
+				}
 			}
-			box = bubbleBox{bw, bh - bubbleSlide - tailH + 20}
 		}
 		boxes[e.id] = box
 		w = max(w, box.w)
@@ -509,6 +519,12 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 		}
 		if err := s.Draw(); err != nil {
 			return fmt.Errorf("overlay: %w", err)
+		}
+		if b.s != nil && b.estimated && s.Renderer() != nil {
+			b.sync(s.Renderer(), time.Now())
+			if b.s != nil {
+				b.s.Invalidate()
+			}
 		}
 		b.draw()
 	}

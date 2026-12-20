@@ -19,6 +19,33 @@ type stackLayout struct {
 	icons iconCache
 }
 
+const iconCSS = "width:16px;height:16px;flex-shrink:0;margin-top:2.5px"
+
+func cardCSS(kind bubbleKind, alpha float64) string {
+	color := kind.borderColor()
+	if color == "" {
+		color = "rgba(255,255,255,0.5)"
+	}
+	return fmt.Sprintf(cssBubble, bubbleMaxW, alpha) + fmt.Sprintf(";border:%dpx solid %s", bubbleBorder, color)
+}
+
+func cardContents(col nefergui.Node, msg bubbleMessage, alpha float64) nefergui.Node {
+	row := col.Row(nefergui.Inline("align-items:flex-start;gap:8px"))
+	text := row.Column(nefergui.Inline("min-width:0;flex-grow:1;flex-shrink:1"))
+	if msg.kind == bubbleError {
+		text.Text("Error", nefergui.Inline(fmt.Sprintf("color:#ff5252;font-size:12px;font-weight:700;line-height:1.4;opacity:%.2f", alpha)))
+	}
+	text.Text(msg.text, nefergui.Inline(fmt.Sprintf(cssMessage, alpha)))
+	return row
+}
+
+func measureCard(r *nefergui.Renderer, msg bubbleMessage) (bubbleBox, error) {
+	w, h, err := r.Measure(&msg, func(f *nefergui.Frame, msg *bubbleMessage) {
+		cardContents(f.Root(nefergui.Inline(cardCSS(msg.kind, 1))), *msg, 1).Box(nefergui.Inline(iconCSS))
+	}, bubbleMaxW)
+	return bubbleBox{int32(math.Ceil(w)), int32(math.Ceil(h))}, err
+}
+
 func (l *stackLayout) view(f *nefergui.Frame, m *model, now time.Time, scale float64) {
 	w, h := f.Size()
 	root := f.Root().Stack(nefergui.Inline("width:100%;height:100%"))
@@ -50,15 +77,10 @@ func (l *stackLayout) view(f *nefergui.Frame, m *model, now time.Time, scale flo
 			continue
 		}
 		key := fmt.Sprintf("bubble-%d", e.id)
-		css := fmt.Sprintf(cssBubble, bubbleMaxW, alpha)
-		if ink := e.message.kind.borderColor(); ink != "" {
-			css += fmt.Sprintf(";border:%dpx solid %s", bubbleBorder, ink)
-		}
-		col := root.Column(nefergui.Key(key), nefergui.Inline(css)).Rect(x, y, float64(box.w), float64(box.h))
-		col.Text(e.message.text, nefergui.Inline(fmt.Sprintf(cssMessage, alpha)))
-		row := col.Row(nefergui.Inline("justify-content:flex-end;height:20px"))
+		col := root.Column(nefergui.Key(key), nefergui.Inline(cardCSS(e.message.kind, alpha))).Rect(x, y, float64(box.w), float64(box.h))
+		row := cardContents(col, e.message, alpha)
 		pixelSize := int(math.Ceil(iconSize * max(1, scale)))
-		row.Image(l.icons.get(e.icon(now), pixelSize, color.NRGBA{R: 255, G: 255, B: 255, A: 255}), nefergui.Key(copyKey(e.id)), nefergui.Inline(fmt.Sprintf("width:16px;height:16px;opacity:%.2f", alpha)))
+		row.Image(l.icons.get(e.icon(now), pixelSize, color.NRGBA{R: 255, G: 255, B: 255, A: 255}), nefergui.Key(copyKey(e.id)), nefergui.Inline(iconCSS+fmt.Sprintf(";opacity:%.2f", alpha)))
 		x0, y0 := max(0, int32(x)), max(0, int32(y))
 		x1, y1 := min(int32(w), int32(x)+box.w), min(int32(h), int32(y)+box.h)
 		if x1 > x0 && y1 > y0 {
