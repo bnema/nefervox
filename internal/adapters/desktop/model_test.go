@@ -156,3 +156,25 @@ func TestWorkspaceNumbers(t *testing.T) {
 		require.Zero(t, entries[100].Number)
 	})
 }
+
+// Hotplug: the window enters an output before the compositor describes it.
+func TestWindowOutputDescribedLater(t *testing.T) {
+	b := newModelBuilder()
+	p := b.announceWindow()
+	p.state([]byte{2, 0, 0, 0})
+	p.output(7, true)               // output_enter
+	outputs := map[uint32]outInfo{} // wl_output not yet done
+	b.windowDone(p.ID, func(id uint32) string { return outputs[id].Name })
+	b.updateOutputs(outputs)
+	require.Empty(t, b.current.Windows[0].Outputs)
+	require.Empty(t, b.current.FocusedOutput())
+	outputs[7] = outInfo{Name: "HDMI-A-1"} // wl_output.done
+	b.updateOutputs(outputs)
+	require.Equal(t, []string{"HDMI-A-1"}, b.current.Windows[0].Outputs)
+	require.Equal(t, "HDMI-A-1", b.current.FocusedOutput())
+	delete(outputs, 7) // unplugged before output_leave
+	b.updateOutputs(outputs)
+	require.Empty(t, b.current.Windows[0].Outputs)
+	b.windowClosed(p.ID)
+	require.Empty(t, b.windowOutputs)
+}

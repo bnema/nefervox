@@ -109,11 +109,14 @@ type modelBuilder struct {
 	// Committed workspace membership remains keyed by object ID so output
 	// descriptions arriving later can be associated without exposing pending edits.
 	workspaceBatch map[uint32][]workspaceEntry
-	current        model
+	// windowOutputs keeps each committed window's output object IDs, so its
+	// output names follow descriptions that arrive after its done.
+	windowOutputs map[uint64][]uint32
+	current       model
 }
 
 func newModelBuilder() *modelBuilder {
-	return &modelBuilder{pending: make(map[uint64]*pendingWindow), groups: make(map[uint32]*workspaceGroup)}
+	return &modelBuilder{pending: make(map[uint64]*pendingWindow), groups: make(map[uint32]*workspaceGroup), windowOutputs: make(map[uint64][]uint32)}
 }
 
 func (b *modelBuilder) announceWindow() *pendingWindow {
@@ -157,11 +160,8 @@ func (b *modelBuilder) windowDone(id uint64, resolve func(uint32) string) {
 		return
 	}
 	w := p.winInfo
-	for _, oid := range p.outputs {
-		if name := resolve(oid); name != "" {
-			w.Outputs = append(w.Outputs, name)
-		}
-	}
+	b.windowOutputs[id] = slices.Clone(p.outputs)
+	w.Outputs = outputNames(b.windowOutputs[id], resolve)
 	i, found := slices.BinarySearchFunc(b.current.Windows, id, func(w winInfo, id uint64) int { return cmp.Compare(w.ID, id) })
 	if found {
 		b.current.Windows[i] = w
@@ -170,8 +170,19 @@ func (b *modelBuilder) windowDone(id uint64, resolve func(uint32) string) {
 	}
 }
 
+func outputNames(ids []uint32, resolve func(uint32) string) []string {
+	var names []string
+	for _, id := range ids {
+		if name := resolve(id); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func (b *modelBuilder) windowClosed(id uint64) {
 	delete(b.pending, id)
+	delete(b.windowOutputs, id)
 	b.current.Windows = slices.DeleteFunc(b.current.Windows, func(w winInfo) bool { return w.ID == id })
 }
 
@@ -229,6 +240,13 @@ func (b *modelBuilder) updateOutputs(outputs map[uint32]outInfo) {
 		b.current.Outputs = append(b.current.Outputs, o)
 	}
 	slices.SortFunc(b.current.Outputs, func(a, b outInfo) int { return cmp.Compare(a.Name, b.Name) })
+	// An output described after a window's done, or renamed, updates the
+	// committed window without waiting for its next done.
+	resolve := func(id uint32) string { return outputs[id].Name }
+	for i := range b.current.Windows {
+		w := &b.current.Windows[i]
+		w.Outputs = outputNames(b.windowOutputs[w.ID], resolve)
+	}
 }
 
 func (b *modelBuilder) workspaceTarget(outputs map[uint32]outInfo, output string, n int) (uint32, bool) {
