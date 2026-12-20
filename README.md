@@ -113,7 +113,11 @@ Press the command shortcut within `agent.confirm-timeout` to approve in the
 pill, or answer `y` at the terminal with `nefervox agent --desktop`.
 
 **Guard.** The command stops if focus moves to a window the agent did not
-expect. On NeferWL with `read`, it also stops on lock or on keyboard or mouse
+expect. `focus_window` expects its target, `toggle_fullscreen` keeps the
+current focus, and `close_window` accepts the compositor's next focus only
+when it closed the focused window. `focus_workspace` accepts the focus seen
+when the workspace becomes active, because the protocols do not say which
+windows a workspace holds. On NeferWL with `read`, it also stops on lock or on keyboard or mouse
 input after the first gesture. Input during an agent hand gesture and for
 300 ms afterward does not count as takeover. Focus changes during that interval
 are accepted so a click can move focus. Run `nefervox cancel` to stop a command.

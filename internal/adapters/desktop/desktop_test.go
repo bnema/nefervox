@@ -82,6 +82,23 @@ func TestDesktopGestures(t *testing.T) {
 		{"close", domain.Action{Tool: domain.ToolCloseWindow, Window: 2}, func(m *model) { m.Windows = m.Windows[:1] }, nil, "window 2 closed"},
 		{"workspace", domain.Action{Tool: domain.ToolFocusWorkspace, Workspace: 2}, func(m *model) { m.Outputs[0].Workspaces[0].Active = false; m.Outputs[0].Workspaces[1].Active = true }, nil, "shows #2"},
 		{"current", domain.Action{Tool: domain.ToolFocusWorkspace, Workspace: -1}, nil, nil, "already shown"},
+		{"fullscreen with unrelated focus", domain.Action{Tool: domain.ToolToggleFullscreen, Window: 2}, func(m *model) {
+			m.Windows[1].Fullscreen = true
+			m.Windows[0].Activated = false
+			m.Windows[1].Activated = true
+		}, domain.ErrFocusChanged, ""},
+		{"close focused accepts next focus", domain.Action{Tool: domain.ToolCloseWindow, Window: 1}, func(m *model) { m.Windows = m.Windows[1:]; m.Windows[0].Activated = true }, nil, "window 1 closed; DP-1 shows #1, focused 2"},
+		{"close unfocused keeps focus", domain.Action{Tool: domain.ToolCloseWindow, Window: 2}, func(m *model) { m.Windows = m.Windows[:1]; m.Windows[0].Activated = false }, domain.ErrFocusChanged, ""},
+		{"focus with another window focused", domain.Action{Tool: domain.ToolFocusWindow, Window: 2}, func(m *model) {
+			m.Windows[0].Activated = false
+			m.Windows = append(m.Windows, winInfo{ID: 3, Outputs: []string{"DP-1"}, Activated: true})
+		}, domain.ErrFocusChanged, ""},
+		{"workspace accepts its focus", domain.Action{Tool: domain.ToolFocusWorkspace, Workspace: 2}, func(m *model) {
+			m.Outputs[0].Workspaces[0].Active = false
+			m.Outputs[0].Workspaces[1].Active = true
+			m.Windows[0].Activated = false
+			m.Windows[1].Activated = true
+		}, nil, "shows #2, focused 2"},
 		{"stale", domain.Action{Tool: domain.ToolCloseWindow, Window: 99}, nil, domain.ErrStaleTarget, ""},
 		{"timeout", domain.Action{Tool: domain.ToolToggleFullscreen, Window: 2}, nil, domain.ErrActionUncertain, ""},
 		{"takeover", domain.Action{Tool: domain.ToolCloseWindow, Window: 2}, nil, domain.ErrUserTakeover, ""},
@@ -101,11 +118,11 @@ func TestDesktopGestures(t *testing.T) {
 					var call *mock.Call
 					switch tt.action.Tool {
 					case domain.ToolFocusWindow:
-						call = c.EXPECT().Activate(ctx, uint64(2)).Return(nil).Call.Once()
+						call = c.EXPECT().Activate(ctx, tt.action.Window).Return(nil).Call.Once()
 					case domain.ToolToggleFullscreen:
-						call = c.EXPECT().SetFullscreen(ctx, uint64(2), true).Return(nil).Call.Once()
+						call = c.EXPECT().SetFullscreen(ctx, tt.action.Window, true).Return(nil).Call.Once()
 					case domain.ToolCloseWindow:
-						call = c.EXPECT().Close(ctx, uint64(2)).Return(nil).Call.Once()
+						call = c.EXPECT().Close(ctx, tt.action.Window).Return(nil).Call.Once()
 					case domain.ToolFocusWorkspace:
 						call = c.EXPECT().ActivateWorkspace(ctx, "DP-1", 2).Return(nil).Call.Once()
 					}

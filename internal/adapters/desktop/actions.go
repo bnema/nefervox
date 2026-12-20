@@ -34,7 +34,10 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 			}
 			return domain.ToolResult{}, fmt.Errorf("%w: no active workspace on focused screen", domain.ErrActionFailed)
 		}
-		return x.gesture(m, 0, 0, func() (model, error) {
+		// The protocols do not say which windows a workspace holds, so the
+		// focus observed when the workspace became active is accepted.
+		// Any later change trips the guard.
+		return x.gesture(m, 0, focusedID, func() (model, error) {
 			if err := x.client.ActivateWorkspace(ctx, output, a.Workspace); err != nil {
 				return model{}, err
 			}
@@ -51,9 +54,17 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 		if !ok {
 			return domain.ToolResult{}, domain.ErrStaleTarget
 		}
-		var expected uint64
-		if a.Tool == domain.ToolFocusWindow {
-			expected = w.ID
+		before := focusedID(m)
+		expected := func(after model) uint64 {
+			switch {
+			case a.Tool == domain.ToolFocusWindow:
+				return w.ID
+			case a.Tool == domain.ToolCloseWindow && before == w.ID:
+				// The compositor picks the next focus.
+				return focusedID(after)
+			default:
+				return before
+			}
 		}
 		return x.gesture(m, a.Window, expected, func() (model, error) {
 			switch a.Tool {
@@ -88,20 +99,19 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 	}
 }
 
-func (x *executor) gesture(before model, id, target uint64, run func() (model, error)) (domain.ToolResult, error) {
+// gesture runs a window or workspace request. On success, expected names the
+// focus the gesture may leave from the model where it completed; any other
+// focus trips the guard. Failed or uncertain gestures keep the focus from before.
+func (x *executor) gesture(before model, id uint64, expected func(after model) uint64, run func() (model, error)) (domain.ToolResult, error) {
 	if err := x.guard.begin(false); err != nil {
 		return domain.ToolResult{}, err
 	}
-	// Failed or uncertain gestures must not silently adopt a new focus.
-	expected := focusedID(before)
+	focus := focusedID(before)
 	after, err := run()
 	if err == nil {
-		expected = focusedID(after)
-		if target != 0 {
-			expected = target
-		}
+		focus = expected(after)
 	}
-	x.guard.settle(expected)
+	x.guard.settle(focus)
 	if loss := x.guard.LossErr(); loss != nil {
 		return domain.ToolResult{}, loss
 	}
