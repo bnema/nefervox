@@ -99,6 +99,7 @@ type ToolSet struct {
 
 type PlanRequest struct {
 	Text, Brief string
+	History     string
 	Vision      bool
 	Tools       ToolSet
 }

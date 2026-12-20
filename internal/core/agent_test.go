@@ -65,7 +65,8 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 		ws.EXPECT().Lost().Return(nil).Once()
 		ws.EXPECT().Vision().Return(true).Maybe() // asked only when the planner has vision
 		ws.EXPECT().Brief().Return("editor brief").Once()
-		planner.EXPECT().Begin(planMatches(transcript, "editor brief", false, set)).RunAndReturn(func(domain.PlanRequest) ports.PlanConversation {
+		planner.EXPECT().Begin(planMatches(transcript, "editor brief", false, set)).RunAndReturn(func(req domain.PlanRequest) ports.PlanConversation {
+			require.Empty(t, req.History)
 			sequence = append(sequence, "begin")
 			return conv
 		}).Once()

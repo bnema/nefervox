@@ -20,9 +20,9 @@ type commandRecording struct {
 	appended  int
 }
 
-func (a *Agent) startRecording(start time.Time, mode domain.CommandMode, text string) *commandRecording {
+func (a *Agent) startRecording(start time.Time, mode domain.CommandMode, text string) (*commandRecording, []domain.SessionEvent) {
 	if a.Sessions == nil {
-		return nil
+		return nil, nil
 	}
 	r := &commandRecording{log: a.Log.WithField("component", "sessions"), start: start, mode: mode, text: text}
 	_, err := a.Sessions.Prune(start, a.SessionRetention)
@@ -30,11 +30,11 @@ func (a *Agent) startRecording(start time.Time, mode domain.CommandMode, text st
 	session, prior, err := a.Sessions.Open(start, mode, a.SessionGap)
 	if err != nil {
 		r.warn("open", err)
-		return r
+		return r, nil
 	}
 	r.session, r.continued = session, len(prior) > 0
 	r.write(domain.SessionEvent{Type: domain.SessionEventCommand, At: start, Text: text})
-	return r
+	return r, prior
 }
 
 func (r *commandRecording) warn(op string, err error) {

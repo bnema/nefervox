@@ -53,7 +53,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	log.Debug().Str("mode", mode.String()).Str("provider", a.Provider).Str("model", a.Model).
 		Str("text", text).Msg("agent command start")
 
-	recording := a.startRecording(start, mode, text)
+	recording, prior := a.startRecording(start, mode, text)
 	if recording != nil {
 		defer func() { recording.finish(result, err) }()
 	}
@@ -145,7 +145,10 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	for _, spec := range tools.Specs(vision) {
 		advertised[spec.Name] = true
 	}
-	conv := a.Planner.Begin(domain.PlanRequest{Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools})
+	conv := a.Planner.Begin(domain.PlanRequest{
+		Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools,
+		History: domain.RenderSessionContext(prior, 6000),
+	})
 	var finished bool
 	declinedTurn := -1 // the turn in which the user declined, -1 if none
 	var summary, title string

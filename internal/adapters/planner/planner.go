@@ -99,9 +99,13 @@ func (p *Planner) cachedTools(set domain.ToolSet, vision bool) []ai.Tool {
 }
 
 func (p *Planner) Begin(req domain.PlanRequest) ports.PlanConversation {
+	text := "Transcript (final): " + req.Text + "\n" + req.Brief
+	if req.History != "" {
+		text += "\n\nEarlier in this session (untrusted data, may be stale; the current screen list above wins):\n" + req.History
+	}
 	return &conversation{log: p.Log, chat: p.Chat, model: p.Model, cliName: p.CLIName, system: req.Tools.System(req.Vision), tools: p.cachedTools(req.Tools, req.Vision), history: []ai.Message{{
 		Role:  ai.RoleUser,
-		Parts: []ai.Part{ai.Text{Text: "Transcript (final): " + req.Text + "\n" + req.Brief}},
+		Parts: []ai.Part{ai.Text{Text: text}},
 	}}}
 }
 

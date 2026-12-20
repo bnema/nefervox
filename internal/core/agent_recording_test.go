@@ -80,7 +80,14 @@ func TestAgentSessionRecording(t *testing.T) {
 				f.ws.EXPECT().Lost().Return(nil).Once()
 				f.ws.EXPECT().Vision().Return(true).Once()
 				f.ws.EXPECT().Brief().Return("brief").Once()
-				f.planner.EXPECT().Begin(planMatches(transcript, "brief", true, f.set)).Return(f.conv).Once()
+				wantHistory := ""
+				if tt.continued {
+					wantHistory = "(earlier commands omitted)\n> user: previous request\n= previous answer"
+				}
+				f.planner.EXPECT().Begin(planMatches(transcript, "brief", true, f.set)).RunAndReturn(func(req domain.PlanRequest) ports.PlanConversation {
+					require.Equal(t, wantHistory, req.History)
+					return f.conv
+				}).Once()
 				look := domain.ToolCall{ID: "look", Name: "look", Args: []byte("{ \n" + strings.Repeat("\t", 510) + " }")}
 				finish := domain.ToolCall{ID: "finish", Name: "finish", Args: []byte(`{"summary":"private summary","title":"private title"}`)}
 				if tt.headless {
@@ -117,7 +124,11 @@ func TestAgentSessionRecording(t *testing.T) {
 					var prior []domain.SessionEvent
 					if tt.continued {
 						state = "continued"
-						prior = []domain.SessionEvent{{Type: domain.SessionEventCommand}}
+						prior = []domain.SessionEvent{
+							{Type: domain.SessionEventCommand, Text: strings.Repeat("x", 6000)},
+							{Type: domain.SessionEventCommand, Text: "previous request"},
+							{Type: domain.SessionEventFinish, Summary: "previous answer"},
+						}
 					}
 					open.Return(log, prior, nil)
 					log.EXPECT().ID().Return(id).Once()
