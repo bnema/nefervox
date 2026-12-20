@@ -53,11 +53,11 @@ func TestAgentInfoLogHoldsNoText(t *testing.T) {
 
 func TestAgentDebugLogsToolCalls(t *testing.T) {
 	logs := runLoggedCommand(t, "debug")
-	require.Contains(t, logs, `{"level":"debug","mode":"headless","provider":"anthropic","model":"claude-test","text":"request",`)
+	require.Contains(t, logs, `{"level":"debug","component":"agent","mode":"headless","provider":"anthropic","model":"claude-test","text":"request",`)
 	require.Contains(t, logs, `"tool":"look","call_id":"c1","args":{},"result":"`+strings.Repeat("é", debugResultRunes)+`…","is_error":false,"image_bytes":16,`)
 	require.Contains(t, logs, `"tool":"type_text","call_id":"c2","args":{"text":"TYPED-SECRET"},"result":"`+domain.ErrActionFailed.Error()+`: TOOL-ERROR-SECRET","is_error":true,`)
 	require.Contains(t, logs, `"tool":"finish","call_id":"c3","args":{"summary":"SUMMARY-SECRET"},"result":"ok","is_error":false,`)
-	require.Contains(t, logs, `{"level":"debug","summary":"SUMMARY-SECRET","artifact":"",`)
+	require.Contains(t, logs, `{"level":"debug","component":"agent","summary":"SUMMARY-SECRET","artifact":"",`)
 	require.Contains(t, logs, `"message":"agent command start"`)
 	require.Contains(t, logs, `"message":"agent summary"`)
 	require.NotContains(t, logs, "PNG-BYTES-SECRET", "images are logged by size only")

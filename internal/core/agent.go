@@ -17,37 +17,46 @@ import (
 
 // Agent executes final transcripts through the selected mode.
 type Agent struct {
-	Planner  ports.Planner
-	Modes    map[domain.CommandMode]ports.Executors
-	Confirm  ports.Confirmer
-	Timeouts map[domain.CommandMode]time.Duration // Overrides the tool set by mode.
-	Log      zerowrap.Logger                      // the zero Logger discards
+	Planner          ports.Planner
+	Modes            map[domain.CommandMode]ports.Executors
+	Confirm          ports.Confirmer
+	Timeouts         map[domain.CommandMode]time.Duration // Overrides the tool set by mode.
+	Log              zerowrap.Logger                      // the zero Logger discards
+	Sessions         ports.SessionStore                   // nil disables recording.
+	SessionGap       time.Duration
+	SessionRetention time.Duration
 	// Provider and Model name the chat model in debug logs only.
 	Provider, Model string
 }
 
 var _ ports.CommandSink = (*Agent)(nil)
 
-func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string) (_ domain.CommandResult, err error) {
+func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string) (result domain.CommandResult, err error) {
 	start := time.Now()
+	log := a.Log.WithField("component", "agent")
 	var turns, actions, shots int
 	var openTime, firstAction time.Duration
 	defer func() {
 		// Provider and adapter errors may contain task text. Log the type and
 		// known class, and reserve error text for debug level.
-		ev := a.Log.Info().Str("mode", mode.String()).Int("turns", turns).Int("actions", actions).Int("shots", shots).
+		ev := log.Info().Str("mode", mode.String()).Int("turns", turns).Int("actions", actions).Int("shots", shots).
 			Int64("open_ms", openTime.Milliseconds()).Int64("first_action_ms", firstAction.Milliseconds()).
 			Int64("total_ms", time.Since(start).Milliseconds()).Str("err", domain.ErrorClass(err))
 		if class := domain.KnownErrorClass(err); class != "" {
 			ev = ev.Str("err_class", class)
 		}
-		if err != nil && a.Log.Debug().Enabled() {
-			a.Log.Debug().Str("mode", mode.String()).Str("err_text", err.Error()).Msg("agent command error")
+		if err != nil && log.Debug().Enabled() {
+			log.Debug().Str("mode", mode.String()).Str("err_text", err.Error()).Msg("agent command error")
 		}
 		ev.Msg("agent command")
 	}()
-	a.Log.Debug().Str("mode", mode.String()).Str("provider", a.Provider).Str("model", a.Model).
+	log.Debug().Str("mode", mode.String()).Str("provider", a.Provider).Str("model", a.Model).
 		Str("text", text).Msg("agent command start")
+
+	recording := a.startRecording(start, mode, text)
+	if recording != nil {
+		defer func() { recording.finish(result, err) }()
+	}
 
 	ex := a.Modes[mode]
 	if ex == nil {
@@ -314,7 +323,13 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		}
 		act := func(call domain.ToolCall) domain.ToolResult {
 			res := run(call)
-			logToolCall(a.Log, call, res)
+			logToolCall(log, call, res)
+			if recording != nil {
+				recording.append(domain.SessionEvent{
+					Type: domain.SessionEventTool, Tool: call.Name,
+					Args: domain.SanitizeLine(string(call.Args), 500), Result: domain.SanitizeLine(res.Text, 500), IsError: res.IsError,
+				})
+			}
 			return res
 		}
 		turns++
@@ -360,7 +375,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	if err != nil {
 		return domain.CommandResult{}, err
 	}
-	a.Log.Debug().Str("summary", summary).Str("artifact", artifact).Msg("agent summary")
+	log.Debug().Str("summary", summary).Str("artifact", artifact).Msg("agent summary")
 	return domain.CommandResult{Summary: summary, Artifact: artifact, Title: title, Report: mode == domain.ModeDesktop}, nil
 }
 
