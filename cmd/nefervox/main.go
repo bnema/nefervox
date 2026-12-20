@@ -44,6 +44,7 @@ import (
 	"bnema.dev/nefervox/internal/adapters/overlay/gui"
 	"bnema.dev/nefervox/internal/adapters/planner"
 	"bnema.dev/nefervox/internal/adapters/recorder"
+	"bnema.dev/nefervox/internal/adapters/sessions"
 	"bnema.dev/nefervox/internal/adapters/sink/clipboard"
 	"bnema.dev/nefervox/internal/adapters/sink/vkbd"
 	"bnema.dev/nefervox/internal/adapters/stt"
@@ -404,8 +405,19 @@ func newAgent(cfg *config.Config, log zerowrap.Logger, res *desktopResources) *c
 	}
 	modePath, pathErr := modestate.DefaultPath()
 	var resultDir string
+	var sessionStore ports.SessionStore
+	sessionErr := pathErr
 	if pathErr == nil {
-		resultDir = filepath.Join(filepath.Dir(modePath), "results")
+		stateDir := filepath.Dir(modePath)
+		resultDir = filepath.Join(stateDir, "results")
+		store, err := sessions.New(filepath.Join(stateDir, "sessions"), log)
+		sessionErr = err
+		if err == nil {
+			sessionStore = store
+		}
+	}
+	if sessionErr != nil {
+		log.Warn().Str("component", "sessions").Str("err_class", domain.ErrorClass(sessionErr)).Msg("session recording disabled")
 	}
 	return &core.Agent{
 		Planner: p,
@@ -420,9 +432,12 @@ func newAgent(cfg *config.Config, log zerowrap.Logger, res *desktopResources) *c
 			domain.ModeDesktop:  cfg.Agent.DesktopTimeout,
 			domain.ModeHeadless: cfg.Agent.HeadlessTimeout,
 		},
-		Log:      log,
-		Provider: cfg.AgentProvider(),
-		Model:    cfg.AgentModel(),
+		Sessions:         sessionStore,
+		SessionGap:       cfg.Agent.SessionGap,
+		SessionRetention: cfg.Agent.SessionRetention,
+		Log:              log,
+		Provider:         cfg.AgentProvider(),
+		Model:            cfg.AgentModel(),
 	}
 }
 

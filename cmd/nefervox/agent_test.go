@@ -348,3 +348,52 @@ func TestVoiceInitFailureRetriesQueuedPress(t *testing.T) {
 		require.Equal(t, 2, attempts)
 	}
 }
+
+func TestNewAgentSessionStore(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		xdg, blocked bool
+	}{
+		{"xdg state", true, false},
+		{"home fallback", false, false},
+		{"constructor failure", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			state := filepath.Join(home, ".local", "state")
+			xdg := ""
+			if tc.xdg {
+				state = t.TempDir()
+				xdg = state
+			}
+			t.Setenv("XDG_STATE_HOME", xdg)
+			dir := filepath.Join(state, "nefervox", "sessions")
+			if tc.blocked {
+				require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0700))
+				require.NoError(t, os.WriteFile(dir, nil, 0600))
+			}
+			cfg, _, err := config.Load()
+			require.NoError(t, err)
+			cfg.Agent.SessionGap, cfg.Agent.SessionRetention = 2*time.Minute, 48*time.Hour
+			res := newDesktopResources()
+			t.Cleanup(func() { require.NoError(t, res.Close()) })
+			var logs bytes.Buffer
+			a := newAgent(cfg, zerowrap.New(zerowrap.Config{Format: "json", Output: &logs}), res)
+			require.Equal(t, cfg.Agent.SessionGap, a.SessionGap)
+			require.Equal(t, cfg.Agent.SessionRetention, a.SessionRetention)
+			if tc.blocked {
+				require.Nil(t, a.Sessions)
+				require.Contains(t, logs.String(), `"level":"warn"`)
+				require.Contains(t, logs.String(), `"component":"sessions"`)
+				require.Contains(t, logs.String(), `"err_class":"*fs.PathError"`)
+				require.NotContains(t, logs.String(), dir)
+			} else {
+				require.NotNil(t, a.Sessions)
+				require.DirExists(t, dir)
+				require.Empty(t, logs.String())
+			}
+		})
+	}
+}

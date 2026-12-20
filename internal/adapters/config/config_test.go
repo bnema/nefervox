@@ -277,3 +277,40 @@ func TestLaunchTerminals(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentSessionConfig(t *testing.T) {
+	const gapDefault, retentionDefault = 5 * time.Minute, 720 * time.Hour
+	for _, tc := range []struct {
+		name, file     string
+		gap, retention time.Duration
+		warn           string
+	}{
+		{"defaults", "", gapDefault, retentionDefault, ""},
+		{"minima", "agent.session-gap = 30s\nagent.session-retention = 24h\n", 30 * time.Second, 24 * time.Hour, ""},
+		{"maxima", "agent.session-gap = 1h\nagent.session-retention = 8760h\n", time.Hour, 8760 * time.Hour, ""},
+		{"gap too short", "agent.session-gap = 29s\n", gapDefault, retentionDefault, "agent.session-gap"},
+		{"gap too long", "agent.session-gap = 3601s\n", gapDefault, retentionDefault, "agent.session-gap"},
+		{"retention too short", "agent.session-retention = 23h\n", gapDefault, retentionDefault, "agent.session-retention"},
+		{"retention too long", "agent.session-retention = 8761h\n", gapDefault, retentionDefault, "agent.session-retention"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			if tc.file != "" {
+				path := filepath.Join(dir, "nefervox", "config")
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+				require.NoError(t, os.WriteFile(path, []byte(tc.file), 0600))
+			}
+			cfg, warns, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.gap, cfg.Agent.SessionGap)
+			require.Equal(t, tc.retention, cfg.Agent.SessionRetention)
+			if tc.warn == "" {
+				require.Empty(t, warns)
+			} else {
+				require.Len(t, warns, 1)
+				require.Equal(t, tc.warn, warns[0].Key)
+			}
+		})
+	}
+}

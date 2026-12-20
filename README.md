@@ -159,8 +159,8 @@ NeferWL does not tag virtual input: input during an agent hand gesture and for
 confirmation, and for 500 ms afterward, does not count. Run `nefervox cancel`
 to stop a command.
 
-A Desktop command allows up to 12 model turns, 40 actions and 8 `look` images
-within `agent.timeout`. A `steps` chain counts as one action and runs up to
+A Desktop command allows up to 40 model turns, 120 actions and 40 shots
+within `agent.desktop-timeout`. A `steps` chain counts as one action and runs up to
 10 sub-actions. The highlight ring stays for `agent.highlight`, independently of the
 summary bubble. A voice command waits for both the ring and the bubble stack
 to finish (with a 60-second cap on the bubble wait); cancel dismisses both
@@ -234,7 +234,10 @@ openai.base-url = https://api.openai.com/v1
 openai.api-key-env = OPENAI_API_KEY
 # agent.provider = chatgpt   # follows provider for chatgpt/anthropic; otherwise chatgpt
 # agent.model = gpt-5.5      # defaults to gpt-5.5 or claude-sonnet-5-5 by provider
-agent.timeout = 2m            # total agent timeout (10s–10m)
+agent.desktop-timeout = 10m  # total Desktop command timeout (30s–15m)
+agent.headless-timeout = 2m   # total Headless command timeout (10s–10m)
+agent.session-gap = 5m        # reuse the latest session in the same mode within this gap (30s–1h)
+agent.session-retention = 720h # prune sessions older than this on command start (24h–8760h)
 agent.highlight = 6s          # how long the desktop ring stays after the summary (1s–60s)
 agent.confirm-timeout = 15s   # wait for the command key on a confirmation (5s–2m)
 agent.desktop-session = desktop  # NeferWL session for the desktop guard
@@ -243,6 +246,11 @@ agent.launch-terminals = off # filter known terminals, shells, and interpreters
 # recorder = cmd,arg,...      # must write raw s16le mono 24 kHz to stdout
 log-level = info              # debug also logs transcripts, tool calls and full errors (troubleshooting only)
 ```
+
+Desktop and Headless command history is saved locally in
+`$XDG_STATE_HOME/nefervox/sessions/` (default `~/.local/state/nefervox/sessions/`).
+These private files contain command text, tool arguments and text results, and
+summaries, but not screenshots or audio.
 
 ## Architecture
 
