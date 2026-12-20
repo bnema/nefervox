@@ -1,0 +1,102 @@
+package gui
+
+import (
+	"time"
+
+	"bnema.dev/nefervox/internal/core"
+)
+
+const (
+	stackLimit = 5
+	stackHold  = 8 * time.Second
+	stackFade  = 600 * time.Millisecond
+)
+
+// messageStack is owned by the render goroutine. Callers supply the clock
+// so animations and expiry can be advanced without background timers.
+type messageStack struct {
+	entries []stackEntry // newest first, regardless of pill position
+	nextID  uint64
+	paused  time.Time
+}
+
+type stackEntry struct {
+	message bubbleMessage
+	id      uint64
+	fadeAt  time.Time
+	from    float64
+	target  int
+	slideAt time.Time
+}
+
+func (e stackEntry) slot(now time.Time) float64 {
+	p := min(1, max(0, float64(now.Sub(e.slideAt))/float64(bubbleIn)))
+	return float64(e.target) + (e.from-float64(e.target))*(1-p)*(1-p)
+}
+
+func (s *messageStack) opacity(e stackEntry, now time.Time) float64 {
+	age := s.fadeClock(now).Sub(e.fadeAt)
+	return 1 - min(1, max(0, float64(age)/float64(stackFade)))
+}
+
+func (s *messageStack) fadeClock(now time.Time) time.Time {
+	if !s.paused.IsZero() {
+		return s.paused
+	}
+	return now
+}
+
+func (s *messageStack) add(message bubbleMessage, now time.Time) {
+	if message.text == "" {
+		return
+	}
+	s.expire(now)
+	hold := stackHold
+	if message.kind == bubbleError {
+		hold = max(hold, core.ErrorDisplayDuration(message.text))
+	}
+	s.nextID++
+	entry := stackEntry{message: message, id: s.nextID, fadeAt: s.fadeClock(now).Add(hold), slideAt: now}
+	if len(s.entries) == stackLimit {
+		s.entries = s.entries[:stackLimit-1]
+	}
+	s.entries = append(s.entries, stackEntry{})
+	copy(s.entries[1:], s.entries)
+	s.entries[0] = entry
+	s.retarget(now)
+}
+
+func (s *messageStack) retarget(now time.Time) {
+	for i := range s.entries {
+		e := &s.entries[i]
+		if e.target != i {
+			e.from, e.target, e.slideAt = e.slot(now), i, now
+		}
+	}
+}
+
+func (s *messageStack) expire(now time.Time) {
+	kept := s.entries[:0]
+	for _, e := range s.entries {
+		if s.opacity(e, now) > 0 {
+			kept = append(kept, e)
+		}
+	}
+	clear(s.entries[len(kept):])
+	s.entries = kept
+	s.retarget(now)
+}
+
+// hover freezes fade age (even mid-fade), not the layout slide. Entries
+// arriving during hover get their full reading time after the pointer leaves.
+func (s *messageStack) hover(on bool, now time.Time) {
+	if on && s.paused.IsZero() {
+		s.expire(now)
+		s.paused = now
+	} else if !on && !s.paused.IsZero() {
+		for i := range s.entries {
+			s.entries[i].fadeAt = s.entries[i].fadeAt.Add(now.Sub(s.paused))
+		}
+		s.paused = time.Time{}
+	}
+}
