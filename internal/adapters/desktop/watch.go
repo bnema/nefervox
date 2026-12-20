@@ -49,17 +49,13 @@ type watchGuard struct {
 	armed, inFlight, hand, paused bool
 	quiet                         time.Time
 	handSettleUntil               time.Time
-	// tagged is set once the stream has reported virtual input: the server
-	// then marks our own virtual devices, and plain input is physical.
+	// tagged means the server marks virtual input, so plain input is physical.
 	tagged bool
-	// doubted is set when plain input was ignored as possibly ours before the
-	// stream was known to tag virtual input.
-	doubted bool
 }
 
-func startWatchGuard(view desktopView, src InputStream) *watchGuard {
+func startWatchGuard(view desktopView, src InputStream, tagged bool) *watchGuard {
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &watchGuard{view: view, src: src, cancel: cancel, done: ctx.Done(), lost: make(chan struct{})}
+	g := &watchGuard{view: view, src: src, tagged: tagged, cancel: cancel, done: ctx.Done(), lost: make(chan struct{})}
 	// Subscribe before reading the baseline so an intervening change wakes us.
 	changed := view.Changed()
 	g.focus = focusOf(view.Snapshot())
@@ -127,34 +123,23 @@ func (g *watchGuard) watchInput(ctx context.Context) {
 	}
 }
 
-// inputLocked applies one input event. Virtual input comes from our hands or
-// another program's virtual device and never trips. Physical input trips
-// whenever the guard is armed, outside a confirmation and its resume quiet
-// period, even while the agent's own gesture runs.
+// inputLocked applies one input event. Input never trips before the first
+// gesture, during a confirmation, or in the quiet period after one.
 //
-// Servers without virtual tagging report our gestures as plain input. There
-// is no capability flag, so until the stream has shown one virtual event,
-// plain input during a hand gesture or its settle period is taken as ours.
-// A tagging server can still send a physical line just before the first
-// virtual one when both are pending; that doubted input then trips once the
-// virtual line proves the server tags.
+// A server that tags virtual input (its hello advertises it) reports our
+// hands and other programs' virtual devices as virtual: those never trip, and
+// plain input is the user's and trips at any time, even during our gestures.
+// An older server reports our gestures as plain input, so plain input is
+// ignored during a hand gesture and its settle period.
 func (g *watchGuard) inputLocked(virtual bool) {
-	if virtual {
-		g.tagged = true
-		if g.doubted {
-			g.tripLocked(domain.ErrUserTakeover)
-		}
-		return
-	}
 	now := time.Now()
-	if !g.armed || g.paused || now.Before(g.quiet) {
-		return
+	switch {
+	case !g.armed || g.paused || now.Before(g.quiet):
+	case g.tagged && virtual:
+	case !g.tagged && (g.inFlight && g.hand || now.Before(g.handSettleUntil)):
+	default:
+		g.tripLocked(domain.ErrUserTakeover)
 	}
-	if !g.tagged && (g.inFlight && g.hand || now.Before(g.handSettleUntil)) {
-		g.doubted = true
-		return
-	}
-	g.tripLocked(domain.ErrUserTakeover)
 }
 
 func (g *watchGuard) checkFocusLocked(current focusState) {

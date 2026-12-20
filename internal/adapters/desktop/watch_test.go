@@ -82,7 +82,7 @@ func TestWatchFocus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				view, setFocus, _, _ := watchViewFrom(t)
-				g := startWatchGuard(view, nil)
+				g := startWatchGuard(view, nil, false)
 				defer func() { require.NoError(t, g.close()) }()
 				if tt.gesture {
 					require.NoError(t, g.begin(tt.hand))
@@ -111,39 +111,45 @@ func TestWatchFocus(t *testing.T) {
 
 func TestWatchInput(t *testing.T) {
 	virtual := control.Event{Kind: control.EventInput, Virtual: true}
-	physical := control.Event{Kind: control.EventInput}
+	plain := control.Event{Kind: control.EventInput}
 	window := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)) }
 	handInFlight := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)) }
 	handSettled := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)); g.settleHand() }
+	paused := func(t *testing.T, g *watchGuard) { window(t, g); g.pause() }
+	resumed := func(t *testing.T, g *watchGuard) { window(t, g); g.pause(); g.resume() }
 	for _, tt := range []struct {
 		name    string
-		tagged  bool // the server has sent a virtual event before
+		tagged  bool // the server's hello advertises virtual input tagging
 		prepare func(*testing.T, *watchGuard)
 		event   control.Event
 		quiet   time.Duration // input before this trips nothing; after, it trips
 		trips   bool
 	}{
-		{name: "before first gesture", event: physical},
-		{name: "window gesture", prepare: window, event: physical, trips: true},
-		{name: "paused", prepare: func(t *testing.T, g *watchGuard) { window(t, g); g.pause() }, event: physical},
-		{name: "resume quiet", prepare: func(t *testing.T, g *watchGuard) { window(t, g); g.pause(); g.resume() }, event: physical, quiet: resumeSettle},
-		{name: "virtual never trips", tagged: true, prepare: window, event: virtual},
-		{name: "virtual during hand", tagged: true, prepare: handInFlight, event: virtual},
-		{name: "physical during hand", tagged: true, prepare: handInFlight, event: physical, trips: true},
-		{name: "physical during hand settle", tagged: true, prepare: handSettled, event: physical, trips: true},
-		{name: "legacy server during hand", prepare: handInFlight, event: physical},
-		{name: "legacy server after hand settles", prepare: handSettled, event: physical, quiet: handSettle},
-		{name: "legacy server window gesture", prepare: window, event: physical, trips: true},
+		// Rules that do not depend on tagging.
+		{name: "tagged: before first gesture", tagged: true, event: plain},
+		{name: "legacy: before first gesture", event: plain},
+		{name: "tagged: paused", tagged: true, prepare: paused, event: plain},
+		{name: "legacy: paused", prepare: paused, event: plain},
+		{name: "tagged: resume quiet", tagged: true, prepare: resumed, event: plain, quiet: resumeSettle},
+		{name: "legacy: resume quiet", prepare: resumed, event: plain, quiet: resumeSettle},
+		{name: "tagged: window gesture", tagged: true, prepare: window, event: plain, trips: true},
+		{name: "legacy: window gesture", prepare: window, event: plain, trips: true},
+		// A tagging server: virtual never trips, plain input always does.
+		{name: "tagged: virtual after window gesture", tagged: true, prepare: window, event: virtual},
+		{name: "tagged: virtual during hand", tagged: true, prepare: handInFlight, event: virtual},
+		{name: "tagged: virtual during hand settle", tagged: true, prepare: handSettled, event: virtual},
+		{name: "tagged: plain during hand", tagged: true, prepare: handInFlight, event: plain, trips: true},
+		{name: "tagged: plain during hand settle", tagged: true, prepare: handSettled, event: plain, trips: true},
+		// An older server: plain input during a hand gesture is ours.
+		{name: "legacy: plain during hand", prepare: handInFlight, event: plain},
+		{name: "legacy: plain after hand settles", prepare: handSettled, event: plain, quiet: handSettle},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				view, _, _, _ := watchViewFrom(t)
 				f := newFeed()
-				g := startWatchGuard(view, streamFrom(t, f))
+				g := startWatchGuard(view, streamFrom(t, f), tt.tagged)
 				defer func() { require.NoError(t, g.close()) }()
-				if tt.tagged {
-					f.events <- virtual
-				}
 				if tt.prepare != nil {
 					tt.prepare(t, g)
 				}
@@ -189,7 +195,7 @@ func TestWatchLifecycle(t *testing.T) {
 				if !tt.nilStream {
 					src = streamFrom(t, f)
 				}
-				g := startWatchGuard(view, src)
+				g := startWatchGuard(view, src, false)
 				defer func() { require.NoError(t, g.close()) }()
 				g.pause()
 				cause := errors.New("stream closed")
@@ -233,7 +239,7 @@ func TestWatchWaitFocus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				view, setFocus, loseView, _ := watchViewFrom(t)
-				g := startWatchGuard(view, nil)
+				g := startWatchGuard(view, nil, false)
 				defer func() { require.NoError(t, g.close()) }()
 				require.NoError(t, g.begin(false))
 				done := make(chan error, 1)
@@ -306,7 +312,7 @@ func TestHandFocusSettleWindow(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				view, setFocus, _, _ := watchViewFrom(t)
-				g := startWatchGuard(view, nil)
+				g := startWatchGuard(view, nil, false)
 				defer func() { require.NoError(t, g.close()) }()
 				require.NoError(t, g.begin(true))
 				g.settleHand()
@@ -410,7 +416,7 @@ func TestWatchCoalescedFocus(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				c := &wlClient{changed: make(chan struct{}), lost: make(chan struct{})}
 				c.publish(focused(1))
-				g := startWatchGuard(c, nil)
+				g := startWatchGuard(c, nil, false)
 				defer func() { require.NoError(t, g.close()) }()
 				if tt.gesture {
 					require.NoError(t, g.begin(false))
@@ -440,7 +446,7 @@ func TestWatchCoalescedFocus(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			c := &wlClient{changed: make(chan struct{}), lost: make(chan struct{})}
 			c.publish(focused(1))
-			g := startWatchGuard(c, nil)
+			g := startWatchGuard(c, nil, false)
 			defer func() { require.NoError(t, g.close()) }()
 			require.NoError(t, g.begin(false))
 			c.publish(focused(0))
@@ -450,34 +456,4 @@ func TestWatchCoalescedFocus(t *testing.T) {
 			requireWatchLoss(t, g, nil)
 		})
 	})
-}
-
-// A tagging server may send pending physical input before the first virtual
-// line: the doubted input trips once that line arrives. An old server never
-// sends one.
-func TestWatchDoubtedInput(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		tagged bool
-	}{{"tagging server", true}, {"old server", false}} {
-		t.Run(tt.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				view, _, _, _ := watchViewFrom(t)
-				f := newFeed()
-				g := startWatchGuard(view, streamFrom(t, f))
-				defer func() { require.NoError(t, g.close()) }()
-				require.NoError(t, g.begin(true))
-				f.events <- control.Event{Kind: control.EventInput}
-				requireWatchLoss(t, g, nil)
-				if !tt.tagged {
-					g.settleHand()
-					<-time.After(handSettle)
-					requireWatchLoss(t, g, nil)
-					return
-				}
-				f.events <- control.Event{Kind: control.EventInput, Virtual: true}
-				requireWatchLoss(t, g, domain.ErrUserTakeover)
-			})
-		})
-	}
 }

@@ -96,6 +96,12 @@ func (e Executors) Open(ctx context.Context, vision bool) (ports.Executor, error
 	if err != nil {
 		log.Warn().Err(err).Msg("takeover detection is limited to focus changes")
 	}
+	tagged := false
+	if src != nil {
+		if tagged, err = e.Opts.NeferWL.tagsVirtualInput(ctx); err != nil {
+			log.Warn().Err(err).Msg("read NeferWL hello: input during agent gestures is not detected")
+		}
+	}
 	if ctx.Err() != nil {
 		if src != nil {
 			_ = src.Close()
@@ -107,7 +113,7 @@ func (e Executors) Open(ctx context.Context, vision bool) (ports.Executor, error
 			return nil, errors.Join(err, src.Close(), c.Shutdown())
 		}
 	}
-	return newExecutor(c, src, e.Opts, vision), nil
+	return newExecutor(c, src, tagged, e.Opts, vision), nil
 }
 
 const inputReadyTimeout = 2 * time.Second
@@ -138,14 +144,31 @@ func awaitInputReady(ctx context.Context, src InputStream) error {
 	}
 }
 
+func (o NeferWLOptions) id() string {
+	if o.SessionID == "" {
+		return "desktop"
+	}
+	return o.SessionID
+}
+
+// tagsVirtualInput reads whether the server marks input from Wayland virtual
+// devices, from the hello of a short control connection that sends nothing
+// else. Older servers do not advertise it: their plain input events include
+// the agent's own virtual keyboard and pointer.
+func (o NeferWLOptions) tagsVirtualInput(ctx context.Context) (bool, error) {
+	c, err := unixsock.Dial(ctx, o.id(), control.WithRuntimeDir(o.RuntimeDir))
+	if err != nil {
+		return false, err
+	}
+	tagged := c.Hello().TagsVirtualInput()
+	return tagged, c.Close()
+}
+
 func (o NeferWLOptions) subscribe(ctx context.Context) (InputStream, error) {
 	if o.RuntimeDir == "" {
 		return nil, nil
 	}
-	id := o.SessionID
-	if id == "" {
-		id = "desktop"
-	}
+	id := o.id()
 	sid, err := control.ParseSessionID(id)
 	if err != nil {
 		return nil, err
@@ -162,8 +185,10 @@ func (o NeferWLOptions) subscribe(ctx context.Context) (InputStream, error) {
 	return sub, nil
 }
 
-func newExecutor(c desktopClient, src InputStream, opts Options, vision bool) *executor {
-	x := &executor{client: c, guard: startWatchGuard(c, src), log: opts.Log.WithField(zerowrap.FieldComponent, "desktop"), highlighter: opts.Highlighter, linger: opts.Linger, handMode: opts.Hands}
+// newExecutor starts the guard on src; tagged reports whether src marks
+// virtual input (see watchGuard.inputLocked).
+func newExecutor(c desktopClient, src InputStream, tagged bool, opts Options, vision bool) *executor {
+	x := &executor{client: c, guard: startWatchGuard(c, src, tagged), log: opts.Log.WithField(zerowrap.FieldComponent, "desktop"), highlighter: opts.Highlighter, linger: opts.Linger, handMode: opts.Hands}
 	if vision && opts.Capture != nil {
 		x.looker = newOutputLooker(opts.Capture)
 		if opts.Hands != "off" {

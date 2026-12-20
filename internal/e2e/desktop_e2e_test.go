@@ -310,6 +310,7 @@ func userPointer(t *testing.T, ctx context.Context, d *testDesktop, bin string) 
 	require.NoError(t, err, "pointer client: %s", out)
 }
 
+// requireTakeover waits on the executor's own guard.
 func requireTakeover(t *testing.T, ctx context.Context, x ports.Executor) {
 	t.Helper()
 	select {
@@ -320,8 +321,17 @@ func requireTakeover(t *testing.T, ctx context.Context, x ports.Executor) {
 	require.ErrorIs(t, x.LossErr(), domain.ErrUserTakeover)
 }
 
-// subscribeInput follows the session's input events, separately from the
-// executor.
+// requireTagging skips unless the session's NeferWL advertises virtual input
+// tagging in its hello. Once advertised, missing tagging fails the test.
+func requireTagging(t *testing.T, d *testDesktop) {
+	t.Helper()
+	if !d.c.Hello().TagsVirtualInput() {
+		t.Skip("NeferWL does not advertise virtual input tagging")
+	}
+}
+
+// subscribeInput follows the session's input events on a subscription of
+// its own, to check how the server classifies each input.
 func subscribeInput(t *testing.T, ctx context.Context, d *testDesktop) <-chan control.Event {
 	t.Helper()
 	sub, err := unixsock.Subscribe(ctx, d.s.ID, control.WithRuntimeDir(d.s.RuntimeDir))
@@ -347,11 +357,32 @@ func subscribeInput(t *testing.T, ctx context.Context, d *testDesktop) <-chan co
 	return events
 }
 
-// Virtual devices, such as a separate virtual pointer client, never stop
-// the agent; input the server reports as physical does.
+// nextInput returns the next input event, failing if the stream ended.
+func nextInput(inputs <-chan control.Event) (control.Event, error) {
+	ev, ok := <-inputs
+	if !ok {
+		return control.Event{}, errors.New("input stream ended")
+	}
+	return ev, nil
+}
+
+// awaitPlainInput skips virtual events, such as the agent's own typing, up to
+// the first plain one.
+func awaitPlainInput(inputs <-chan control.Event) error {
+	for {
+		ev, err := nextInput(inputs)
+		if err != nil || !ev.Virtual {
+			return err
+		}
+	}
+}
+
+// Another program's virtual pointer does not stop the agent; input the
+// server reports as plain, here an input method's text, does.
 func TestDesktopTakeover(t *testing.T) {
 	ctx := testContext(t)
 	d := newDesktopWithCommand(t, ctx, "foot env ENV=/dev/null HISTFILE=/dev/null /bin/sh")
+	requireTagging(t, d)
 	bin := requireTools(t)
 	inputs := subscribeInput(t, ctx, d)
 	x, err := d.executors(t).Open(ctx, false)
@@ -362,22 +393,20 @@ func TestDesktopTakeover(t *testing.T) {
 	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolToggleFullscreen, Window: a})
 	require.NoError(t, err)
 	userPointer(t, ctx, d, bin)
-	ev := <-inputs
-	if !ev.Virtual {
-		t.Skip("NeferWL does not tag virtual input")
-	}
-	// Another program's virtual pointer is not the user. The executor reads
-	// its own subscription, so this check can pass before that subscription
-	// delivers the event; the unit tests check it exactly.
-	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolToggleFullscreen, Window: a})
-	require.NoError(t, err, "a virtual pointer stopped the agent")
+	ev, err := nextInput(inputs)
+	require.NoError(t, err)
+	require.True(t, ev.Virtual, "NeferWL advertises tagging but reported a virtual pointer as plain input")
 	ime := newInputMethod(t, ctx, d.display)
 	require.NoError(t, ime.commit("z"))
-	<-inputs
+	ev, err = nextInput(inputs)
+	require.NoError(t, err)
+	require.False(t, ev.Virtual, "input-method text must be reported as plain input")
+	// The executor's stream carries the same events in the same order: the
+	// pointer's, then the input method's. Its guard stops only on the second.
 	requireTakeover(t, ctx, x)
 	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolToggleFullscreen, Window: a})
 	require.ErrorIs(t, err, domain.ErrUserTakeover)
-	require.False(t, window(t, d.state(t, ctx), d.a).Fullscreen, "the action after takeover did not run")
+	require.True(t, window(t, d.state(t, ctx), d.a).Fullscreen, "the action after takeover did not run")
 }
 
 // The user's input stops the agent during its own typing: type_text returns
@@ -385,6 +414,7 @@ func TestDesktopTakeover(t *testing.T) {
 func TestDesktopTakeoverWhileTyping(t *testing.T) {
 	ctx := testContext(t)
 	d := newDesktopWithCommand(t, ctx, "foot env ENV=/dev/null HISTFILE=/dev/null /bin/sh")
+	requireTagging(t, d)
 	inputs := subscribeInput(t, ctx, d)
 	ime := newInputMethod(t, ctx, d.display)
 	ex := d.executors(t)
@@ -403,27 +433,25 @@ func TestDesktopTakeoverWhileTyping(t *testing.T) {
 	userErr := make(chan error, 1)
 	go func() {
 		// The first input the server reports is the agent's own typing.
-		ev, ok := <-inputs
+		ev, err := nextInput(inputs)
 		switch {
-		case !ok:
-			userErr <- errors.New("input stream ended")
+		case err != nil:
+			userErr <- err
 		case !ev.Virtual:
-			userErr <- errNoVirtualTag
+			userErr <- errors.New("NeferWL advertises tagging but reported the agent's typing as plain input")
 		default:
-			userErr <- ime.commit("z")
+			if err := ime.commit("z"); err != nil {
+				userErr <- err
+				return
+			}
+			userErr <- awaitPlainInput(inputs)
 		}
 	}()
 	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolTypeText, Text: string(text)})
-	uerr := <-userErr
-	if errors.Is(uerr, errNoVirtualTag) {
-		t.Skip("NeferWL does not tag virtual input")
-	}
-	require.NoError(t, uerr)
+	require.NoError(t, <-userErr)
 	require.ErrorIs(t, err, domain.ErrUserTakeover, "type_text returns early")
 	requireTakeover(t, ctx, x)
 }
-
-var errNoVirtualTag = errors.New("input not tagged virtual")
 
 // typingRunes are Latin Extended and Cyrillic letters the terminal shows.
 var typingRunes = func() []rune {

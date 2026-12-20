@@ -128,11 +128,12 @@ accepted so a click can move focus.
 On NeferWL with `read`, the guard also stops on lock, and your keyboard or
 mouse stops the agent at any time after its first gesture, even during its
 own clicks and typing (NeferWL with virtual input tagging). Input from virtual
-keyboards and pointers, including the agent's own, never counts. Older
-NeferWL does not tag virtual input: until a tagged event is seen, input during
-an agent hand gesture and for 300 ms afterward is taken as the agent's own.
-Input while you answer a confirmation, and for 500 ms afterward, does not
-count. Run `nefervox cancel` to stop a command.
+keyboards and pointers, including the agent's own, never counts. NeferWL
+advertises tagging when the command starts (`input-virtual` in its control
+hello). Older NeferWL does not tag virtual input: input during an agent hand
+gesture and for 300 ms afterward is then taken as the agent's own. Input while
+you answer a confirmation, and for 500 ms afterward, does not count. Run
+`nefervox cancel` to stop a command.
 
 A Desktop command allows up to 12 model turns, 40 actions and 8 `look` images
 within `agent.timeout`. A `steps` chain counts as one action and runs up to

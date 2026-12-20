@@ -16,7 +16,7 @@ func TestDesktopHandPolicy(t *testing.T) {
 		t.Run(tt.mode, func(t *testing.T) {
 			c, update := executorClient(t)
 			opts := Options{Hands: tt.mode}
-			x := newExecutor(c, nil, opts, false)
+			x := newExecutor(c, nil, false, opts, false)
 			t.Cleanup(func() { require.NoError(t, x.Close()) })
 			x.looker = &outputLooker{previous: lastLook{output: "DP-1"}}
 			a := domain.Action{Tool: domain.ToolClick}
@@ -60,7 +60,7 @@ func TestDesktopHandPolicy(t *testing.T) {
 			if tt.mode == "off" {
 				// Use a fresh executor so the simulated change above cannot trip the guard.
 				c, _ := executorClient(t)
-				off := newExecutor(c, nil, opts, false)
+				off := newExecutor(c, nil, false, opts, false)
 				t.Cleanup(func() { require.NoError(t, off.Close()) })
 				_, err := off.Run(t.Context(), a)
 				require.ErrorIs(t, err, domain.ErrActionFailed)
@@ -81,7 +81,7 @@ func TestHandTargetChanges(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, update := executorClient(t)
-			x := newExecutor(c, nil, Options{Hands: "confirm"}, false)
+			x := newExecutor(c, nil, false, Options{Hands: "confirm"}, false)
 			t.Cleanup(func() { require.NoError(t, x.Close()) })
 			x.looker = &outputLooker{previous: lastLook{output: "DP-1"}}
 			a := domain.Action{Tool: domain.ToolTypeText, Text: "hello"}
@@ -139,7 +139,7 @@ func TestHandRunRevalidates(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				c, update := executorClient(t)
-				x := newExecutor(c, nil, Options{Hands: "confirm"}, false)
+				x := newExecutor(c, nil, false, Options{Hands: "confirm"}, false)
 				defer func() { require.NoError(t, x.Close()) }()
 				// No display: an injection that passed validation could not connect anywhere.
 				x.hands = &hands{}

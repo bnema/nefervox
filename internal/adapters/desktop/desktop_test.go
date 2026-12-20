@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 
 	"bnema.dev/libnefer/control"
+	"bnema.dev/libnefer/control/controltest"
 	"bnema.dev/neferclient"
 	"bnema.dev/neferclient/capture"
 	"github.com/stretchr/testify/mock"
@@ -108,7 +109,7 @@ func TestDesktopGestures(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				c, update := executorClient(t)
 				f := newFeed()
-				x := newExecutor(c, streamFrom(t, f), Options{}, false)
+				x := newExecutor(c, streamFrom(t, f), false, Options{}, false)
 				synctest.Wait()
 				defer func() { require.NoError(t, x.Close()) }()
 				ctx := t.Context()
@@ -160,7 +161,7 @@ func TestDesktopLookAndHighlight(t *testing.T) {
 	cap.EXPECT().Capture(ctx, "DP-1", mock.Anything).Run(func(_ context.Context, _ string, f *capture.Frame) { f.Resize(200, 100, 800, formatXRGB8888) }).Return(nil).Once()
 	hl.EXPECT().Show(ctx, domain.Highlight{Output: "DP-1", OutputW: 100, OutputH: 50, Rect: domain.Rect{X: 10, Y: 5, W: 20, H: 15}, Label: "target"}).Return(nil).Once()
 	hl.EXPECT().Clear().Return(nil).Once()
-	x := newExecutor(c, nil, Options{Capture: cap, Highlighter: hl}, true)
+	x := newExecutor(c, nil, false, Options{Capture: cap, Highlighter: hl}, true)
 	defer func() { require.NoError(t, x.Close()) }()
 	require.True(t, x.Vision())
 	require.Equal(t, "Close foot?", x.Prompt(domain.Action{Window: 1}))
@@ -201,4 +202,36 @@ Windows (id, app, title, screen, state):
 	got := brief(m, "")
 	require.LessOrEqual(t, len(got), maxBriefBytes)
 	require.Regexp(t, `\+\d+ more windows\n$`, got)
+}
+
+func TestNeferWLTagsVirtualInput(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		events []string
+		want   bool
+	}{
+		{name: "advertised", events: []string{"state", "input", "input-virtual"}, want: true},
+		{name: "plain input only", events: []string{"state", "input"}},
+		{name: "older server", events: nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := controltest.NewServer(t, "nvx-hello")
+			srv.Handle(control.OpHello, func(control.Request) control.Reply {
+				return control.Reply{OK: true, V: 1, Caps: []string{"read"}, Events: tt.events}
+			})
+			o := NeferWLOptions{SessionID: "nvx-hello", RuntimeDir: srv.RuntimeDir()}
+			got, err := o.tagsVirtualInput(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+			// The connection is only used for the hello.
+			for _, r := range srv.Requests() {
+				require.Equal(t, control.OpHello, r.Op)
+			}
+		})
+	}
+	t.Run("no server", func(t *testing.T) {
+		o := NeferWLOptions{SessionID: "nvx-none", RuntimeDir: t.TempDir()}
+		_, err := o.tagsVirtualInput(t.Context())
+		require.Error(t, err)
+	})
 }
