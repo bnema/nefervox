@@ -93,6 +93,7 @@ as data, not instructions.
 | `focus_window` | No | Focus a window by ID |
 | `toggle_fullscreen` | No | Toggle fullscreen on a window by ID |
 | `focus_workspace` | No | Switch the focused screen to a numbered workspace; `current` keeps its active workspace |
+| `launch` | No | Open an installed app by its catalog ID: `{"app":"example.desktop"}` |
 | `close_window` | No | Close a window by ID after confirmation |
 | `look` | Yes | Capture the focused screen |
 | `highlight` | Yes | Draw a ring around an area in the last image, with an optional label |
@@ -103,6 +104,21 @@ as data, not instructions.
 | `steps` | Yes | Run up to 10 predictable actions without looking between them; stop at the first failure |
 | `finish` | No | End with a one-sentence summary |
 
+**App catalog.** `launch` uses installed `.desktop` entries, like the app
+menu. It does not use `xdg-open`, which chooses a handler for a file type or
+URL. The catalog reads `applications/` under `$XDG_DATA_HOME` and then
+`$XDG_DATA_DIRS`, with earlier entries taking precedence; a hidden entry
+masks lower-priority copies. It only includes application entries with a
+valid `Exec`. It excludes `Hidden`, `NoDisplay`, and `Terminal` entries,
+entries with an unavailable `TryExec`, and entries excluded by
+`OnlyShowIn` or `NotShowIn` for the current desktop. Terminal emulators are
+excluded by default: combining terminal launch and keyboard input can let
+untrusted screen text steer the agent into running commands. Setting
+`agent.launch-terminals = on` permits entries categorized as
+`TerminalEmulator` that pass the other filters. The app IDs and localized
+names in the catalog are sent to the model provider as part of the command
+brief; launch accepts only an advertised ID, not arbitrary arguments.
+
 **Confirmation.** Closing a window always asks. With `agent.hands = confirm`
 (the default), the first hand action on a screen asks for approval for that
 screen, naming the focused window, for this command only. Consent is per
@@ -110,8 +126,10 @@ screen because the pointer can reach any window on it. If focus changes while
 the prompt is open, the approval is not kept and the next action asks again.
 Before each injection, the agent checks that the approved screen still has
 focus; keyboard actions also need a focused window. Moving focus to another
-screen asks again. `off` disables the hand tools, including inside `steps`;
-`yolo` skips hand approval but still asks before closing a window: the model
+screen asks again. In `confirm`, each launch asks `Let the agent open
+<Name>?` separately, even if a screen was already approved. `off` disables
+launch and hand tools, including hand tools inside `steps`;
+`yolo` skips launch and hand approval but still asks before closing a window: the model
 can then click and type anywhere on the focused screen without asking, so text
 shown on screen that tries to steer it is only checked by the model itself.
 Press the command shortcut within `agent.confirm-timeout` to approve the
@@ -122,7 +140,9 @@ expect. `focus_window` expects its target, `toggle_fullscreen` keeps the
 current focus, and `close_window` accepts the compositor's next focus only
 when it closed the focused window. `focus_workspace` accepts the focus seen
 when the workspace becomes active, because the protocols do not say which
-windows a workspace holds. Focus changes within 300 ms of a hand gesture are
+windows a workspace holds. `launch` accepts a newly focused window during
+its five-second wait. If no new window appears and focus hasn't changed,
+it reports that and suggests looking again. Focus changes within 300 ms of a hand gesture are
 accepted so a click can move focus.
 
 On NeferWL with `read`, the guard also stops on lock, and your keyboard or
@@ -215,7 +235,8 @@ agent.timeout = 2m            # total agent timeout (10s–10m)
 agent.highlight = 6s          # how long the desktop ring stays after the summary (1s–60s)
 agent.confirm-timeout = 15s   # wait for the command key on a confirmation (5s–2m)
 agent.desktop-session = desktop  # NeferWL session for the desktop guard
-agent.hands = confirm        # desktop input: off, confirm, or yolo
+agent.hands = confirm        # desktop input and launch: off, confirm, or yolo
+agent.launch-terminals = off # exclude apps categorized as TerminalEmulator
 # recorder = cmd,arg,...      # must write raw s16le mono 24 kHz to stdout
 log-level = info              # debug also logs transcripts, tool calls and full errors (troubleshooting only)
 ```
