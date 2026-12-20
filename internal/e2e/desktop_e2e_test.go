@@ -728,3 +728,70 @@ func TestDesktopAgentSteps(t *testing.T) {
 	require.Equal(t, "Changed the title.", result.Summary)
 	awaitTitle(t, ctx, title)
 }
+
+func TestDesktopAgentAutonomy(t *testing.T) {
+	ctx := testContext(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_DIRS", t.TempDir())
+	d := newDesktop(t, ctx) // Starts an isolated headless session and clears WAYLAND_DISPLAY.
+	chat := aimocks.NewMockChat(t)
+
+	var script []ai.ToolCallEvent
+	for i := 1; i <= 20; i++ {
+		script = append(script, call(fmt.Sprintf("look-%d", i), "look", `{}`))
+		if i%4 == 0 {
+			script = append(script, call(fmt.Sprintf("zoom-%d", i/4), "zoom", `{"x":10,"y":20,"w":120,"h":80}`))
+		}
+		if i%5 == 0 {
+			script = append(script, call(fmt.Sprintf("steps-%d", i/5), "steps", `{"actions":[{"tool":"focus_workspace","args":{"workspace":"current"}}]}`))
+		}
+	}
+	script = append(script, call("done", "finish", `{"summary":"Inspected the desktop.","title":"Desktop inspection"}`))
+	require.Len(t, script, 30)
+
+	turn := 0
+	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req ai.ChatRequest) (<-chan ai.Event, error) {
+		require.Less(t, turn, len(script))
+		var imageIDs, resultIDs []string
+		for _, msg := range req.Messages {
+			var resultID string
+			for _, part := range msg.Parts {
+				switch p := part.(type) {
+				case ai.ToolResult:
+					require.Empty(t, resultID, "one tool call per scripted turn")
+					resultID = p.CallID
+					resultIDs = append(resultIDs, resultID)
+					require.False(t, p.IsError, "%s: %v", resultID, p.Parts)
+				case ai.Image:
+					require.NotEmpty(t, resultID)
+					require.NotEmpty(t, p.Data)
+					imageIDs = append(imageIDs, resultID)
+				}
+			}
+		}
+		require.Len(t, resultIDs, turn)
+		var newestLook string
+		for i, event := range script[:turn] {
+			require.Equal(t, event.Call.ID, resultIDs[i])
+			if event.Call.Name == "look" {
+				newestLook = event.Call.ID
+			}
+		}
+		require.LessOrEqual(t, len(imageIDs), 3, "turn %d", turn+1)
+		if newestLook != "" {
+			require.Contains(t, imageIDs, newestLook, "turn %d", turn+1)
+		} else {
+			require.Empty(t, imageIDs)
+		}
+		event := script[turn]
+		turn++
+		return stream(event, ai.Done{}), nil
+	}).Times(len(script))
+
+	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Modes: map[domain.CommandMode]ports.Executors{domain.ModeDesktop: d.executors(t)}}
+	result, err := a.Submit(ctx, domain.ModeDesktop, "Inspect this desktop and report what you saw")
+	require.NoError(t, err)
+	require.Equal(t, len(script), turn)
+	require.Equal(t, domain.CommandResult{Summary: "Inspected the desktop.", Title: "Desktop inspection", Report: true}, result)
+	require.Equal(t, d.a, d.state(t, ctx).FocusedID())
+}
