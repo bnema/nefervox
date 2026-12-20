@@ -35,6 +35,11 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 			x.guard.recordLook(focusOf(m))
 		}
 		return res, err
+	case domain.ToolZoom:
+		if x.looker == nil {
+			return domain.ToolResult{}, fmt.Errorf("%w: look first", domain.ErrActionFailed)
+		}
+		return x.looker.zoom(m.FocusedOutput(), a.Area)
 	case domain.ToolHighlight:
 		return x.highlight(ctx, a, m)
 	case domain.ToolFocusWorkspace:

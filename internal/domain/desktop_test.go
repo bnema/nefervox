@@ -74,7 +74,7 @@ func TestDesktopTools(t *testing.T) {
 			require.Equal(t, false, schema["additionalProperties"])
 		}
 		if vision {
-			require.ElementsMatch(t, append(names, domain.ToolClick, domain.ToolScroll, domain.ToolTypeText, domain.ToolPressKey, domain.ToolSteps), got)
+			require.ElementsMatch(t, append(names, domain.ToolZoom, domain.ToolClick, domain.ToolScroll, domain.ToolTypeText, domain.ToolPressKey, domain.ToolSteps), got)
 		} else {
 			require.ElementsMatch(t, textNames, got)
 		}

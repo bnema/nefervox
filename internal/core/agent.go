@@ -189,7 +189,8 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				res.Text = "ok"
 				return res
 			}
-			if actions >= limits.MaxActions || action.Tool == domain.ToolLook && shots >= limits.MaxShots {
+			takesShot := action.Tool == domain.ToolLook || action.Tool == domain.ToolZoom
+			if actions >= limits.MaxActions || takesShot && shots >= limits.MaxShots {
 				return abort(domain.ErrAgentLimit)
 			}
 			confirm := func(prompt func() string) (domain.ToolResult, bool) {
@@ -249,7 +250,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				if countAction {
 					count()
 				}
-				if action.Tool == domain.ToolLook {
+				if takesShot {
 					shots++
 				}
 				result, err := ws.Run(turnCtx, action)

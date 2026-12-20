@@ -133,6 +133,7 @@ var textDesktopTools = [...]ToolSpec{
 var visionDesktopTools = [...]ToolSpec{
 	textDesktopTools[0], textDesktopTools[1], textDesktopTools[2], textDesktopTools[3], textDesktopTools[4], textDesktopTools[5],
 	{ToolLook, "Return an image of the focused screen. Coordinates for highlight are pixels of this image.", []byte(emptyToolSchema)},
+	{ToolZoom, "Zoom into a rectangle in pixels from the latest look.", []byte(zoomSchema)},
 	{ToolHighlight, "Highlight an area using x, y, w and h in pixels from the last look, with an optional label.", []byte(highlightSchema)},
 	{ToolClick, "Click at x, y in pixels from the latest look.", []byte(clickSchema)},
 	{ToolScroll, "Scroll at x, y in pixels from the latest look. Positive dy scrolls down.", []byte(scrollSchema)},
@@ -143,7 +144,6 @@ var visionDesktopTools = [...]ToolSpec{
 
 // offered in P2/P5: these specs are not yet included in desktopSpecs.
 var (
-	zoomSpec           = ToolSpec{ToolZoom, "Zoom into a rectangle in pixels from the latest look.", []byte(zoomSchema)}
 	askUserSpec        = ToolSpec{ToolAskUser, "Ask the user a yes-or-no question.", []byte(`{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":300,` + multilinePattern + `}},"required":["question"],"additionalProperties":false}`)}
 	recentSessionsSpec = ToolSpec{ToolRecentSessions, "List recent saved sessions.", []byte(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":20,"default":10}},"additionalProperties":false}`)}
 	readSessionSpec    = ToolSpec{ToolReadSession, "Read a recently listed session by ID.", []byte(`{"type":"object","properties":{"id":{"type":"string",` + singleLinePattern + `}},"required":["id"],"additionalProperties":false}`)}

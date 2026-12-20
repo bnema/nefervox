@@ -145,7 +145,8 @@ type lastLook struct {
 type outputLooker struct {
 	c outputCapturer
 	imageEncoder
-	previous lastLook
+	previous   lastLook
+	frameValid bool // frame still holds the pixels of previous
 }
 
 func newOutputLooker(c outputCapturer) *outputLooker {
@@ -161,6 +162,7 @@ func (l *outputLooker) look(ctx context.Context, output string) (domain.ToolResu
 	if !ok {
 		return domain.ToolResult{}, domain.ErrStaleTarget
 	}
+	l.frameValid = false
 	if err := l.c.Capture(ctx, output, &l.frame); err != nil {
 		return domain.ToolResult{}, captureErrorFor(ctx, err, "screen")
 	}
@@ -175,8 +177,39 @@ func (l *outputLooker) look(ctx context.Context, output string) (domain.ToolResu
 	if err != nil {
 		return domain.ToolResult{}, fmt.Errorf("%w: encode screen image: %v", domain.ErrActionFailed, err)
 	}
+	l.frameValid = true
 	l.previous = lastLook{output: output, frameW: fw, frameH: fh, imageW: w, imageH: h, logicalW: int(out.LogicalWidth), logicalH: int(out.LogicalHeight)}
 	return domain.ToolResult{Text: fmt.Sprintf("image of screen %s attached (%dx%d px)", output, w, h), Image: png, ImageRole: domain.ImageLook}, nil
+}
+
+func (l *outputLooker) zoom(output string, area *domain.Rect) (domain.ToolResult, error) {
+	s, ok := l.last()
+	if !ok || !l.frameValid || s.output != output {
+		return domain.ToolResult{}, fmt.Errorf("%w: look first", domain.ErrActionFailed)
+	}
+	if area == nil {
+		return domain.ToolResult{}, domain.ErrBadToolCall
+	}
+	x, w, okX := logicalAxis(area.X, area.W, s.imageW, s.frameW)
+	y, h, okY := logicalAxis(area.Y, area.H, s.imageH, s.frameH)
+	if !okX || !okY {
+		return domain.ToolResult{}, fmt.Errorf("%w: area is outside the image", domain.ErrActionFailed)
+	}
+	// Use a strided view of the captured pixels. Only the encoder's input
+	// view changes; the native frame remains available for subsequent zooms.
+	frame := l.frame
+	defer func() { l.frame = frame }()
+	l.frame.Width, l.frame.Height = w, h
+	l.frame.Pix = frame.Pix[y*frame.Stride+x*4:]
+	iw, ih, png, err := l.encodeFrame()
+	if err != nil {
+		return domain.ToolResult{}, fmt.Errorf("%w: encode zoom image: %v", domain.ErrActionFailed, err)
+	}
+	return domain.ToolResult{
+		Text: fmt.Sprintf("zoom of %d,%d,%d,%d from the latest look (%d×%d px); coordinates in this image are not valid for click, scroll or highlight",
+			area.X, area.Y, area.W, area.H, iw, ih),
+		Image: png, ImageRole: domain.ImageZoom,
+	}, nil
 }
 
 func (l *outputLooker) last() (lastLook, bool) { return l.previous, l.previous.output != "" }

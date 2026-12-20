@@ -72,7 +72,7 @@ func TestDesktopContractParsing(t *testing.T) {
 }
 
 func TestDeferredDesktopToolSpecs(t *testing.T) {
-	for _, spec := range []ToolSpec{zoomSpec, askUserSpec, recentSessionsSpec, readSessionSpec} {
+	for _, spec := range []ToolSpec{askUserSpec, recentSessionsSpec, readSessionSpec} {
 		t.Run(string(spec.Name), func(t *testing.T) {
 			var schema struct {
 				Type                 string

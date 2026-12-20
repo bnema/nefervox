@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"image/png"
 	"math"
 	"testing"
@@ -137,5 +138,64 @@ func TestRotated(t *testing.T) {
 		{"unknown logical size", 1920, 1080, 0, 0, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) { require.Equal(t, tt.want, rotated(tt.fw, tt.fh, tt.lw, tt.lh)) })
+	}
+}
+
+func TestOutputZoom(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		look         bool
+		area, native domain.Rect
+		wantErr      string
+	}{
+		{"round outward", "DP-1", true, domain.Rect{X: 1, Y: 1, W: 1, H: 1}, domain.Rect{X: 2, Y: 2, W: 3, H: 3}, ""},
+		{"clamp to frame", "DP-1", true, domain.Rect{X: 3, Y: 2, W: 8, H: 9}, domain.Rect{X: 7, Y: 4, W: 3, H: 3}, ""},
+		{"outside image", "DP-1", true, domain.Rect{X: 4, W: 1, H: 1}, domain.Rect{}, "area is outside the image"},
+		{"no look", "DP-1", false, domain.Rect{W: 1, H: 1}, domain.Rect{}, "look first"},
+		{"different output", "DP-2", true, domain.Rect{W: 1, H: 1}, domain.Rect{}, "look first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// No capture provider: zoom must only use the native pixels retained by look.
+			l := newOutputLooker(nil)
+			pixel := func(x, y int) color.RGBA { return color.RGBA{R: uint8(x), G: uint8(y), B: 17, A: 255} }
+			if tc.look {
+				l.previous = lastLook{output: "DP-1", frameW: 10, frameH: 7, imageW: 4, imageH: 3}
+				l.frameValid = true
+				l.frame.Resize(10, 7, 48, formatXRGB8888)
+				for y := range l.frame.Height {
+					for x := range l.frame.Width {
+						i := y*l.frame.Stride + x*4
+						c := pixel(x, y)
+						copy(l.frame.Pix[i:], []byte{c.B, c.G, c.R, 0})
+					}
+				}
+			}
+			previous, frame := l.previous, l.frame
+			pixels := bytes.Clone(frame.Pix)
+			got, err := l.zoom(tc.output, &tc.area)
+			require.Equal(t, previous, l.previous)
+			frame.Pix = pixels
+			require.Equal(t, frame, l.frame)
+			if tc.wantErr != "" {
+				require.ErrorIs(t, err, domain.ErrActionFailed)
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, domain.ImageZoom, got.ImageRole)
+			want := tc.native
+			area := tc.area
+			require.Equal(t, fmt.Sprintf("zoom of %d,%d,%d,%d from the latest look (%d×%d px); coordinates in this image are not valid for click, scroll or highlight",
+				area.X, area.Y, area.W, area.H, want.W, want.H), got.Text)
+			img, err := png.Decode(bytes.NewReader(got.Image))
+			require.NoError(t, err)
+			require.Equal(t, want.W, img.Bounds().Dx())
+			require.Equal(t, want.H, img.Bounds().Dy())
+			for y := range want.H {
+				for x := range want.W {
+					require.Equal(t, pixel(want.X+x, want.Y+y), color.RGBAModel.Convert(img.At(x, y)))
+				}
+			}
+		})
 	}
 }
