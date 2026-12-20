@@ -41,6 +41,7 @@ archives:
     # Everything the PKGBUILD package() installs, at the paths of the repo.
     files:
       - LICENSE
+      - THIRD_PARTY_NOTICES
       - README.md
 
 checksum:
@@ -109,7 +110,7 @@ release:
     sha256sum -c --ignore-missing checksums.txt
     ```
 
-    The archive holds the `nefervox` binary, the README and the license. See the [README](https://git.bnema.dev/nefervox) for runtime dependencies and the compositor binds.
+    The archive holds the `nefervox` binary, the README, the license, and third-party notices. See the [README](https://git.bnema.dev/nefervox) for runtime dependencies and the compositor binds.
 
 aurs:
   - name: nefervox-bin
@@ -140,3 +141,4 @@ aurs:
       install -Dm755 ./nefervox "${pkgdir}/usr/bin/nefervox"
       install -Dm644 ./README.md "${pkgdir}/usr/share/doc/nefervox/README.md"
       install -Dm644 ./LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+      install -Dm644 ./THIRD_PARTY_NOTICES "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES"
