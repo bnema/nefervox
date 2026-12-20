@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -144,6 +145,30 @@ func TestCancelStopsTyping(t *testing.T) {
 
 		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrCanceled)
 	})
+}
+
+func TestErrorDisplayDuration(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		runes int
+		want  time.Duration
+	}{
+		{"minimum", 10, 4 * time.Second},
+		{"scales with runes", 192, 8 * time.Second}, // Includes the "record: " prefix.,
+		{"maximum", 1000, 15 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				captureErr := errors.New(strings.Repeat("é", tc.runes))
+				f.rec.EXPECT().Stop().Return(domain.Audio{}, captureErr)
+				start := time.Now()
+				require.ErrorIs(t, f.s.Run(context.Background(), toggled()), captureErr)
+				assert.Equal(t, domain.PhaseError, f.phases[len(f.phases)-1])
+				assert.Equal(t, tc.want, time.Since(start))
+			})
+		})
+	}
 }
 
 func TestCommandEndsErrorLinger(t *testing.T) {

@@ -26,6 +26,7 @@ type model struct {
 	since   time.Time // when the phase started
 	levels  [bars]float64
 	sampled time.Time
+	message bubbleMessage
 	top     bool // the overlay sits at the top edge: the bubble goes below the pill
 	// bubbleAt is when the bubble surface could first draw; zero until then.
 	// Its slide and fade run from there.
@@ -40,6 +41,7 @@ func (m *model) set(v domain.View, now time.Time) {
 		m.levels = [bars]float64{}
 	}
 	m.v = v
+	m.message = messageFor(v)
 }
 
 // animate samples the level and reports whether the view changes over time.
@@ -64,15 +66,54 @@ func (m *model) animate(now time.Time) bool {
 // bubbleFading reports whether the bubble's slide, once started, still
 // moves. One frame past the end settles it in its final place.
 func (m *model) bubbleFading(now time.Time) bool {
-	return m.summary() != "" && !m.bubbleAt.IsZero() && now.Sub(m.bubbleAt) < bubbleIn+tick
+	return m.message.text != "" && !m.bubbleAt.IsZero() && now.Sub(m.bubbleAt) < bubbleIn+tick
 }
 
-// summary is the text of the bubble, or "" when there is none.
-func (m *model) summary() string {
-	if m.v.Phase != domain.PhaseDone {
+type bubbleKind int
+
+const (
+	bubbleInfo bubbleKind = iota
+	bubbleError
+	bubbleConfirm
+	bubbleBorder = 2
+)
+
+type bubbleMessage struct {
+	text string
+	kind bubbleKind
+}
+
+func messageFor(v domain.View) bubbleMessage {
+	msg := bubbleMessage{text: bubbleText(v.Message)}
+	switch v.Phase {
+	case domain.PhaseError:
+		msg.kind = bubbleError
+		// Provider and system errors have no length bound. Limit the displayed
+		// text to 1000 runes, including the ellipsis, not the underlying error.
+		const limit = 1000
+		n, last := 0, 0
+		for i := range msg.text {
+			if n == limit {
+				msg.text = msg.text[:last] + "…"
+				break
+			}
+			n, last = n+1, i
+		}
+	case domain.PhaseConfirm:
+		msg.kind = bubbleConfirm
+	}
+	return msg
+}
+
+func (k bubbleKind) borderColor() string {
+	switch k {
+	case bubbleError:
+		return "#ff5252"
+	case bubbleConfirm:
+		return "#ffb300"
+	default:
 		return ""
 	}
-	return bubbleText(m.v.Message)
 }
 
 const (
@@ -86,11 +127,11 @@ const (
 	cssMode  = "color:#f2f2f2;font-size:13px;font-weight:600;width:64px"
 	cssError = "color:#ff8a80"
 
-	// The summary bubble: opaque black, no border, white text. It
+	// The message bubble has a black background and white text. It
 	// shrink-wraps short text and wraps longer text at bubbleMaxW.
 	cssBubble = "box-sizing:border-box;max-width:%dpx;padding:12px 16px;border-radius:14px;" +
 		"background-color:#000000;opacity:%.2f"
-	cssSummary = "color:#ffffff;font-size:15px;line-height:1.4;opacity:%.2f"
+	cssMessage = "color:#ffffff;font-size:15px;line-height:1.4;opacity:%.2f"
 	// The tail is a CSS border triangle pointing at the pill.
 	cssTail = "width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;" +
 		"border-%s:8px solid #000000;opacity:%.2f"
@@ -145,12 +186,11 @@ func view(f *nefergui.Frame, m *model, now time.Time) {
 		// A summary goes to the bubble: the pill just confirms.
 		pill.Text("✓", nefergui.Key("label"), nefergui.Inline(cssLabel))
 	case domain.PhaseConfirm:
-		dot, label := confirmPill(m.v.Message)
-		pill.Box(nefergui.Key("dot"), nefergui.Inline(dot))
-		pill.Text(label, nefergui.Key("label"), nefergui.Inline(cssLabel))
+		pill.Box(nefergui.Key("dot"), nefergui.Inline(cssDot("#ffb300", 1)))
+		pill.Text("Confirm?", nefergui.Key("label"), nefergui.Inline(cssLabel))
 	case domain.PhaseError:
 		pill.Box(nefergui.Key("dot"), nefergui.Inline(cssDot("#ff8a80", 1)))
-		pill.Text(oneLine(m.v.Message), nefergui.Key("label"), nefergui.Inline(cssError))
+		pill.Text("Error", nefergui.Key("label"), nefergui.Inline(cssError))
 	default:
 		pill.Text(" ", nefergui.Key("label"))
 	}
@@ -166,11 +206,7 @@ func phaseLabel(phase domain.Phase) string {
 	return ""
 }
 
-func confirmPill(message string) (dot, label string) {
-	return cssDot("#ffb300", 1), oneLine(message)
-}
-
-// bubbleView draws the summary bubble with its tail toward the pill. fill
+// bubbleView draws the message bubble with its tail toward the pill. fill
 // stretches the root over the surface; Measure takes the view without it, so
 // the surface shrink-wraps the bubble.
 func bubbleView(f *nefergui.Frame, m *model, now time.Time, fill bool) {
@@ -198,14 +234,18 @@ func bubbleView(f *nefergui.Frame, m *model, now time.Time, fill bool) {
 	if m.top {
 		tail()
 	}
-	root.Column(nefergui.Key("bubble"), nefergui.Inline(fmt.Sprintf(cssBubble, bubbleMaxW, e))).
-		Text(m.summary(), nefergui.Key("summary"), nefergui.Inline(fmt.Sprintf(cssSummary, e)))
+	box := fmt.Sprintf(cssBubble, bubbleMaxW, e)
+	if color := m.message.kind.borderColor(); color != "" {
+		box += fmt.Sprintf(";border:%dpx solid %s", bubbleBorder, color)
+	}
+	root.Column(nefergui.Key("bubble"), nefergui.Inline(box)).
+		Text(m.message.text, nefergui.Key("message"), nefergui.Inline(fmt.Sprintf(cssMessage, e)))
 	if !m.top {
 		tail()
 	}
 }
 
-// bubbleText is the whole summary, never truncated: spaces are collapsed
+// bubbleText is the normalized message: spaces are collapsed
 // within each line, line breaks are kept and blank lines dropped.
 func bubbleText(msg string) string {
 	var b strings.Builder
@@ -230,12 +270,4 @@ func modeLabel(m domain.CommandMode) string {
 		return "Headless"
 	}
 	return ""
-}
-
-func oneLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > 60 {
-		s = string(r[:59]) + "…"
-	}
-	return s
 }

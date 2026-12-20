@@ -49,15 +49,41 @@ func TestBubbleText(t *testing.T) {
 	assert.Len(t, []rune(bubbleText(strings.Repeat("é", 1000))), 1000)
 }
 
-func TestModelSummary(t *testing.T) {
-	m := newModel(false)
-	m.set(domain.View{Phase: domain.PhaseDone, Message: longSummary}, time.Now())
-	assert.Equal(t, longSummary, m.summary())
-	m.set(domain.View{Phase: domain.PhaseDone}, time.Now())
-	assert.Empty(t, m.summary(), "no summary, no bubble")
-	for _, p := range []domain.Phase{domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseWorking, domain.PhaseConfirm, domain.PhaseError} {
-		m.set(domain.View{Phase: p, Message: "a message"}, time.Now())
-		assert.Empty(t, m.summary(), "phase %d keeps the pill only", p)
+var messagePhases = []struct {
+	name  string
+	phase domain.Phase
+	kind  bubbleKind
+}{
+	{"recording", domain.PhaseRecording, bubbleInfo},
+	{"transcribing", domain.PhaseTranscribing, bubbleInfo},
+	{"working", domain.PhaseWorking, bubbleInfo},
+	{"done", domain.PhaseDone, bubbleInfo},
+	{"confirm", domain.PhaseConfirm, bubbleConfirm},
+	{"error", domain.PhaseError, bubbleError},
+}
+
+func TestModelBubbleMessage(t *testing.T) {
+	for _, tc := range messagePhases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newModel(false)
+			m.set(domain.View{Phase: tc.phase, Message: longSummary}, time.Now())
+			assert.Equal(t, bubbleMessage{text: longSummary, kind: tc.kind}, m.message)
+			m.set(domain.View{Phase: tc.phase, Message: " \n "}, time.Now())
+			assert.Empty(t, m.message.text)
+		})
+	}
+}
+
+func TestLongErrorMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, want string
+	}{
+		{"at limit", strings.Repeat("é", 1000), strings.Repeat("é", 1000)},
+		{"over limit", strings.Repeat("é", 1001), strings.Repeat("é", 999) + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, messageFor(domain.View{Phase: domain.PhaseError, Message: tc.text}).text)
+		})
 	}
 }
 
@@ -75,14 +101,4 @@ func TestBubbleFading(t *testing.T) {
 	assert.False(t, m.bubbleFading(now.Add(bubbleIn+2*tick)))
 	m.set(domain.View{Phase: domain.PhaseDone}, now)
 	assert.False(t, m.bubbleFading(now), "no summary, no bubble")
-}
-
-func TestConfirmPill(t *testing.T) {
-	dot, label := confirmPill("  Close Firefox?\nPress the command key to confirm.  ")
-	assert.Contains(t, dot, "background-color:#ffb300")
-	assert.Contains(t, dot, "opacity:1.00")
-	assert.Equal(t, "Close Firefox? Press the command key to confirm.", label)
-
-	_, label = confirmPill(strings.Repeat("é", 61))
-	assert.Equal(t, strings.Repeat("é", 59)+"…", label)
 }

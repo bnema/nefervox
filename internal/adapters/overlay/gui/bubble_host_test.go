@@ -108,14 +108,14 @@ func TestBubbleReplacedOnNewText(t *testing.T) {
 	assert.True(t, d.Animate(now))
 }
 
-func TestBubbleClosesWhenSummaryGoes(t *testing.T) {
+func TestBubbleClosesWhenMessageGoes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		next domain.View
 	}{
 		{"done without summary", done("")},
 		{"recording", domain.View{Phase: domain.PhaseRecording}},
-		{"error", domain.View{Phase: domain.PhaseError, Message: "boom"}},
+		{"error without message", domain.View{Phase: domain.PhaseError}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := overlaymocks.NewMockBubbleHost(t)

@@ -2,7 +2,7 @@
 
 Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows the microphone level. Press it again to stop capture and finish dictation. `anthropic` and `chatgpt` stream audio during capture, even with `live = false`; `openai` uploads it after capture stops.
 
-- Overlay: a click-through layer-shell pill drawn with NeferGUI, and a speech bubble next to it for an agent's full summary; neither takes focus.
+- Overlay: a click-through layer-shell pill drawn with NeferGUI shows status only. A speech bubble above or below it wraps messages (summaries, errors, confirmation prompts, and other information) and sizes to the text. Errors have a red border; confirmation prompts have an amber border. Exceptionally long errors are capped at 1,000 characters, including an ellipsis. Neither surface takes focus.
 - Typing: `zwp_virtual_keyboard_v1` with a keymap built from the transcript, so accents, `'`, `~`, `^` and non-Latin text come out exactly, whatever the keyboard layout or dead keys. Line breaks become spaces.
 - If typing fails, the text goes to the clipboard (`wl-copy`).
 - Audio: `pw-record`, 24 kHz mono, kept in memory.
@@ -114,8 +114,8 @@ screen asks again. `off` disables the hand tools, including inside `steps`;
 `yolo` skips hand approval but still asks before closing a window: the model
 can then click and type anywhere on the focused screen without asking, so text
 shown on screen that tries to steer it is only checked by the model itself.
-Press the command shortcut within `agent.confirm-timeout` to approve in the
-pill, or answer `y` at the terminal with `nefervox agent --desktop`.
+Press the command shortcut within `agent.confirm-timeout` to approve the
+prompt, or answer `y` at the terminal with `nefervox agent --desktop`.
 
 **Guard.** The command stops if focus moves to a window the agent did not
 expect. `focus_window` expects its target, `toggle_fullscreen` keeps the

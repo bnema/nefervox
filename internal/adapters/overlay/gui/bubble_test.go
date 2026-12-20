@@ -205,14 +205,42 @@ func pillWidth(t *testing.T, v domain.View) int {
 	return rr - l + 1
 }
 
-// On Done the pill shows only the check mark, whatever the summary; other
-// phases keep their message in the pill.
-func TestPillOnDone(t *testing.T) {
-	bare := pillWidth(t, domain.View{Phase: domain.PhaseDone})
-	assert.Equal(t, bare, pillWidth(t, domain.View{Phase: domain.PhaseDone, Message: longSummary}))
-	assert.Less(t, bare, 60)
-	assert.Greater(t, pillWidth(t, domain.View{Phase: domain.PhaseError, Message: "Network down"}), bare+40)
-	assert.Greater(t, pillWidth(t, domain.View{Phase: domain.PhaseConfirm, Message: "Close Firefox?"}), bare+40)
+func TestPillDoesNotShowMessage(t *testing.T) {
+	for _, tc := range messagePhases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := domain.View{Phase: tc.phase, Started: time.Now()}
+			bare := pillWidth(t, v)
+			v.Message = longSummary
+			assert.Equal(t, bare, pillWidth(t, v))
+		})
+	}
+}
+
+func TestBubbleSizeIncludesBorder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		r    *nefergui.Renderer
+	}{
+		{"estimate", nil},
+		{"measure", testRenderer(t)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := doneModel(false, "Short message.")
+			w, h, err := bubbleSize(tc.r, m)
+			require.NoError(t, err)
+			for _, phase := range []domain.Phase{domain.PhaseError, domain.PhaseConfirm} {
+				m.set(domain.View{Phase: phase, Message: m.v.Message}, time.Now())
+				bw, bh, err := bubbleSize(tc.r, m)
+				require.NoError(t, err)
+				assert.Equal(t, h+2*bubbleBorder, bh)
+				if tc.r != nil {
+					assert.Equal(t, w+2*bubbleBorder, bw)
+				} else {
+					assert.Equal(t, w, bw, "estimate already reserves maximum width")
+				}
+			}
+		})
+	}
 }
 
 func TestBubbleLayer(t *testing.T) {

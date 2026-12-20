@@ -9,6 +9,7 @@ import (
 	"io"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"bnema.dev/zerowrap"
 
@@ -46,7 +47,7 @@ type Session struct {
 	// Timeout is the minimum transcription time (see TranscriptionTimeout); it
 	// also bounds the wait for a streamed final after Stop.
 	Timeout time.Duration
-	// ErrorLinger is how long an error stays on screen.
+	// ErrorLinger overrides the default reading time when positive.
 	ErrorLinger time.Duration
 	// SuccessLinger keeps a command summary visible; zero uses three seconds.
 	SuccessLinger time.Duration
@@ -135,7 +136,11 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 				msg = domain.CommandErrorMessage(err)
 			}
 			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
-			linger(ctx, s.ErrorLinger, cmds)
+			d := s.ErrorLinger
+			if d <= 0 {
+				d = ErrorDisplayDuration(msg)
+			}
+			linger(ctx, d, cmds)
 		}
 		err = errors.Join(err, s.Overlay.Close())
 	}()
@@ -635,6 +640,12 @@ func stop(rec ports.Recording) (domain.Audio, time.Time, error) {
 		return domain.Audio{}, decided, fmt.Errorf("record: %w", err)
 	}
 	return a, decided, nil
+}
+
+// ErrorDisplayDuration gives the user time to read an error, allowing
+// roughly one second per 25 runes within a four- to fifteen-second window.
+func ErrorDisplayDuration(message string) time.Duration {
+	return time.Duration(min(375, max(100, utf8.RuneCountInString(message)))) * (time.Second / 25)
 }
 
 // linger keeps a result or error on screen for d, or until the next command.

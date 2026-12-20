@@ -246,9 +246,6 @@ func dispatch(logp *zerowrap.Logger, args []string, agent agentFactory) error {
 	return fmt.Errorf("unknown command %q", cmd)
 }
 
-// errorLinger is how long an error stays on screen.
-const errorLinger = 2500 * time.Millisecond
-
 // toggle starts a dictation (or a command), or stops the running dictation.
 // With kind command, a call while an instance runs is one more press of the
 // command shortcut.
@@ -301,7 +298,7 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 		select {
 		case <-ctx.Done():
 		case <-srv.Commands():
-		case <-time.After(errorLinger):
+		case <-time.After(core.ErrorDisplayDuration(msg)):
 		}
 		return err
 	}
@@ -317,7 +314,6 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 		Overlay:       overlay,
 		Language:      cfg.Language,
 		Timeout:       cfg.Timeout,
-		ErrorLinger:   errorLinger,
 		TrailingSpace: cfg.TrailingSpace,
 		Log:           log,
 	}

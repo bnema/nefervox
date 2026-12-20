@@ -1,5 +1,5 @@
 // Package gui draws the dictation pill as a wlr-layer-shell surface with
-// NeferGUI, and an agent's summary as a speech bubble on a second layer
+// NeferGUI, and messages as a speech bubble on a second layer
 // surface next to the pill, sized to the whole text. The surfaces take no
 // keyboard focus and no pointer input, so the window being dictated into
 // keeps its focus.
@@ -134,21 +134,23 @@ func bubbleLayer(top bool, w, h int32) neferclient.LayerConfig {
 	return cfg
 }
 
-// bubbleSize is the logical size of the bubble surface for m's summary:
+// bubbleSize is the logical size of the bubble surface for m's message:
 // measured by r, or estimated generously when r is not built yet (the
-// bubble then sits against the pill side of the surface). The height is not
-// capped: domain.ParseAction bounds an agent's finish summary to
-// domain.MaxSummaryRunes, a few lines at bubbleMaxW.
+// bubble then sits against the pill side of the surface).
 func bubbleSize(r *nefergui.Renderer, m *model) (w, h int32, err error) {
 	if r == nil {
 		lines := 0
-		for line := range strings.Lines(m.summary()) {
+		for line := range strings.Lines(m.message.text) {
 			// A 560px line holds about 35 columns of 15px text at the
 			// widest; a wide rune takes two. One more line absorbs the
 			// wrap at word boundaries.
 			lines += columns(line)/35 + 2
 		}
-		return bubbleMaxW, int32(2*12 + lines*21 + bubbleSlide + tailH), nil
+		border := 0
+		if m.message.kind.borderColor() != "" {
+			border = 2 * bubbleBorder
+		}
+		return bubbleMaxW, int32(2*12 + border + lines*21 + bubbleSlide + tailH), nil
 	}
 	fw, fh, err := r.Measure(m, func(f *nefergui.Frame, m *model) { bubbleView(f, m, time.Time{}, false) }, bubbleMaxW)
 	if err != nil {
@@ -177,14 +179,14 @@ type owner struct {
 	neferclient.NopHandler
 	id     neferclient.SurfaceID
 	closed bool
-	// bubble is the summary bubble's surface ID, zero without one;
+	// bubble is the message bubble's surface ID, zero without one;
 	// bubbleClosed says the compositor closed it.
 	bubble       neferclient.SurfaceID
 	bubbleClosed bool
 }
 
 // Closed: the compositor closed a surface. Without the pill the overlay
-// stops; without the bubble the summary is just not shown.
+// stops; without the bubble the message is just not shown.
 func (w *owner) Closed(id neferclient.SurfaceID) {
 	switch id {
 	case w.id:
@@ -243,29 +245,30 @@ func (s *hosted) Close() error {
 	return s.Surface.Close()
 }
 
-// bubble owns the summary bubble's surface while a summary is shown. Its
+// bubble owns the surface while a message is shown. Its
 // failures are logged and close the bubble: the pill goes on without it.
 type bubble struct {
-	host BubbleHost
-	w    *owner
-	m    *model
-	top  bool
-	log  zerowrap.Logger
-	s    BubbleSurface
-	text string // the summary s shows
+	host    BubbleHost
+	w       *owner
+	m       *model
+	top     bool
+	log     zerowrap.Logger
+	s       BubbleSurface
+	message bubbleMessage
+	phase   domain.Phase
 }
 
-// sync shows the model's summary, if any, on a surface sized to it,
-// replacing a bubble with another text and closing it once there is no
-// summary. measure is the pill's renderer: it shares the fonts and styles
-// the bubble's renderer will have; nil estimates the size.
+// sync shows the model's message, if any, on a surface sized to it,
+// replacing it on message or phase changes and closing it when there is no
+// message. The pill's renderer shares the bubble's fonts and styles; nil
+// estimates the size.
 func (b *bubble) sync(measure *nefergui.Renderer) {
-	text := b.m.summary()
-	if b.s != nil && text == b.text {
+	msg, phase := b.m.message, b.m.v.Phase
+	if b.s != nil && msg == b.message && phase == b.phase {
 		return
 	}
 	b.close()
-	if text == "" {
+	if msg.text == "" {
 		return
 	}
 	b.m.bubbleAt = time.Time{}
@@ -279,7 +282,7 @@ func (b *bubble) sync(measure *nefergui.Renderer) {
 		b.fail("open", err)
 		return
 	}
-	b.s, b.text = s, text
+	b.s, b.message, b.phase = s, msg, phase
 	b.w.bubble, b.w.bubbleClosed = s.ID(), false
 }
 
@@ -289,7 +292,7 @@ func (b *bubble) close() {
 		return
 	}
 	err := b.s.Close()
-	b.s, b.text, b.w.bubble, b.w.bubbleClosed = nil, "", 0, false
+	b.s, b.w.bubble, b.w.bubbleClosed = nil, 0, false
 	if err != nil {
 		b.fail("close", err)
 	}
@@ -297,7 +300,7 @@ func (b *bubble) close() {
 
 // fail logs the bubble failure of step op (measure, open, draw or close)
 // and closes the bubble. err names the type of the innermost error; error
-// text may hold the summary, so only debug lines carry it.
+// text may hold the message, so only debug lines carry it.
 func (b *bubble) fail(op string, err error) {
 	root := err
 	for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
