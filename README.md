@@ -37,16 +37,18 @@ Bind `nefervox`, `nefervox cancel`, and `nefervox command` to shortcuts in your 
 - A press after a longer pause finishes the command and sends it for transcription. The mode shown at that point is saved and used next time.
 - `nefervox cancel` discards the command and keeps the saved mode.
 
-Headless mode sends only the final transcript to the agent. Each command runs
-in a private NeferWL session with a text editor. The agent edits that document
+Headless mode sends the final transcript, not interim speech, to the agent.
+A continued session also sends saved context. Each command runs in a private
+NeferWL session with a text editor. The agent edits that document
 through a fixed set of tools and does not type into the focused desktop window
 or copy the transcript to the clipboard. The pill shows progress; the final
 summary appears in full in a speech bubble next to it. Results are saved in
 `$XDG_STATE_HOME/nefervox/results/` (default `~/.local/state/nefervox/results/`)
 as `document.txt` and, when capture is available, `screen.png`.
 
-A dictation shortcut pressed during a command, or the command shortcut during a
-dictation, is ignored. The mode is stored in
+During active recording or execution, the dictation shortcut is ignored in
+command mode, and the command shortcut is ignored in dictation mode. The
+command mode is stored in
 `$XDG_STATE_HOME/nefervox/command-mode` (default
 `~/.local/state/nefervox/command-mode`).
 
@@ -169,10 +171,11 @@ stops a long run, say “continue” in the same mode within the session gap to
 resume with the saved session context.
 
 **Report bubble.** Desktop voice reports scroll and have a copy button and a
-✕ close button. Pressing the command shortcut while the report is open starts
-the next command. The highlight ring stays for `agent.highlight`, independently
-of the report. `nefervox cancel` dismisses both; Ctrl+C ends the typed command’s
-highlight wait early.
+✕ close button. The report stays open until you close it, cancel, press the
+command or dictation shortcut to start that mode, or reach the 30-minute cap.
+The highlight ring stays for `agent.highlight`, independently of the report.
+`nefervox cancel` dismisses both; Ctrl+C ends the typed command’s highlight wait
+early.
 
 **Limitations.** `look` refuses rotated screens (90° or 270°): the capture
 does not report the screen transform, so image points could not be mapped to
@@ -262,17 +265,21 @@ Desktop and Headless command sessions are stored as JSONL in
 The directory is private (`0700`), and files are readable and writable only by
 the owner (`0600`). They contain command text, tool calls and text results
 (including typed text and Headless document text), and summaries. They never
-contain images or audio.
+contain images or audio. Recorded tool arguments and results are sanitized and
+capped at 500 characters each.
 
 A command resumes the latest session if it uses the same mode and the last
 event is within `agent.session-gap` (default `5m`). Sessions older than
 `agent.session-retention` (default `720h`, or 30 days) are pruned on command
-start and before listing. Saved text can be sent to the configured model
-provider as context when a session resumes or when Desktop uses `read_session`.
+start and before listing. When a session resumes, up to 6,000 characters of
+saved context can be sent to the configured model provider. In Desktop mode,
+`recent_sessions` sends session IDs, timestamps, modes, and titles to the
+provider. `read_session` sends up to 20,000 characters of session content per
+read, with at most three successful reads per command.
 
 ```sh
 nefervox sessions                  # list the 20 most recent sessions
-nefervox sessions show ID          # show the full session
+nefervox sessions show ID          # show the full rendered session history
 nefervox sessions rm ID            # delete one session
 nefervox sessions rm --all         # delete all sessions after a terminal prompt
 nefervox sessions rm --all --yes   # delete all sessions without prompting
