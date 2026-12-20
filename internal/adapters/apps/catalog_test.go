@@ -33,6 +33,7 @@ func TestScan(t *testing.T) {
 		{name: "locale fallback", upper: entry + "Name[fr]=Langue\nName[fr@variant]=Variante\n", want: []Entry{{ID: "test.desktop", Name: "Variante"}}},
 		{name: "sanitize", upper: entry + "Name[fr]=A\\n\x01\u202e" + strings.Repeat("é", 65) + "\n", want: []Entry{{ID: "test.desktop", Name: "A" + strings.Repeat("é", 59)}}},
 		{name: "subdir id", filename: "vendor/test.desktop", upper: entry, want: []Entry{{ID: "vendor-test.desktop", Name: "Base"}}},
+		{name: "invalid Exec", upper: strings.Replace(entry, "Exec=never-started", "Exec=never-started %z", 1)},
 		{name: "DBus only", upper: strings.Replace(entry, "Exec=never-started", "DBusActivatable=true", 1)},
 		{name: "not application", upper: strings.Replace(entry, "Type=Application", "Type=Link", 1)},
 	} {
