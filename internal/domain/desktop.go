@@ -93,6 +93,9 @@ func desktopSystem(hands HandMode) func(vision bool) string {
 }
 
 const (
+	// JSON-escaped patterns. Multiline text permits LF but no other controls.
+	multilinePattern   = `"pattern":"^[^\\x00-\\x09\\x0B-\\x1F\\x7F-\\x9F\u2028\u2029]*$"`
+	singleLinePattern  = `"pattern":"^[^\\x00-\\x1F\\x7F-\\x9F\u2028\u2029]*$"`
 	launchSchema       = `{"type":"object","properties":{"app":{"type":"string","minLength":1}},"required":["app"],"additionalProperties":false}`
 	windowProperty     = `"window":{"type":"integer","minimum":1}`
 	workspaceProperty  = `"workspace":{"anyOf":[{"type":"integer","minimum":1,"maximum":99},{"const":"current"}]}`
@@ -121,7 +124,7 @@ var textDesktopTools = [...]ToolSpec{
 	{ToolToggleFullscreen, "Toggle fullscreen for a window.", []byte(windowSchema)},
 	{ToolFocusWorkspace, "Focus a workspace.", []byte(workspaceSchema)},
 	{ToolCloseWindow, "Close a window after user confirmation.", []byte(windowSchema)},
-	{ToolFinish, "End the task with a summary and short title for the user.", []byte(`{"type":"object","properties":{"summary":{"type":"string","minLength":1,"maxLength":` + strconv.Itoa(MaxReportRunes) + `},"title":{"type":"string","minLength":1,"maxLength":60,"pattern":"^[^\\r\\n\\t\\u2028\\u2029]+$"}},"required":["summary","title"],"additionalProperties":false}`)},
+	{ToolFinish, "End the task with a summary and short title for the user.", []byte(`{"type":"object","properties":{"summary":{"type":"string","minLength":1,"maxLength":` + strconv.Itoa(MaxReportRunes) + `,` + multilinePattern + `},"title":{"type":"string","minLength":1,"maxLength":60,` + singleLinePattern + `}},"required":["summary","title"],"additionalProperties":false}`)},
 	{ToolLaunch, "Open an installed application by its catalog id.", []byte(launchSchema)},
 }
 
@@ -139,9 +142,9 @@ var visionDesktopTools = [...]ToolSpec{
 // offered in P2/P5: these specs are not yet included in desktopSpecs.
 var (
 	zoomSpec           = ToolSpec{ToolZoom, "Zoom into a rectangle in pixels from the latest look.", []byte(zoomSchema)}
-	askUserSpec        = ToolSpec{ToolAskUser, "Ask the user a yes-or-no question.", []byte(`{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":300}},"required":["question"],"additionalProperties":false}`)}
+	askUserSpec        = ToolSpec{ToolAskUser, "Ask the user a yes-or-no question.", []byte(`{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":300,` + multilinePattern + `}},"required":["question"],"additionalProperties":false}`)}
 	recentSessionsSpec = ToolSpec{ToolRecentSessions, "List recent saved sessions.", []byte(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":20,"default":10}},"additionalProperties":false}`)}
-	readSessionSpec    = ToolSpec{ToolReadSession, "Read a recently listed session by ID.", []byte(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`)}
+	readSessionSpec    = ToolSpec{ToolReadSession, "Read a recently listed session by ID.", []byte(`{"type":"object","properties":{"id":{"type":"string",` + singleLinePattern + `}},"required":["id"],"additionalProperties":false}`)}
 )
 
 // IsHand reports whether a desktop tool sends pointer or keyboard input.
@@ -303,23 +306,31 @@ func parseDesktopField(a *Action, area *Rect, field string, value json.Token) bo
 		switch field {
 		case "summary":
 			a.Summary = text
-			return validActionText(text, MaxReportRunes, true)
+			return validDesktopReportText(text, MaxReportRunes)
 		case "title":
 			a.Title = text
-			return validActionText(text, 60, false) && !strings.ContainsAny(text, "\u2028\u2029")
+			return validActionText(text, 60, false) && validDesktopSingleLine(text)
 		}
 	case ToolAskUser:
 		a.Question = text
-		return field == "question" && validActionText(text, 300, true)
+		return field == "question" && validDesktopReportText(text, 300)
 	case ToolRecentSessions:
 		n, err := strconv.Atoi(string(num))
 		a.Limit = n
 		return field == "limit" && err == nil && n >= 1 && n <= 20
 	case ToolReadSession:
 		a.SessionID = text
-		return field == "id" && isString
+		return field == "id" && isString && validDesktopSingleLine(text)
 	}
 	return false
+}
+
+func validDesktopReportText(text string, maxRunes int) bool {
+	return validActionText(text, maxRunes, true) && !strings.ContainsAny(text, "\t\u2028\u2029")
+}
+
+func validDesktopSingleLine(text string) bool {
+	return !strings.ContainsAny(text, "\u2028\u2029") && strings.IndexFunc(text, unicode.IsControl) < 0
 }
 
 func parseDesktopRectField(area *Rect, field string, num json.Number) bool {

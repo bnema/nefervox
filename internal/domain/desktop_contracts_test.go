@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -85,6 +86,60 @@ func TestDeferredDesktopToolSpecs(t *testing.T) {
 					if offered.Name == spec.Name {
 						t.Fatalf("%s advertised with vision=%t", spec.Name, vision)
 					}
+				}
+			}
+		})
+	}
+}
+
+func TestDesktopTextSchemaParserParity(t *testing.T) {
+	for _, field := range []struct {
+		spec      ToolSpec
+		name      string
+		multiline bool
+	}{
+		{textDesktopTools[4], "summary", true},
+		{textDesktopTools[4], "title", false},
+		{askUserSpec, "question", true},
+		{readSessionSpec, "id", false},
+	} {
+		t.Run(field.name, func(t *testing.T) {
+			var schema struct {
+				Properties map[string]struct{ Pattern string }
+			}
+			if err := json.Unmarshal(field.spec.Schema, &schema); err != nil {
+				t.Fatal(err)
+			}
+			pattern := schema.Properties[field.name].Pattern
+			if pattern == "" {
+				t.Fatal("missing schema pattern")
+			}
+			re := regexp.MustCompile(pattern)
+			for _, tc := range []struct {
+				text string
+				want bool
+			}{
+				{"café", true},
+				{"a\nb", field.multiline},
+				{"a\u2028b", false},
+				{"a\rb", false},
+				{"a\x00b", false},
+				{"a\tb", false},
+				{"a\x7fb", false},
+				{"a\u0085b", false},
+			} {
+				args := map[string]string{}
+				if field.spec.Name == ToolFinish {
+					args["summary"], args["title"] = "Done", "Completed"
+				}
+				args[field.name] = tc.text
+				raw, err := json.Marshal(args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = parseDesktopAction(ToolCall{Name: string(field.spec.Name), Args: raw})
+				if schemaOK, parserOK := re.MatchString(tc.text), err == nil; schemaOK != tc.want || parserOK != tc.want {
+					t.Errorf("%q: schema accepted=%t, parser accepted=%t, want %t", tc.text, schemaOK, parserOK, tc.want)
 				}
 			}
 		})
