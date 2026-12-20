@@ -125,20 +125,18 @@ func newAgentSink(cfg *config.Config, log zerowrap.Logger, res *desktopResources
 func runWithAgent(log zerowrap.Logger, args []string, agent agentFactory) error {
 	err := dispatch(&log, args, agent)
 	if err != nil && !errors.Is(err, domain.ErrCanceled) {
-		logError(log, log.Error(), err).Msg("nefervox")
+		logError(log, log.Error(), "cli", err).Msg("nefervox")
 	}
 	return err
 }
 
-// logError adds err to ev: its type as err, and its text as err_text only
-// when log writes debug lines. Error text may hold transcripts or window
-// titles, so the info level never carries it.
-func logError(log zerowrap.Logger, ev *zerolog.Event, err error) *zerolog.Event {
-	ev = ev.Str("err", domain.ErrorClass(err))
-	if err != nil && log.Debug().Enabled() {
-		ev = ev.Str("err_text", err.Error())
+// logError attaches only the error class to ev. Raw text gets its own debug event.
+func logError(log zerowrap.Logger, ev *zerolog.Event, component string, err error) *zerolog.Event {
+	class := domain.ErrorClass(err)
+	if err != nil {
+		log.Debug().Str("component", component).Str("err", class).Str("err_text", err.Error()).Msg("error detail")
 	}
-	return ev
+	return ev.Str("component", component).Str("err", class)
 }
 
 // dispatch runs the command in args. Once the config is loaded it lowers
@@ -281,43 +279,48 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 	newOverlay := func() *gui.Overlay { return gui.Start(gui.Options{Top: cfg.Position == "top", Log: log}) }
 	logOverlay := func(overlay *gui.Overlay) {
 		if oerr := overlay.Err(); oerr != nil {
-			logError(log, log.Warn(), oerr).Msg("overlay")
+			logError(log, log.Warn(), "overlay", oerr).Msg("overlay")
 		}
 	}
-	// Fail early on a bad provider or a missing login, before the
-	// microphone opens. The compositor started us: show why on screen.
-	tr, err := transcriber(cfg, log)
+	return runSessionLoop(ctx, kind, start, func(kind core.Kind, start time.Time) (*domain.Press, error) {
+		overlay := newOverlay()
+		defer logOverlay(overlay)
+		return runVoiceAttempt(ctx, log, cfg, srv.Commands(), kind, overlay,
+			func() (ports.Transcriber, error) { return transcriber(cfg, log) },
+			func(tr ports.Transcriber) *core.Session {
+				return newVoiceSession(cfg, log, kind, start, agent, tr, overlay)
+			})
+	})
+}
+
+func runVoiceAttempt(ctx context.Context, log zerowrap.Logger, cfg *config.Config, cmds <-chan domain.Press, kind core.Kind, overlay ports.Overlay, initTranscriber func() (ports.Transcriber, error), build func(ports.Transcriber) *core.Session) (*domain.Press, error) {
+	// Fail early on a bad provider or a missing login, before opening the microphone.
+	tr, err := initTranscriber()
 	if err != nil {
 		msg := err.Error()
 		if kind == core.KindCommand {
 			err = domain.WithCommandLoginProvider(err, cfg.Provider)
 			msg = domain.CommandErrorMessage(err)
 		}
-		overlay := newOverlay()
 		overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
-		core.WaitOverlayDrain(ctx, overlay, srv.Commands(), time.Time{})
+		next := core.WaitOverlayDrain(ctx, overlay, cmds, time.Time{})
 		_ = overlay.Close()
-		logOverlay(overlay)
-		return err
+		return next, err
 	}
-	return runSessionLoop(ctx, log, cfg, srv.Commands(), kind, start, func(kind core.Kind, start time.Time) *core.Session {
-		return newVoiceSession(cfg, log, kind, start, agent, tr, newOverlay())
-	}, func(s *core.Session) { logOverlay(s.Overlay.(*gui.Overlay)) })
+	s := build(tr)
+	what := "dictation"
+	if kind == core.KindCommand {
+		what = "command"
+	}
+	err = runSession(ctx, log, cfg, s, cmds, what)
+	return s.NextPress(), err
 }
 
-func runSessionLoop(ctx context.Context, log zerowrap.Logger, cfg *config.Config, cmds <-chan domain.Press, kind core.Kind, start time.Time, build func(core.Kind, time.Time) *core.Session, finished func(*core.Session)) error {
+func runSessionLoop(ctx context.Context, kind core.Kind, start time.Time, attempt func(core.Kind, time.Time) (*domain.Press, error)) error {
 	var err error
 	for ctx.Err() == nil {
-		s := build(kind, start)
-		what := "dictation"
-		if kind == core.KindCommand {
-			what = "command"
-		}
-		err = runSession(ctx, log, cfg, s, cmds, what)
-		if finished != nil {
-			finished(s)
-		}
-		next := s.NextPress()
+		var next *domain.Press
+		next, err = attempt(kind, start)
 		if next == nil {
 			break
 		}
@@ -430,7 +433,7 @@ func runSession(ctx context.Context, log zerowrap.Logger, cfg *config.Config, s 
 	err := s.Run(ctx, cmds)
 	st := s.Stats()
 	// Durations keep their time.Duration text (e.g. 1.234s), as before.
-	logError(log, log.Info(), err).Str("provider", cfg.Provider).Stringer("took", time.Since(start).Round(time.Millisecond)).
+	logError(log, log.Info(), "session", err).Str("provider", cfg.Provider).Stringer("took", time.Since(start).Round(time.Millisecond)).
 		Str("source", st.Source).Str("fallback", st.Fallback).
 		Stringer("first_text", st.FirstText.Round(time.Millisecond)).Stringer("stop_to_final", st.StopToFinal.Round(time.Millisecond)).
 		Int("skipped", st.Skipped).Int("max_backspaces", st.MaxBackspaces).Int("interim_backspaces_total", st.InterimBackspaces).

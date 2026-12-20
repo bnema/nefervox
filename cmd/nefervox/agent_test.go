@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -71,7 +72,7 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 					require.Equal(t, debug, l.Debug().Enabled())
 					return agent
 				})
-				require.Contains(t, logs.String(), " ERR nefervox err=")
+				require.Contains(t, logs.String(), " ERR nefervox component=cli err=")
 			} else {
 				rec := portsmocks.NewMockRecording(t)
 				recorder := portsmocks.NewMockRecorder(t)
@@ -112,7 +113,7 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 				require.Contains(t, logs.String(), "err_text=")
 				require.Contains(t, logs.String(), marker)
 				if mode == "agent" {
-					require.Contains(t, logs.String(), `ERR nefervox err=*domain.commandLoginError err_text="unauthorized: `+marker)
+					require.Contains(t, logs.String(), `DBG error detail component=cli err=*domain.commandLoginError err_text="unauthorized: `+marker)
 				}
 				if mode != "speech" {
 					require.Contains(t, logs.String(), "DBG agent command start")
@@ -208,19 +209,24 @@ func TestDictationFailureLogPrivacy(t *testing.T) {
 			s := &core.Session{Recorder: recorder, Transcriber: stt, Overlay: overlay, Log: log, Timeout: time.Second}
 			err := runSession(context.Background(), log, &config.Config{}, s, cmds, "dictation")
 			require.ErrorIs(t, err, failure)
-			require.Contains(t, logs.String(), " INF dictation err=*")
+			require.Contains(t, logs.String(), " INF dictation component=session err=*")
 
 			// A non-command error line: the missing file's path is error text.
 			missing := filepath.Join(dir, marker+".wav")
 			err = runWithAgent(loggerTo(&logs), []string{"transcribe", missing}, nil)
 			require.ErrorIs(t, err, os.ErrNotExist)
-			require.Contains(t, logs.String(), " ERR nefervox err=*fs.PathError")
+			require.Contains(t, logs.String(), " ERR nefervox component=cli err=*fs.PathError")
 
 			if level == "info" {
 				require.NotContains(t, logs.String(), marker)
 				require.NotContains(t, logs.String(), "err_text")
 			} else {
 				require.Contains(t, logs.String(), `err_text="transcribe: unauthorized: `+marker)
+				for _, line := range strings.Split(logs.String(), "\n") {
+					if strings.Contains(line, "err_text=") {
+						require.Contains(t, line, " DBG ")
+					}
+				}
 				require.Contains(t, logs.String(), "err_text=\"open "+missing)
 			}
 		})
@@ -286,12 +292,15 @@ func TestVoiceSessionLoop(t *testing.T) {
 					cmds <- domain.Press{Cmd: stop, At: at.Add(time.Second)}
 					return s
 				}
-				require.NoError(t, runSessionLoop(t.Context(), zerowrap.Logger{}, &config.Config{}, cmds, core.KindCommand, start, build, func(s *core.Session) {
+				require.NoError(t, runSessionLoop(t.Context(), core.KindCommand, start, func(kind core.Kind, at time.Time) (*domain.Press, error) {
+					s := build(kind, at)
+					err := runSession(t.Context(), zerowrap.Logger{}, &config.Config{}, s, cmds, "test")
 					if sessions == 1 && tc.press != domain.CommandCancel {
 						require.Equal(t, &next, s.NextPress())
 					} else {
 						require.Nil(t, s.NextPress())
 					}
+					return s.NextPress(), err
 				}))
 				if tc.press == domain.CommandCancel {
 					require.Equal(t, 1, sessions)
@@ -300,5 +309,42 @@ func TestVoiceSessionLoop(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestVoiceInitFailureRetriesQueuedPress(t *testing.T) {
+	for _, tc := range []struct {
+		press domain.Command
+		kind  core.Kind
+	}{
+		{domain.CommandPress, core.KindCommand},
+		{domain.CommandToggle, core.KindDictation},
+	} {
+		start := time.Now()
+		next := domain.Press{Cmd: tc.press, At: start.Add(time.Second)}
+		cmds := make(chan domain.Press, 1)
+		failure := domain.ErrUnauthorized
+		drained := make(chan struct{})
+		close(drained)
+		attempts := 0
+		err := runSessionLoop(t.Context(), core.KindCommand, start, func(kind core.Kind, at time.Time) (*domain.Press, error) {
+			attempts++
+			o := portsmocks.NewMockOverlay(t)
+			o.EXPECT().Show(mock.MatchedBy(func(v domain.View) bool { return v.Phase == domain.PhaseError })).Once()
+			o.EXPECT().Close().Return(nil).Once()
+			drain := o.EXPECT().Drain().Return(drained).Once()
+			if attempts == 1 {
+				drain.Run(func(mock.Arguments) { cmds <- next })
+			} else {
+				require.Equal(t, 2, attempts)
+				require.Equal(t, tc.kind, kind)
+				require.Equal(t, next.At, at)
+			}
+			return runVoiceAttempt(t.Context(), zerowrap.Logger{}, &config.Config{}, cmds, kind, o,
+				func() (ports.Transcriber, error) { return nil, failure },
+				func(ports.Transcriber) *core.Session { t.Fatal("opened session after init failure"); return nil })
+		})
+		require.ErrorIs(t, err, failure)
+		require.Equal(t, 2, attempts)
 	}
 }

@@ -390,11 +390,9 @@ func (b *bubble) fail(op string, err error) {
 	for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
 		root = next
 	}
-	ev := b.log.Warn().Str("op", op).Str("err", domain.ErrorClass(root))
-	if b.log.Debug().Enabled() {
-		ev = ev.Str("err_text", err.Error())
-	}
-	ev.Msg("overlay bubble")
+	class := domain.ErrorClass(root)
+	b.log.Warn().Str("component", "overlay").Str("op", op).Str("err", class).Msg("overlay bubble")
+	b.log.Debug().Str("component", "overlay").Str("op", op).Str("err", class).Str("err_text", err.Error()).Msg("overlay bubble error detail")
 	b.close()
 }
 

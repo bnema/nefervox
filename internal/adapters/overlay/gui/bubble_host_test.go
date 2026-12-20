@@ -172,7 +172,7 @@ func TestBubbleFailuresAreNotFatal(t *testing.T) {
 	assert.False(t, d.Open())
 	logged := lines(t, buf)
 	require.Len(t, logged, 1)
-	assert.Equal(t, map[string]string{"level": "warn", "op": "open", "err": "*gui_test.layerError", "message": "overlay bubble"},
+	assert.Equal(t, map[string]string{"level": "warn", "component": "overlay", "op": "open", "err": "*gui_test.layerError", "message": "overlay bubble"},
 		logged[0], "no error text at info level")
 
 	r := renderer(t)
@@ -210,8 +210,12 @@ func TestBubbleFailureTextAtDebug(t *testing.T) {
 	d.Show(done("Done."), time.Now())
 
 	logged := lines(t, buf)
-	require.Len(t, logged, 1)
+	require.Len(t, logged, 2)
+	assert.Equal(t, "warn", logged[0]["level"])
+	assert.Equal(t, "overlay", logged[0]["component"])
 	assert.Equal(t, "open", logged[0]["op"])
 	assert.Equal(t, "*gui_test.layerError", logged[0]["err"])
-	assert.Equal(t, "layer: no layer shell", logged[0]["err_text"])
+	assert.NotContains(t, logged[0], "err_text")
+	assert.Equal(t, "debug", logged[1]["level"])
+	assert.Equal(t, "layer: no layer shell", logged[1]["err_text"])
 }
