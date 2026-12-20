@@ -185,14 +185,14 @@ func TestWaitOverlayDrain(t *testing.T) {
 				o.EXPECT().Drain().Return(drained).Once()
 				start := time.Now()
 				if tc.name == "drained" {
-					go func() { time.Sleep(tc.want); close(drained) }()
+					time.AfterFunc(tc.want, func() { close(drained) })
 				}
 				if tc.want >= time.Minute {
 					o.EXPECT().Reporting().Return(tc.report).Once()
 				}
 				press := domain.Press{Cmd: tc.press, At: start.Add(tc.want)}
 				if tc.press != 0 {
-					go func() { time.Sleep(tc.want); cmds <- press }()
+					time.AfterFunc(tc.want, func() { cmds <- press })
 				}
 				if tc.press == domain.CommandCancel {
 					o.EXPECT().Close().Return(nil).Once()
@@ -236,6 +236,43 @@ func TestDesktopHighlightAndDrain(t *testing.T) {
 				}
 				WaitOverlayDrain(t.Context(), o, cmds, start.Add(tc.highlight))
 				assert.Equal(t, tc.want, time.Since(start))
+			})
+		})
+	}
+}
+
+func TestWaitOverlayDrainKeepsQueuedPress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cap  bool
+		cmd  domain.Command
+	}{
+		{"ready drain and command", false, domain.CommandPress},
+		{"ready drain and cancel", false, domain.CommandCancel},
+		{"command queued at cap", true, domain.CommandToggle},
+		{"cancel queued at cap", true, domain.CommandCancel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o := portsmocks.NewMockOverlay(t)
+				cmds := make(chan domain.Press, 1)
+				press := domain.Press{Cmd: tc.cmd, At: time.Now()}
+				if tc.cap {
+					o.EXPECT().Drain().Return(make(chan struct{})).Once()
+					o.EXPECT().Reporting().Run(func() { cmds <- press }).Return(false).Once()
+				} else {
+					cmds <- press
+					o.EXPECT().Drain().Return(closedDrain()).Once()
+				}
+				if tc.cmd == domain.CommandCancel {
+					o.EXPECT().Close().Return(nil).Once()
+				}
+				got := WaitOverlayDrain(t.Context(), o, cmds, time.Time{})
+				if tc.cmd == domain.CommandCancel {
+					assert.Nil(t, got)
+				} else {
+					assert.Equal(t, &press, got)
+				}
 			})
 		})
 	}

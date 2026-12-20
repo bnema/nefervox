@@ -686,6 +686,17 @@ func waitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan do
 		defer hold.Stop()
 		highlight = hold.C
 	}
+	classify := func(press domain.Press) (*domain.Press, bool) {
+		switch press.Cmd {
+		case domain.CommandCancel:
+			return nil, true
+		case domain.CommandPress, domain.CommandToggle:
+			if ctx.Err() == nil {
+				return &press, false
+			}
+		}
+		return nil, false
+	}
 	for capC != nil || highlight != nil {
 		select {
 		case <-ctx.Done():
@@ -695,14 +706,8 @@ func waitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan do
 				cmds = nil
 				continue
 			}
-			switch press.Cmd {
-			case domain.CommandCancel:
-				return nil, true
-			case domain.CommandPress, domain.CommandToggle:
-				if ctx.Err() == nil {
-					return &press, false
-				}
-				return nil, false
+			if next, canceled := classify(press); next != nil || canceled {
+				return next, canceled
 			}
 		case <-drain:
 			drain, capC = nil, nil
@@ -715,6 +720,16 @@ func waitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan do
 			}
 		case <-highlight:
 			highlight = nil
+		}
+	}
+	// A ready drain or timer can win the select over an already queued press.
+	if ctx.Err() == nil {
+		select {
+		case press, ok := <-cmds:
+			if ok {
+				return classify(press)
+			}
+		default:
 		}
 	}
 	return nil, false
