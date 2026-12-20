@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"bnema.dev/go-wayland-bindings/client/virtualkeyboard"
 	"bnema.dev/go-wayland-bindings/client/wayland"
 	"bnema.dev/go-wayland-bindings/client/wlrvirtualpointer"
 	"bnema.dev/neferclient"
@@ -37,6 +38,8 @@ type hands struct {
 	seat     *wayland.Seat
 	manager  *wlrvirtualpointer.VirtualPointerManager
 	pointers map[string]screenPointer
+	keyboard *virtualkeyboard.VirtualKeyboard
+	keys     keyboardState
 }
 
 var handsClock = time.Now()
@@ -91,7 +94,7 @@ func (h *hands) pointer(ctx context.Context, look lastLook, a domain.Action) err
 	return nil
 }
 
-func (h *hands) openPointer(ctx context.Context) error {
+func (h *hands) open(ctx context.Context) error {
 	if h.conn != nil {
 		return nil
 	}
@@ -107,6 +110,18 @@ func (h *hands) openPointer(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(fmt.Errorf("bind wl_seat: %w", err), h.reset())
 	}
+	return nil
+}
+
+func (h *hands) openPointer(ctx context.Context) error {
+	if err := h.open(ctx); err != nil {
+		return err
+	}
+	if h.manager != nil {
+		return nil
+	}
+	var err error
+	conn := h.conn
 	var version uint32
 	h.manager, version, err = conn.Bind(wlrvirtualpointer.VirtualPointerManagerInterface, 2, wlrvirtualpointer.NewVirtualPointerManager)
 	if err != nil {
@@ -151,6 +166,7 @@ func (h *hands) reset() error {
 	// Disconnecting releases all virtual devices and their input state.
 	err := h.conn.Close()
 	h.conn, h.seat, h.manager, h.pointers = nil, nil, nil, nil
+	h.keyboard, h.keys = nil, keyboardState{}
 	return err
 }
 
@@ -187,6 +203,45 @@ func sendPointer(p pointerDevice, stamp func() uint32, look lastLook, a domain.A
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (h *hands) keyAction(ctx context.Context, a domain.Action) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := h.open(ctx); err != nil {
+		return err
+	}
+	if h.keyboard == nil {
+		manager, _, err := h.conn.Bind(virtualkeyboard.VirtualKeyboardManagerInterface, 1, virtualkeyboard.NewVirtualKeyboardManager)
+		if err != nil {
+			return errors.Join(fmt.Errorf("bind virtual keyboard: %w", err), h.reset())
+		}
+		h.keyboard, err = manager.CreateVirtualKeyboard(h.seat)
+		if err != nil {
+			return errors.Join(err, h.reset())
+		}
+	}
+	k := handKeyboard{conn: h.conn, VirtualKeyboard: h.keyboard}
+	stamp := func() uint32 { return uint32(time.Since(handsClock).Milliseconds()) }
+	var err error
+	if a.Tool == domain.ToolPressKey {
+		err = h.keys.press(ctx, k, stamp, a.Keys)
+	} else {
+		err = h.keys.typeText(ctx, k, stamp, a.Text)
+	}
+	if err == nil {
+		err = h.sync(ctx)
+	}
+	if err != nil {
+		return errors.Join(err, h.reset())
 	}
 	return nil
 }

@@ -14,9 +14,12 @@ import (
 	"testing"
 	"time"
 
+	wlr "bnema.dev/go-wayland-bindings/client/wlrforeigntoplevelmanagement"
 	"bnema.dev/libnefer/ai"
 	"bnema.dev/libnefer/control"
 	"bnema.dev/libnefer/session"
+	"bnema.dev/neferclient"
+	"bnema.dev/wlturbo/wl"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -43,6 +46,10 @@ type testDesktop struct {
 }
 
 func newDesktop(t *testing.T, ctx context.Context) *testDesktop {
+	return newDesktopWithCommand(t, ctx, "foot")
+}
+
+func newDesktopWithCommand(t *testing.T, ctx context.Context, command string) *testDesktop {
 	t.Helper()
 	bin := requireTools(t)
 	isolate(t)
@@ -56,7 +63,7 @@ func newDesktop(t *testing.T, ctx context.Context) *testDesktop {
 	t.Cleanup(func() { _ = c.Close() })
 	d := &testDesktop{s: s, c: c, display: waylandSocket(t, s.RuntimeDir)}
 	for _, mark := range []string{"a", "b"} {
-		_, err := c.Do(ctx, "spawn --mark "+mark+" foot",
+		_, err := c.Do(ctx, "spawn --mark "+mark+" "+command,
 			control.WithUntil(control.WindowMappedMark(mark)), control.Timeout(20*time.Second))
 		require.NoError(t, err)
 	}
@@ -289,4 +296,46 @@ func TestDesktopPointer(t *testing.T) {
 	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolScroll, X: px, Y: py, DY: 1})
 	require.NoError(t, err)
 	require.Equal(t, d.b, d.state(t, ctx).FocusedID())
+}
+
+func TestDesktopKeyboard(t *testing.T) {
+	ctx := testContext(t)
+	// Use a predictable shell without startup scripts or disk history.
+	d := newDesktopWithCommand(t, ctx, "foot env ENV=/dev/null HISTFILE=/dev/null /bin/sh")
+	ex := d.executors(t)
+	// The control Window type has no title. Listen for OSC-2's effect on
+	// the isolated session's foreign-toplevel protocol instead.
+	conn, err := neferclient.Connect(ctx, d.display)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	title := make(chan struct{}, 1)
+	_, _, err = conn.Bind(wlr.ForeignToplevelManagerInterface, 3, func(c *wl.Context) *wlr.ForeignToplevelManager {
+		m := wlr.NewForeignToplevelManager(c)
+		m.OnToplevel(func(h *wlr.ForeignToplevelHandle) {
+			h.OnTitle(func(s string) {
+				if s == "nvx-typed" {
+					select {
+					case title <- struct{}{}:
+					default:
+					}
+				}
+			})
+		})
+		return m
+	})
+	require.NoError(t, err)
+	x, err := ex.Open(ctx, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, x.Close()) })
+	for _, a := range []domain.Action{{Tool: domain.ToolLook}, {Tool: domain.ToolTypeText, Text: `printf '\033]2;nvx-typed\007'`}, {Tool: domain.ToolPressKey, Keys: "return"}} {
+		_, err := x.Run(ctx, a)
+		require.NoError(t, err, "%s", a.Tool)
+	}
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	select {
+	case <-title:
+	case <-wait.Done():
+		t.Fatal("foot did not publish the OSC-2 title")
+	}
 }

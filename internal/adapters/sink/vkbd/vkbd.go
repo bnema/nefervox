@@ -55,7 +55,7 @@ type waylandEmitter struct {
 
 func (e *waylandEmitter) Key(t, code, state uint32) error { return e.kb.Key(t, code, state) }
 func (e *waylandEmitter) Keymap(ctx context.Context, km string) error {
-	return upload(ctx, e.conn, e.kb, km)
+	return UploadKeymap(ctx, e.conn, e.kb, km)
 }
 func (e *waylandEmitter) Modifiers() error { return e.kb.Modifiers(0, 0, 0, 0) }
 
@@ -236,9 +236,9 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// upload sends the keymap through a sealed memfd and waits until the
+// UploadKeymap sends the keymap through a sealed memfd and waits until the
 // compositor has it.
-func upload(ctx context.Context, conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km string) error {
+func UploadKeymap(ctx context.Context, conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km string) error {
 	fd, err := unix.MemfdCreate("nefervox-keymap", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
 		return fmt.Errorf("keymap memfd: %w", err)

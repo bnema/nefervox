@@ -111,6 +111,12 @@ func keymap(runes []rune) string {
 // keysym names a rune for xkbcommon: Latin-1 printable runes use their own
 // value, others the Unicode keysym range.
 func keysym(r rune) string {
+	if r == '\n' {
+		return "Return"
+	}
+	if r == '\t' {
+		return "Tab"
+	}
 	if r == '\b' {
 		return "0xff08"
 	}
@@ -119,3 +125,7 @@ func keysym(r rune) string {
 	}
 	return fmt.Sprintf("0x%x", 0x01000000|r)
 }
+
+// RuneKeymap builds an XKB map assigning evdev codes 1..len(runes) in order.
+// Callers must bound the slice to at most 200 distinct runes.
+func RuneKeymap(runes []rune) string { return keymap(runes) }

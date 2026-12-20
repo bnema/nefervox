@@ -17,10 +17,8 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 	}
 	m := x.client.Snapshot()
 	switch a.Tool {
-	case domain.ToolClick, domain.ToolScroll:
-		return x.pointerAction(ctx, a, m)
-	case domain.ToolTypeText, domain.ToolPressKey:
-		return domain.ToolResult{}, fmt.Errorf("%w: %s not available yet", domain.ErrActionFailed, a.Tool)
+	case domain.ToolClick, domain.ToolScroll, domain.ToolTypeText, domain.ToolPressKey:
+		return x.handAction(ctx, a, m)
 	case domain.ToolLook:
 		return x.look(ctx, m.FocusedOutput())
 	case domain.ToolHighlight:
@@ -217,7 +215,7 @@ func (x *executor) highlight(ctx context.Context, a domain.Action, m model) (dom
 	return domain.ToolResult{Text: "ok: highlighted area on " + cleanText(look.output, 32)}, nil
 }
 
-func (x *executor) pointerAction(ctx context.Context, a domain.Action, m model) (domain.ToolResult, error) {
+func (x *executor) handAction(ctx context.Context, a domain.Action, m model) (domain.ToolResult, error) {
 	if x.hands == nil || x.looker == nil {
 		return domain.ToolResult{}, fmt.Errorf("%w: call look first", domain.ErrActionFailed)
 	}
@@ -225,7 +223,8 @@ func (x *executor) pointerAction(ctx context.Context, a domain.Action, m model) 
 	if !ok || look.output != m.FocusedOutput() {
 		return domain.ToolResult{}, fmt.Errorf("%w: call look first", domain.ErrActionFailed)
 	}
-	if a.X < 0 || a.Y < 0 || a.X >= look.imageW || a.Y >= look.imageH {
+	pointer := a.Tool == domain.ToolClick || a.Tool == domain.ToolScroll
+	if pointer && (a.X < 0 || a.Y < 0 || a.X >= look.imageW || a.Y >= look.imageH) {
 		return domain.ToolResult{}, fmt.Errorf("%w: point is outside the image", domain.ErrActionFailed)
 	}
 	switch a.Tool {
@@ -241,7 +240,12 @@ func (x *executor) pointerAction(ctx context.Context, a domain.Action, m model) 
 	if err := x.guard.begin(true); err != nil {
 		return domain.ToolResult{}, err
 	}
-	err := x.hands.pointer(ctx, look, a)
+	var err error
+	if pointer {
+		err = x.hands.pointer(ctx, look, a)
+	} else {
+		err = x.hands.keyAction(ctx, a)
+	}
 	x.guard.settleHand()
 	if loss := x.guard.LossErr(); loss != nil {
 		return domain.ToolResult{}, loss
@@ -251,6 +255,13 @@ func (x *executor) pointerAction(ctx context.Context, a domain.Action, m model) 
 			return domain.ToolResult{}, err
 		}
 		return domain.ToolResult{}, fmt.Errorf("%w: %w", domain.ErrActionFailed, err)
+	}
+	if !pointer {
+		text := "typed text"
+		if a.Tool == domain.ToolPressKey {
+			text = "pressed " + a.Keys
+		}
+		return domain.ToolResult{Text: "ok: " + text + "; " + focusText(x.client.Snapshot())}, nil
 	}
 	verb := "clicked"
 	if a.Tool == domain.ToolScroll {
