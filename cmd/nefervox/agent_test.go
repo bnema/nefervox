@@ -387,7 +387,7 @@ func TestNewAgentSessionStore(t *testing.T) {
 				require.Nil(t, a.Sessions)
 				require.Contains(t, logs.String(), `"level":"warn"`)
 				require.Contains(t, logs.String(), `"component":"sessions"`)
-				require.Contains(t, logs.String(), `"err_class":"*fs.PathError"`)
+				require.Contains(t, logs.String(), `"err_class":"*errors.errorString"`)
 				require.NotContains(t, logs.String(), dir)
 			} else {
 				require.NotNil(t, a.Sessions)
