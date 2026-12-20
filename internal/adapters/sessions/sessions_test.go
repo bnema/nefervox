@@ -515,3 +515,34 @@ func TestAppendSucceedsWhenLockReleasedDuringRetry(t *testing.T) {
 		require.Equal(t, "> user: written after retry", got)
 	})
 }
+
+func TestRemoveRejectsUnsafeEntries(t *testing.T) {
+	for _, kind := range []string{"symlink", "fifo", "directory", "hard link"} {
+		t.Run(kind, func(t *testing.T) {
+			s := store(t, zerowrap.Logger{})
+			const id = "20261220-120000-000001"
+			path := filepath.Join(s.dir, id+fileSuffix)
+			target := filepath.Join(t.TempDir(), "target")
+			require.NoError(t, os.WriteFile(target, []byte("untouched"), 0o600))
+			switch kind {
+			case "symlink":
+				require.NoError(t, os.Symlink(target, path))
+			case "fifo":
+				require.NoError(t, syscall.Mkfifo(path, 0o600))
+			case "directory":
+				require.NoError(t, os.Mkdir(path, 0o700))
+			case "hard link":
+				require.NoError(t, os.Link(target, path))
+			}
+			before, err := os.Lstat(path)
+			require.NoError(t, err)
+			require.ErrorContains(t, s.Remove(id), "unsafe session file")
+			after, err := os.Lstat(path)
+			require.NoError(t, err)
+			require.True(t, os.SameFile(before, after))
+			got, err := os.ReadFile(target)
+			require.NoError(t, err)
+			require.Equal(t, "untouched", string(got))
+		})
+	}
+}

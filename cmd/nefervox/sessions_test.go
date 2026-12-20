@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/zerowrap"
@@ -77,4 +78,71 @@ func TestSessionsCLI(t *testing.T) {
 	require.Empty(t, stdout(t, func() error { return run(log, []string{"sessions"}) }))
 	require.NoFileExists(t, empty)
 	require.FileExists(t, unrelated)
+}
+
+func TestSessionsCLIRejectsBeforeCreatingDirectory(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	in, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	defer in.Close()
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"show", "../x"}, "invalid session ID"},
+		{[]string{"rm", "../x"}, "invalid session ID"},
+		{[]string{"rm", "--all"}, "sessions rm --all requires a terminal or --yes"},
+	} {
+		require.EqualError(t, runSessions(zerowrap.Logger{}, 24*time.Hour, tc.args, in, os.Stdout, os.Stderr), tc.want)
+		_, err := os.Lstat(filepath.Join(state, "nefervox", "sessions"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
+}
+
+func TestSessionsCLIStripsTerminalControls(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := filepath.Join(state, "nefervox", "sessions")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	const id = "20261220-120000-000001"
+	controls := "\x1b[31m\x1b]0;title\a\r"
+	for r := rune(0x80); r <= 0x9f; r++ {
+		controls += string(r)
+	}
+	now := time.Now()
+	f, err := os.OpenFile(filepath.Join(dir, id+".jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	require.NoError(t, err)
+	enc := json.NewEncoder(f)
+	for _, e := range []domain.SessionEvent{
+		{Type: domain.SessionEventCommand, Text: "request " + controls},
+		{Type: domain.SessionEventTool, Tool: "type_text", Args: "argument " + controls, Result: "result " + controls},
+		{Type: domain.SessionEventFinish, Summary: "summary " + controls},
+		{Type: domain.SessionEventTitle, Title: "session " + controls},
+	} {
+		e.At, e.Mode = now, domain.ModeDesktop
+		require.NoError(t, enc.Encode(e))
+	}
+	require.NoError(t, f.Close())
+	for _, tc := range []struct {
+		args    []string
+		markers []string
+		lines   int
+	}{
+		{[]string{"sessions"}, []string{"session"}, 1},
+		{[]string{"sessions", "show", id}, []string{"request", "argument", "result", "summary"}, 3},
+	} {
+		got := stdout(t, func() error { return run(zerowrap.Logger{}, tc.args) })
+		require.Equal(t, tc.lines, strings.Count(got, "\n"))
+		for _, marker := range tc.markers {
+			require.Contains(t, got, marker)
+		}
+		for _, r := range got {
+			if r != '\n' {
+				require.False(t, unicode.IsControl(r), "control character %U", r)
+			}
+		}
+	}
 }

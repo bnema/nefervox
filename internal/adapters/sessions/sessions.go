@@ -309,6 +309,13 @@ func (s *Store) Remove(id string) error {
 	if err != nil {
 		return err
 	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !privateRegularFile(info) {
+		return errors.New("unsafe session file")
+	}
 	return os.Remove(path)
 }
 
