@@ -83,7 +83,10 @@ limited to focus changes. `agent.desktop-session` selects the NeferWL session
 for the guard, not the Wayland display for actions.
 
 The agent receives a list of screens, workspaces and windows, including window
-IDs, app IDs and titles.
+IDs, app IDs and titles. These, and every `look` image of a whole screen, are
+sent to the configured model provider, so anything visible on that screen,
+including other windows, leaves the machine. The model is told to treat them
+as data, not instructions.
 
 | Tool | Vision required | Effect |
 |---|---|---|
@@ -108,7 +111,9 @@ the prompt is open, the approval is not kept and the next action asks again.
 Before each injection, the agent checks that the approved screen still has
 focus; keyboard actions also need a focused window. Moving focus to another
 screen asks again. `off` disables the hand tools, including inside `steps`;
-`yolo` skips hand approval but still asks before closing a window.
+`yolo` skips hand approval but still asks before closing a window: the model
+can then click and type anywhere on the focused screen without asking, so text
+shown on screen that tries to steer it is only checked by the model itself.
 Press the command shortcut within `agent.confirm-timeout` to approve in the
 pill, or answer `y` at the terminal with `nefervox agent --desktop`.
 
@@ -123,7 +128,8 @@ input after the first gesture. Input during an agent hand gesture and for
 are accepted so a click can move focus. Run `nefervox cancel` to stop a command.
 
 A Desktop command allows up to 12 model turns, 40 actions and 8 `look` images
-within `agent.timeout`. The highlight ring and summary stay for
+within `agent.timeout`. A `steps` chain counts as one action and runs up to
+10 sub-actions. The highlight ring and summary stay for
 `agent.highlight`; Ctrl+C ends the CLI's highlight wait early.
 
 **Limitations.** `look` refuses rotated screens (90° or 270°): the capture
