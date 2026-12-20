@@ -40,6 +40,12 @@ packages:
       filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
     interfaces:
       InputStream:
+      appSpawner:
+        config:
+          dir: internal/adapters/desktop
+          pkgname: desktop
+          filename: app_spawner_mock_test.go
+          structname: appSpawnerDouble
       keyboardDevice:
         config:
           dir: internal/adapters/desktop

@@ -1,0 +1,91 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"bnema.dev/nefervox/internal/adapters/apps"
+	"bnema.dev/nefervox/internal/domain"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRunLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		elapsed time.Duration
+		wantErr error
+	}{
+		{"new focus", 2 * time.Second, nil},
+		{"no window", launchTimeout, nil},
+		{"new window without focus", launchTimeout, domain.ErrActionUncertain},
+		{"old window focused", launchTimeout, domain.ErrFocusChanged},
+		{"canceled", time.Second, context.Canceled},
+		{"spawn error", 0, domain.ErrActionFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const display = "/isolated/wayland"
+				entry := apps.Entry{ID: "editor.desktop", Name: "Editor"}
+				c, update := executorClient(t)
+				x := newExecutor(c, nil, false, Options{Hands: "confirm", Display: display}, false)
+				defer func() { require.NoError(t, x.Close()) }()
+				sp := newAppSpawnerDouble(t)
+				x.catalog[entry.ID], x.spawner = entry, sp
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				sp.EXPECT().Spawn(entry, display).RunAndReturn(func(apps.Entry, string) (int, error) {
+					if tc.name == "spawn error" {
+						return 0, errors.New("private exec detail")
+					}
+					if tc.name != "no window" {
+						go func() {
+							time.Sleep(time.Second)
+							switch tc.name {
+							case "canceled":
+								cancel()
+							case "old window focused":
+								update(func(m *model) { m.Windows[0].Activated = false; m.Windows[1].Activated = true })
+							default:
+								update(func(m *model) {
+									m.Windows = append(m.Windows, winInfo{ID: 3, AppID: "editor", Outputs: []string{"DP-1"}})
+								})
+								if tc.name == "new focus" {
+									time.Sleep(time.Second)
+									update(func(m *model) { m.Windows[0].Activated = false; m.Windows[2].Activated = true })
+								}
+							}
+						}()
+					}
+					return 123, nil
+				}).Once()
+				a := domain.Action{Tool: domain.ToolLaunch, App: entry.ID}
+				_, err := x.Run(ctx, a)
+				require.ErrorContains(t, err, "launch is not confirmed")
+				_, need := x.Authorize(a)
+				require.True(t, need)
+				x.Granted(a)
+				start := time.Now()
+				got, err := x.Run(ctx, a)
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Equal(t, tc.elapsed, time.Since(start))
+				switch tc.name {
+				case "new focus":
+					require.Contains(t, got.Text, "launched Editor")
+					require.NoError(t, x.guard.check())
+					update(func(m *model) { m.Windows[2].Activated = false; m.Windows[0].Activated = true })
+					require.ErrorIs(t, x.guard.check(), domain.ErrFocusChanged)
+				case "no window":
+					require.Equal(t, "launched Editor; no new window appeared, look again", got.Text)
+					require.NoError(t, x.guard.check())
+				case "spawn error":
+					require.NotContains(t, err.Error(), "private exec detail")
+				}
+				_, err = x.Run(ctx, a)
+				require.ErrorContains(t, err, "launch is not confirmed")
+			})
+		})
+	}
+}

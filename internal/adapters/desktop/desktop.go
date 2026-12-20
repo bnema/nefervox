@@ -26,6 +26,10 @@ const limitedTakeover = "takeover detection is limited to focus changes\n"
 // NeferWLOptions locates the optional input subscription, not the Wayland display.
 type NeferWLOptions struct{ SessionID, RuntimeDir string }
 
+type appSpawner interface {
+	Spawn(apps.Entry, string) (int, error)
+}
+
 type Options struct {
 	Apps        apps.Options // catalog settings; no implicit environment defaults
 	Hands       string       // off, confirm (default), or yolo
@@ -207,6 +211,7 @@ func (o NeferWLOptions) subscribe(ctx context.Context) (InputStream, error) {
 func newExecutor(c desktopClient, src InputStream, tagged bool, opts Options, vision bool) *executor {
 	log := opts.Log.WithField(zerowrap.FieldComponent, "desktop")
 	x := &executor{client: c, guard: startWatchGuard(c, src, tagged, log), log: log, highlighter: opts.Highlighter, linger: opts.Linger, handMode: opts.Hands}
+	x.spawner, x.display = apps.Spawner{Log: opts.Log}, opts.Display
 	if vision && opts.Capture != nil {
 		x.looker = newOutputLooker(opts.Capture)
 		if opts.Hands != "off" {
@@ -246,6 +251,8 @@ type executor struct {
 	grantedScreens map[string]bool // protected by authMu
 	brief          string
 	catalog        map[string]apps.Entry
+	spawner        appSpawner
+	display        string
 	mu             sync.Mutex
 	kept, closed   bool
 	closeErr       error

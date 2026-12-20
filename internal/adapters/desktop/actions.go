@@ -22,6 +22,8 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 	}
 	m := x.client.Snapshot()
 	switch a.Tool {
+	case domain.ToolLaunch:
+		return x.launch(ctx, a.App, m)
 	case domain.ToolClick, domain.ToolScroll, domain.ToolTypeText, domain.ToolPressKey:
 		if x.handMode == "off" {
 			return domain.ToolResult{}, fmt.Errorf("%w: desktop hands are disabled", domain.ErrActionFailed)
@@ -131,7 +133,11 @@ func (x *executor) gesture(before model, id uint64, expected func(after model) u
 }
 
 func (x *executor) waitModel(ctx context.Context, matched func(model) (bool, error)) (model, error) {
-	timer := time.NewTimer(actionTimeout)
+	return x.waitModelFor(ctx, actionTimeout, matched)
+}
+
+func (x *executor) waitModelFor(ctx context.Context, timeout time.Duration, matched func(model) (bool, error)) (model, error) {
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	timedOut := false
 	for {
