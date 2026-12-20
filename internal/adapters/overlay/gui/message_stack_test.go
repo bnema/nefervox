@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"bnema.dev/nefervox/internal/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,7 +42,6 @@ func TestMessageStackFade(t *testing.T) {
 		hold time.Duration
 	}{
 		{"info", bubbleMessage{text: "Info"}, 8 * time.Second},
-		{"confirm", bubbleMessage{text: "Confirm?", kind: bubbleConfirm}, 8 * time.Second},
 		{"short error", bubbleMessage{text: "Error", kind: bubbleError}, 4 * time.Second},
 		{"long error", bubbleMessage{text: strings.Repeat("é", 500), full: strings.Repeat("é", 500), kind: bubbleError}, 15 * time.Second},
 	} {
@@ -81,4 +81,28 @@ func TestMessageStackHoverPausesAllFades(t *testing.T) {
 		time.Sleep(stackHold)
 		assert.Equal(t, 0.5, s.opacity(s.entries[0], time.Now()))
 	})
+}
+
+func TestPendingConfirmationReplacedOnResolution(t *testing.T) {
+	for _, result := range []string{"Confirmed", "Declined", "Timed out", "Canceled"} {
+		t.Run(result, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := newModel(false)
+				m.set(domain.View{Phase: domain.PhaseConfirm, Message: "Proceed?"}, time.Now())
+				m.stack.hover(true, time.Now())
+				time.Sleep(time.Minute)
+				m.stack.hover(false, time.Now())
+				m.stack.expire(time.Now())
+				require.Len(t, m.stack.entries, 1)
+				assert.Equal(t, 1.0, m.stack.opacity(m.stack.entries[0], time.Now()))
+				m.set(domain.View{Phase: domain.PhaseWorking, Message: result}, time.Now())
+				require.Len(t, m.stack.entries, 1)
+				assert.Equal(t, bubbleInfo, m.stack.entries[0].message.kind)
+				assert.Equal(t, result, m.stack.entries[0].message.text)
+				time.Sleep(stackHold + stackFade)
+				m.stack.expire(time.Now())
+				assert.Empty(t, m.stack.entries)
+			})
+		})
+	}
 }

@@ -42,6 +42,9 @@ func (e stackEntry) slot(now time.Time) float64 {
 }
 
 func (s *messageStack) opacity(e stackEntry, now time.Time) float64 {
+	if e.fadeAt.IsZero() {
+		return 1
+	}
 	age := s.fadeClock(now).Sub(e.fadeAt)
 	return 1 - min(1, max(0, float64(age)/float64(stackFade)))
 }
@@ -64,6 +67,10 @@ func (s *messageStack) add(message bubbleMessage, now time.Time) {
 	}
 	s.nextID++
 	entry := stackEntry{message: message, id: s.nextID, fadeAt: s.fadeClock(now).Add(hold), slideAt: now}
+	if message.kind == bubbleConfirm {
+		s.resolve(now)
+		entry.fadeAt = time.Time{}
+	}
 	if len(s.entries) == stackLimit {
 		s.removed(s.entries[stackLimit-1], "capacity")
 		s.entries = s.entries[:stackLimit-1]
@@ -88,7 +95,7 @@ func (s *messageStack) retarget(now time.Time) {
 func (s *messageStack) expire(now time.Time) {
 	kept := s.entries[:0]
 	for _, e := range s.entries {
-		if !e.fading && !s.fadeClock(now).Before(e.fadeAt) {
+		if !e.fadeAt.IsZero() && !e.fading && !s.fadeClock(now).Before(e.fadeAt) {
 			e.fading = true
 			s.log.Info().Str("component", "overlay").Str("id", strconv.FormatUint(e.id, 10)).Msg("bubble fade")
 		}
@@ -112,7 +119,9 @@ func (s *messageStack) hover(on bool, now time.Time) {
 		s.log.Info().Str("component", "overlay").Msg("bubble hover pause")
 	} else if !on && !s.paused.IsZero() {
 		for i := range s.entries {
-			s.entries[i].fadeAt = s.entries[i].fadeAt.Add(now.Sub(s.paused))
+			if !s.entries[i].fadeAt.IsZero() {
+				s.entries[i].fadeAt = s.entries[i].fadeAt.Add(now.Sub(s.paused))
+			}
 		}
 		s.paused = time.Time{}
 		s.log.Info().Str("component", "overlay").Msg("bubble hover resume")
@@ -121,4 +130,18 @@ func (s *messageStack) hover(on bool, now time.Time) {
 
 func (s *messageStack) removed(e stackEntry, reason string) {
 	s.log.Info().Str("component", "overlay").Str("id", strconv.FormatUint(e.id, 10)).Str("reason", reason).Msg("bubble removed")
+}
+
+func (s *messageStack) resolve(now time.Time) {
+	kept := s.entries[:0]
+	for _, e := range s.entries {
+		if e.message.kind == bubbleConfirm {
+			s.removed(e, "resolved")
+		} else {
+			kept = append(kept, e)
+		}
+	}
+	clear(s.entries[len(kept):])
+	s.entries = kept
+	s.retarget(now)
 }

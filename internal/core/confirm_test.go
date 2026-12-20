@@ -71,11 +71,15 @@ func TestSessionConfirm(t *testing.T) {
 				if tc.press == domain.CommandCancel {
 					require.ErrorIs(t, confirmErr, context.Canceled)
 					require.ErrorIs(t, err, domain.ErrCanceled)
-					require.Equal(t, domain.PhaseWorking, f.views[len(f.views)-1].Phase)
+					require.Equal(t, domain.View{Phase: domain.PhaseWorking, Message: "Canceled"}, f.views[len(f.views)-1])
 				} else {
 					require.NoError(t, confirmErr)
 					require.NoError(t, err)
-					require.Equal(t, domain.PhaseWorking, f.views[len(f.views)-2].Phase)
+					message := "Timed out"
+					if tc.want {
+						message = "Confirmed"
+					}
+					require.Equal(t, domain.View{Phase: domain.PhaseWorking, Message: message}, f.views[len(f.views)-2])
 				}
 				ok, err := f.s.Confirm(t.Context(), "after Submit")
 				require.NoError(t, err)

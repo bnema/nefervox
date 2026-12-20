@@ -42,6 +42,9 @@ func (m *model) set(v domain.View, now time.Time) {
 		m.since = now
 		m.levels = [bars]float64{}
 	}
+	if m.v.Phase == domain.PhaseConfirm && v.Phase != domain.PhaseConfirm {
+		m.stack.resolve(now)
+	}
 	msg := messageFor(v)
 	if msg.text != "" && (v.Phase != m.v.Phase || msg != m.message) {
 		m.stack.add(msg, now)

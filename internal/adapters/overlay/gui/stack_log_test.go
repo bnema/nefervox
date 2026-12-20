@@ -18,19 +18,19 @@ func TestStackLogs(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var out bytes.Buffer
 				s := messageStack{log: zerowrap.Logger{Logger: zerolog.New(&out).Level(level)}}
-				msg := messageFor(domain.View{Phase: domain.PhaseConfirm, Message: "é secret"})
+				msg := messageFor(domain.View{Phase: domain.PhaseError, Message: "é secret"})
 				s.add(msg, time.Now())
 				s.hover(true, time.Now())
 				s.hover(true, time.Now())
 				s.hover(false, time.Now())
-				time.Sleep(stackHold + stackFade/2)
+				time.Sleep(4*time.Second + stackFade/2)
 				s.expire(time.Now())
 				time.Sleep(stackFade / 2)
 				s.expire(time.Now())
 				for _, event := range []string{"bubble shown", "bubble hover pause", "bubble hover resume", "bubble fade", "bubble removed"} {
 					assert.Equal(t, 1, bytes.Count(out.Bytes(), []byte(`"message":"`+event+`"`)))
 				}
-				assert.Contains(t, out.String(), `"component":"overlay","id":"1","kind":"confirm","len":8,"message":"bubble shown"`)
+				assert.Contains(t, out.String(), `"component":"overlay","id":"1","kind":"error","len":8,"message":"bubble shown"`)
 				if level == zerolog.DebugLevel {
 					assert.Contains(t, out.String(), `"level":"debug","component":"overlay","id":"1","text":"é secret","message":"bubble text"`)
 				} else {

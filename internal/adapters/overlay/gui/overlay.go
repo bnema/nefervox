@@ -392,7 +392,7 @@ func (b *bubble) nextFrame(now time.Time) time.Duration {
 				wait = d
 			}
 		}
-		if b.m.stack.paused.IsZero() {
+		if b.m.stack.paused.IsZero() && !e.fadeAt.IsZero() {
 			d := e.fadeAt.Sub(now)
 			if d <= 0 {
 				return tick

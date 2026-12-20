@@ -541,7 +541,7 @@ type confirmation struct {
 var _ ports.Confirmer = (*Session)(nil)
 
 // Confirm is called synchronously by the command sink during Submit.
-func (s *Session) Confirm(ctx context.Context, prompt string) (bool, error) {
+func (s *Session) Confirm(ctx context.Context, prompt string) (approved bool, err error) {
 	active := s.confirmation.Load()
 	if active == nil {
 		return false, nil
@@ -560,7 +560,19 @@ func (s *Session) Confirm(ctx context.Context, prompt string) (bool, error) {
 	}
 	started := time.Now()
 	s.Overlay.Show(domain.View{Phase: domain.PhaseConfirm, Message: prompt})
-	defer s.Overlay.Show(domain.View{Phase: domain.PhaseWorking})
+	timedOut := false
+	defer func() {
+		message := "Declined"
+		switch {
+		case approved:
+			message = "Confirmed"
+		case timedOut || errors.Is(err, context.DeadlineExceeded):
+			message = "Timed out"
+		case err != nil:
+			message = "Canceled"
+		}
+		s.Overlay.Show(domain.View{Phase: domain.PhaseWorking, Message: message})
+	}()
 	d := s.ConfirmTimeout
 	if d == 0 {
 		d = 15 * time.Second
@@ -575,6 +587,7 @@ func (s *Session) Confirm(ctx context.Context, prompt string) (bool, error) {
 		case <-active.ctx.Done():
 			return false, active.ctx.Err()
 		case <-timer.C:
+			timedOut = true
 			return false, nil
 		case at := <-active.press:
 			if err := ctx.Err(); err != nil {
