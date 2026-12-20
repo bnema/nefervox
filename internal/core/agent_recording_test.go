@@ -30,8 +30,11 @@ func TestAgentSessionRecording(t *testing.T) {
 		runErr    error
 		storeOp   string
 		continued bool
+		headless  bool
+		step      time.Duration
 	}{
 		{name: "success"},
+		{name: "headless success with distinct timestamps", headless: true, step: time.Second},
 		{name: "tool error and continued", runErr: domain.ErrActionFailed, continued: true},
 		{name: "guard stop", runErr: fmt.Errorf("private guard detail: %w", domain.ErrUserTakeover)},
 		{name: "prune failure", storeOp: "prune"},
@@ -42,7 +45,9 @@ func TestAgentSessionRecording(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newAgentFixture(t)
-				f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+				if !tt.headless {
+					f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+				}
 				f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
 				store := portsmocks.NewMockSessionStore(t)
 				f.a.Sessions, f.a.SessionGap, f.a.SessionRetention = store, gap, retention
@@ -50,7 +55,7 @@ func TestAgentSessionRecording(t *testing.T) {
 				f.a.Log = zerowrap.New(zerowrap.Config{Format: "json", Output: &logs, Level: "info"})
 				const transcript = "\t private\ntranscript "
 				const summary = "private summary"
-				const title = "private title"
+				title := "private title"
 				const image = "private image bytes"
 				now := time.Now()
 				errFor := func(op string) error {
@@ -70,10 +75,15 @@ func TestAgentSessionRecording(t *testing.T) {
 				f.planner.EXPECT().Begin(planMatches(transcript, "brief", true, f.set)).Return(f.conv).Once()
 				look := domain.ToolCall{ID: "look", Name: "look", Args: []byte("{ \n" + strings.Repeat("\t", 510) + " }")}
 				finish := domain.ToolCall{ID: "finish", Name: "finish", Args: []byte(`{"summary":"private summary","title":"private title"}`)}
+				if tt.headless {
+					title = ""
+					finish.Args = []byte(`{"summary":"private summary"}`)
+				}
 				imageResult := domain.ToolResult{Text: "\t" + strings.Repeat("é", 510) + "\nprivate tail", Image: []byte(image), ImageRole: domain.ImageLook}
 				f.ws.EXPECT().Run(mock.Anything, domain.Action{Tool: domain.ToolLook}).Return(imageResult, tt.runErr).Once()
 				guard := errors.Is(tt.runErr, domain.ErrUserTakeover)
 				f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+					time.Sleep(tt.step)
 					got := act(look)
 					require.Equal(t, tt.runErr != nil, got.IsError)
 					if tt.runErr == nil {
@@ -82,11 +92,12 @@ func TestAgentSessionRecording(t *testing.T) {
 					if guard {
 						return 1, nil
 					}
+					time.Sleep(tt.step)
 					require.False(t, act(finish).IsError)
 					return 2, nil
 				})
 				if !guard {
-					f.ws.EXPECT().Keep(mock.Anything).Return("artifact", nil).Once()
+					f.ws.EXPECT().Keep(mock.Anything).RunAndReturn(func(context.Context) (string, error) { time.Sleep(tt.step); return "artifact", nil }).Once()
 				}
 
 				state, sessionID, appended := "new", id, 0
@@ -107,8 +118,8 @@ func TestAgentSessionRecording(t *testing.T) {
 					if tt.storeOp == "append" {
 						appended--
 					}
-					appendAfter := func(after *mock.Call, e domain.SessionEvent) *mock.Call {
-						e.At, e.Mode = now, f.mode
+					appendAfter := func(after *mock.Call, steps time.Duration, e domain.SessionEvent) *mock.Call {
+						e.At, e.Mode = now.Add(steps*tt.step), f.mode
 						appended++
 						return log.EXPECT().Append(e).Return(nil).Once().NotBefore(after)
 					}
@@ -116,18 +127,23 @@ func TestAgentSessionRecording(t *testing.T) {
 					if tt.runErr != nil {
 						text = tt.runErr.Error()
 					}
-					last := appendAfter(command, domain.SessionEvent{Type: domain.SessionEventTool, Tool: "look", Args: "{ }", Result: text, IsError: tt.runErr != nil})
+					last := appendAfter(command, 1, domain.SessionEvent{Type: domain.SessionEventTool, Tool: "look", Args: "{ }", Result: text, IsError: tt.runErr != nil})
 					end := domain.SessionEvent{Type: domain.SessionEventFinish, Summary: summary}
 					wantTitle := title
+					if tt.headless {
+						wantTitle = "private transcript"
+					}
+					endSteps := time.Duration(3)
 					if guard {
+						endSteps = 1
 						end = domain.SessionEvent{Type: domain.SessionEventError, ErrClass: "user_takeover"}
 						wantTitle = "private transcript"
 					} else {
-						last = appendAfter(last, domain.SessionEvent{Type: domain.SessionEventTool, Tool: "finish", Args: string(finish.Args), Result: "ok"})
+						last = appendAfter(last, 2, domain.SessionEvent{Type: domain.SessionEventTool, Tool: "finish", Args: string(finish.Args), Result: "ok"})
 					}
-					last = appendAfter(last, end)
+					last = appendAfter(last, endSteps, end)
 					last.NotBefore(closed)
-					last = appendAfter(last, domain.SessionEvent{Type: domain.SessionEventTitle, Title: wantTitle})
+					last = appendAfter(last, endSteps, domain.SessionEvent{Type: domain.SessionEventTitle, Title: wantTitle})
 					log.EXPECT().Close().Return(errFor("close")).Once().NotBefore(last)
 				}
 				result, err := f.a.Submit(t.Context(), f.mode, transcript)
@@ -136,7 +152,7 @@ func TestAgentSessionRecording(t *testing.T) {
 					require.Empty(t, result)
 				} else {
 					require.NoError(t, err)
-					require.Equal(t, domain.CommandResult{Summary: summary, Title: title, Report: true, Artifact: "artifact"}, result)
+					require.Equal(t, domain.CommandResult{Summary: summary, Title: title, Report: !tt.headless, Artifact: "artifact"}, result)
 				}
 				require.NotContains(t, logs.String(), "private")
 				warnings, infos := 0, 0

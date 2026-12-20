@@ -79,9 +79,11 @@ func (r *commandRecording) finish(result domain.CommandResult, commandErr error)
 		title := result.Title
 		if commandErr != nil {
 			r.append(domain.SessionEvent{Type: domain.SessionEventError, ErrClass: recordingErrorClass(commandErr)})
-			title = domain.SanitizeLine(r.text, 60)
 		} else {
 			r.append(domain.SessionEvent{Type: domain.SessionEventFinish, Summary: result.Summary})
+		}
+		if commandErr != nil || title == "" {
+			title = domain.SanitizeLine(r.text, 60)
 		}
 		r.append(domain.SessionEvent{Type: domain.SessionEventTitle, Title: title})
 		r.warn("close", r.session.Close())
