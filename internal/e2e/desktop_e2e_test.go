@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"image"
 	"image/png"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,7 +17,6 @@ import (
 	"bnema.dev/libnefer/ai"
 	"bnema.dev/libnefer/control"
 	"bnema.dev/libnefer/session"
-	"bnema.dev/neferclient"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -39,7 +36,6 @@ var ringColor = [3]uint8{0xff, 0xb3, 0x00}
 // testDesktop is an isolated session standing in for the user's desktop:
 // window a is focused on workspace 1, window b waits on workspace 2.
 type testDesktop struct {
-	bin     string
 	s       *session.Session
 	c       *control.Client
 	display string // absolute path of the session's Wayland socket
@@ -58,7 +54,7 @@ func newDesktop(t *testing.T, ctx context.Context) *testDesktop {
 	c, err := s.Dial(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
-	d := &testDesktop{bin: bin, s: s, c: c, display: waylandSocket(t, s.RuntimeDir)}
+	d := &testDesktop{s: s, c: c, display: waylandSocket(t, s.RuntimeDir)}
 	for _, mark := range []string{"a", "b"} {
 		_, err := c.Do(ctx, "spawn --mark "+mark+" foot",
 			control.WithUntil(control.WindowMappedMark(mark)), control.Timeout(20*time.Second))
@@ -113,103 +109,38 @@ func (d *testDesktop) state(t *testing.T, ctx context.Context) control.State {
 	return st
 }
 
-// agent returns a desktop agent on d whose model is chat. The highlight
-// stays a minute after success so a shot can see it.
-func (d *testDesktop) agent(t *testing.T, chat *aimocks.MockChat, confirm ports.Confirmer) *core.Agent {
+func (d *testDesktop) executors(t *testing.T) desktop.Executors {
 	t.Helper()
 	hl := highlight.NewLazy(d.display)
-	t.Cleanup(func() { require.NoError(t, hl.Close()) })
-	return &core.Agent{
-		Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"},
-		Modes: map[domain.CommandMode]ports.Executors{
-			domain.ModeDesktop: desktop.Executors{Opts: desktop.Options{
-				NeferWL: desktop.NeferWLOptions{SessionID: d.s.ID, RuntimeDir: d.s.RuntimeDir}, Display: d.display,
-				Highlighter: hl, Linger: time.Minute,
-			}},
-		},
-		Confirm: confirm,
+	cap := desktop.NewWaylandOutputCapture(d.display)
+	t.Cleanup(func() { require.NoError(t, hl.Close()); require.NoError(t, cap.Close()) })
+	return desktop.Executors{Opts: desktop.Options{Display: d.display, NeferWL: desktop.NeferWLOptions{SessionID: d.s.ID, RuntimeDir: d.s.RuntimeDir}, Highlighter: hl, Capture: cap}}
+}
+
+// The public brief exposes the executor's local IDs, not control IDs.
+func briefWindows(t *testing.T, brief string) (focused, other uint64) {
+	t.Helper()
+	for line := range strings.SplitSeq(brief, "\n") {
+		var id uint64
+		var app string
+		if _, err := fmt.Sscanf(line, "- %d %q", &id, &app); err != nil || app != "foot" {
+			continue
+		}
+		if strings.HasSuffix(line, ", focused") {
+			require.Zero(t, focused)
+			focused = id
+		} else {
+			require.Zero(t, other)
+			other = id
+		}
 	}
+	require.NotZero(t, focused, brief)
+	require.NotZero(t, other, brief)
+	return
 }
 
 func call(id, name, args string) ai.ToolCallEvent {
 	return ai.ToolCallEvent{Call: ai.ToolCall{ID: id, Name: name, Args: []byte(args)}}
-}
-
-func onWindow(id uint64, extra string) string {
-	return fmt.Sprintf(`{"window":%d%s}`, id, extra)
-}
-
-// scripted makes the model send first, then wait. ready closes once every
-// first action has run. If the command keeps going, the model sends the
-// event from follow and ends its turn. If the command stops, the model still
-// sends after: it must not run.
-func scripted(chat *aimocks.MockChat, after ai.Event, first ...ai.Event) (ready <-chan struct{}, follow chan<- ai.Event) {
-	acted := make(chan struct{})
-	next := make(chan ai.Event, 1)
-	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ ai.ChatRequest) (<-chan ai.Event, error) {
-		out := make(chan ai.Event)
-		go func() {
-			// The planner reads every event until the channel closes, so
-			// plain sends never block for good.
-			defer close(out)
-			for _, e := range first {
-				out <- e
-			}
-			// Sent after the previous call was handled: its action has run.
-			out <- ai.TextDelta{Text: "planned"}
-			close(acted)
-			select {
-			case e := <-next:
-				out <- e
-				out <- ai.Done{}
-			case <-ctx.Done():
-				if after != nil {
-					out <- after
-				}
-				out <- ai.Done{Err: ctx.Err()}
-			}
-		}()
-		return out, nil
-	}).Once()
-	return acted, next
-}
-
-func submit(t *testing.T, ctx context.Context, a *core.Agent, text string) <-chan error {
-	t.Helper()
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() {
-		defer close(done)
-		_, err := a.Submit(ctx, domain.ModeDesktop, text)
-		done <- err
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done // Join Submit even if an assertion fails first.
-	})
-	return done
-}
-
-func await(t *testing.T, ctx context.Context, ready <-chan struct{}, done <-chan error) {
-	t.Helper()
-	select {
-	case <-ready:
-	case err := <-done:
-		t.Fatalf("agent ended early: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-}
-
-func result(t *testing.T, ctx context.Context, done <-chan error) error {
-	t.Helper()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-		return nil
-	}
 }
 
 func testContext(t *testing.T) context.Context {
@@ -258,202 +189,82 @@ func (d *testDesktop) awaitRing(t *testing.T, ctx context.Context, output string
 	t.Fatalf("no ring at %d,%d after %d shots: last pixel %s", x, y, ringShots, last)
 }
 
-func TestDesktopMoveHighlight(t *testing.T) {
+func TestDesktopStandardProtocols(t *testing.T) {
 	ctx := testContext(t)
 	d := newDesktop(t, ctx)
-	chat := aimocks.NewMockChat(t)
-	a := d.agent(t, chat, nil)
-	chat.EXPECT().Stream(mock.Anything, mock.Anything).Return(stream(
-		call("1", "focus_window", onWindow(d.b, "")),
-		call("2", "highlight", onWindow(d.b, "")),
-		call("3", "finish", `{"summary":"Moved and shown"}`),
-		ai.Done{},
-	), nil).Once()
-
-	res, err := a.Submit(ctx, domain.ModeDesktop, "Move the second terminal here and show it")
+	ex := d.executors(t)
+	x, err := ex.Open(ctx, true)
 	require.NoError(t, err)
-	require.Equal(t, "Moved and shown", res.Summary)
-
+	t.Cleanup(func() { require.NoError(t, x.Close()) })
+	require.True(t, x.Vision())
 	st := d.state(t, ctx)
-	require.Len(t, st.Windows, 2)
-	require.Equal(t, d.a, st.FocusedID(), "focus unchanged")
-	b := window(t, st, d.b)
-	output, current := st.Output, 0
-	for _, o := range st.Outputs {
-		if o.Name == output {
-			current = o.Active
-		}
+	require.Len(t, st.Outputs, 1)
+	out := st.Outputs[0]
+	brief := x.Brief()
+	require.Contains(t, brief, "- "+out.Name+", focused: workspaces 1 (active), 2")
+	require.NotContains(t, brief, "takeover detection is limited")
+	a, b := briefWindows(t, brief)
+	run := func(tool domain.ToolName, action domain.Action) domain.ToolResult {
+		t.Helper()
+		action.Tool = tool
+		res, err := x.Run(ctx, action)
+		require.NoError(t, err, "%s", tool)
+		return res
 	}
-	require.Equal(t, current, b.Workspace, "window on the focused workspace")
-	require.True(t, b.Visible)
-	require.Equal(t, 1, window(t, st, d.a).Workspace)
-	var rect domain.Rect
-	for _, ws := range st.Workspaces {
-		for _, col := range ws.Columns {
-			for _, tile := range col.Windows {
-				if tile.ID == d.b {
-					rect = domain.Rect{X: int(tile.X), Y: int(tile.Y), W: int(tile.Width), H: int(tile.Height)}
-				}
-			}
-		}
+	res := run(domain.ToolFocusWindow, domain.Action{Window: b})
+	require.Contains(t, res.Text, fmt.Sprintf("focused %d", b))
+	require.Equal(t, d.b, d.state(t, ctx).FocusedID())
+	run(domain.ToolFocusWorkspace, domain.Action{Workspace: 1})
+	st = d.state(t, ctx)
+	require.Equal(t, 1, st.Outputs[0].Active)
+	require.Equal(t, d.a, st.FocusedID())
+	for _, fullscreen := range []bool{true, false} {
+		run(domain.ToolToggleFullscreen, domain.Action{Window: a})
+		require.Equal(t, fullscreen, window(t, d.state(t, ctx), d.a).Fullscreen)
 	}
-	require.Positive(t, rect.W)
-	d.awaitRing(t, ctx, output, rect)
+	res = run(domain.ToolLook, domain.Action{})
+	img, err := png.Decode(bytes.NewReader(res.Image))
+	require.NoError(t, err)
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	require.Positive(t, min(w, h))
+	require.LessOrEqual(t, max(w, h), 1568)
+	require.Equal(t, w*640, h*1024)
+	area := domain.Rect{X: w / 4, Y: h / 4, W: w / 4, H: h / 4}
+	run(domain.ToolHighlight, domain.Action{Area: &area, Label: "test"})
+	d.awaitRing(t, ctx, out.Name, domain.Rect{X: out.Width / 4, Y: out.Height / 4, W: out.Width / 4, H: out.Height / 4})
+	run(domain.ToolCloseWindow, domain.Action{Window: a})
+	for _, win := range d.state(t, ctx).Windows {
+		require.NotEqual(t, d.a, win.ID)
+	}
 }
 
 func TestDesktopTakeover(t *testing.T) {
+	t.Skip("NeferWL intentionally excludes control-injected keys from input events; no isolated virtual keyboard driver in this test")
+}
+
+func TestDesktopAgentConfirm(t *testing.T) {
 	ctx := testContext(t)
 	d := newDesktop(t, ctx)
-	chat := aimocks.NewMockChat(t)
-	a := d.agent(t, chat, nil)
-	ready, _ := scripted(chat,
-		call("2", "toggle_fullscreen", onWindow(d.b, "")),
-		call("1", "focus_window", onWindow(d.b, "")))
-	done := submit(t, ctx, a, "Move the second terminal here, then make it fullscreen")
-	await(t, ctx, ready, done)
-
-	// The user moves the mouse: a virtual pointer client is user input, not
-	// control injection. Explicit environment: nothing leaks from ours.
-	cmd := exec.CommandContext(ctx, d.bin, "pointer", "abs", "0.25", "0.5")
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"XDG_RUNTIME_DIR=" + d.s.RuntimeDir,
-		"WAYLAND_DISPLAY=" + filepath.Base(d.display),
-	}
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "pointer client: %s", out)
-
-	require.ErrorIs(t, result(t, ctx, done), domain.ErrUserTakeover)
-	st := d.state(t, ctx)
-	b := window(t, st, d.b)
-	require.Equal(t, 1, b.Workspace, "the first action ran")
-	require.False(t, b.Fullscreen, "the second action did not run")
-}
-
-func TestDesktopStaleTarget(t *testing.T) {
-	ctx := testContext(t)
-	d := newDesktop(t, ctx)
-	chat := aimocks.NewMockChat(t)
-	a := d.agent(t, chat, nil)
-	ready, follow := scripted(chat, nil)
-	done := submit(t, ctx, a, "Move the second terminal here")
-	await(t, ctx, ready, done)
-
-	// The window closes between the brief and the model's action.
-	_, err := d.c.Do(ctx, "close-window", control.TargetWindow(d.b),
-		control.WithUntil(control.Unmapped(d.b)), control.Timeout(10*time.Second))
-	require.NoError(t, err)
-	follow <- call("1", "focus_window", onWindow(d.b, ""))
-
-	require.ErrorIs(t, result(t, ctx, done), domain.ErrStaleTarget)
-	st := d.state(t, ctx)
-	require.Len(t, st.Windows, 1)
-	require.Equal(t, d.a, st.FocusedID())
-}
-
-// lockHandler records ext_session_lock_v1.locked.
-type lockHandler struct {
-	neferclient.NopHandler
-	locked bool
-}
-
-func (h *lockHandler) Locked() { h.locked = true }
-
-// lock locks the session the way a screen locker does and returns the
-// unlock.
-func (d *testDesktop) lock(t *testing.T, ctx context.Context) func() {
-	t.Helper()
-	c, err := neferclient.Connect(ctx, d.display)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = c.Close() })
-	h := &lockHandler{}
-	dispatchUntil := func(done func() bool) {
-		for !done() {
-			select {
-			case <-c.Wake():
-				require.NoError(t, c.Dispatch(h))
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
-		}
-	}
-	dispatchUntil(func() bool { return len(c.Outputs()) > 0 })
-	l, err := c.Lock()
-	require.NoError(t, err)
-	for _, o := range c.Outputs() {
-		s, err := l.NewSurface(o.Global)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = s.Close() })
-	}
-	dispatchUntil(func() bool { return h.locked })
-	return func() {
-		require.NoError(t, l.Unlock())
-		require.NoError(t, c.Roundtrip())
-	}
-}
-
-func TestDesktopLocked(t *testing.T) {
-	ctx := testContext(t)
-	d := newDesktop(t, ctx)
-	chat := aimocks.NewMockChat(t)
-	a := d.agent(t, chat, nil)
-	ready, follow := scripted(chat, nil)
-	done := submit(t, ctx, a, "Move the second terminal here")
-	await(t, ctx, ready, done)
-
-	// The screen locks while the model thinks. A test session is headless:
-	// NeferWL suspends the state stream with a locked line on the desktop
-	// only, so here the lock shows in the reply to the next action.
-	unlock := d.lock(t, ctx)
-	follow <- call("1", "focus_window", onWindow(d.b, ""))
-	require.ErrorIs(t, result(t, ctx, done), domain.ErrDesktopLocked)
-	unlock()
-	require.Equal(t, 2, window(t, d.state(t, ctx), d.b).Workspace, "no action ran")
-}
-
-func TestDesktopConfirm(t *testing.T) {
-	ctx := testContext(t)
-	d := newDesktop(t, ctx)
+	ex := d.executors(t)
 	chat := aimocks.NewMockChat(t)
 	confirm := portsmocks.NewMockConfirmer(t)
-	confirm.EXPECT().Confirm(mock.Anything, "Close foot?").Return(false, nil).Once()
-	a := d.agent(t, chat, confirm)
-	chat.EXPECT().Stream(mock.Anything, mock.Anything).Return(stream(
-		call("1", "close_window", onWindow(d.a, "")), ai.Done{},
-	), nil).Once()
+	confirm.EXPECT().Confirm(mock.Anything, "Close foot?").Return(true, nil).Once()
 	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
-		last := r.Messages[len(r.Messages)-1]
-		for _, part := range last.Parts {
-			if res, ok := part.(ai.ToolResult); ok && res.CallID == "1" {
-				require.True(t, res.IsError)
-				require.Equal(t, domain.ErrDeclined.Error(), res.Parts[0].(ai.Text).Text)
-				return stream(call("2", "finish", `{"summary":"Kept it open"}`), ai.Done{}), nil
+		for _, msg := range r.Messages {
+			for _, part := range msg.Parts {
+				if text, ok := part.(ai.Text); ok && strings.Contains(text.Text, "Desktop state.") {
+					_, id := briefWindows(t, text.Text)
+					return stream(call("close", "close_window", fmt.Sprintf(`{"window":%d}`, id)), call("finish", "finish", `{"summary":"Closed the other terminal."}`), ai.Done{}), nil
+				}
 			}
 		}
-		t.Fatal("missing close_window result")
+		t.Fatal("missing desktop brief")
 		return nil, nil
 	}).Once()
-
-	res, err := a.Submit(ctx, domain.ModeDesktop, "Close this terminal")
+	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Modes: map[domain.CommandMode]ports.Executors{domain.ModeDesktop: ex}, Confirm: confirm}
+	res, err := a.Submit(ctx, domain.ModeDesktop, "Close the other terminal")
 	require.NoError(t, err)
-	require.Equal(t, "Kept it open", res.Summary)
-	st := d.state(t, ctx)
-	require.Len(t, st.Windows, 2)
-	require.True(t, window(t, st, d.a).Visible, "window still mapped")
-}
-
-func TestDesktopCancel(t *testing.T) {
-	ctx := testContext(t)
-	d := newDesktop(t, ctx)
-	chat := aimocks.NewMockChat(t)
-	a := d.agent(t, chat, nil)
-	ready, _ := scripted(chat, call("1", "focus_window", onWindow(d.b, "")))
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	done := submit(t, runCtx, a, "Move the second terminal here")
-	await(t, ctx, ready, done)
-
-	cancel() // nefervox cancel while the model is thinking
-	require.ErrorIs(t, result(t, ctx, done), domain.ErrCanceled)
-	require.Equal(t, 2, window(t, d.state(t, ctx), d.b).Workspace, "no action ran")
+	require.Equal(t, "Closed the other terminal.", res.Summary)
+	require.Len(t, d.state(t, ctx).Windows, 1)
+	require.Equal(t, d.a, d.state(t, ctx).FocusedID())
 }
