@@ -170,9 +170,12 @@ commands the question waits up to 30 seconds; no answer means no. If takeover
 stops a long run, say “continue” in the same mode within the session gap to
 resume with the saved session context.
 
-**Report bubble.** Desktop voice reports scroll and have a copy button and a
-✕ close button. The report stays open until you close it, cancel, press the
-command or dictation shortcut to start that mode, or reach the 30-minute cap.
+**Report bubble.** Desktop voice reports render basic Markdown: `#` and `##`
+headings, `-`, `*` and numbered lists, **bold**, `code`, and links shown as
+text with their URL (not clickable). Reports scroll and have a copy button,
+which copies the raw Markdown, and a ✕ close button. The report stays open
+until you close it, cancel, press the command or dictation shortcut to start
+that mode, or reach the 30-minute cap.
 The highlight ring stays for `agent.highlight`, independently of the report.
 `nefervox cancel` dismisses both; Ctrl+C ends the typed command’s highlight wait
 early.

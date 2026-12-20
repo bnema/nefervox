@@ -246,6 +246,7 @@ type connHost struct {
 	router *gui.Router
 	m      *model
 	log    zerowrap.Logger
+	styles string // stylesheet path, empty without one
 }
 
 func dismissReportAt(stack *messageStack, r *nefergui.Renderer, x, y float64, now time.Time) bool {
@@ -259,7 +260,7 @@ func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 		return nil, err
 	}
 	var s *gui.Surface[model]
-	cfgGUI := gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}, InputRegion: true,
+	cfgGUI := gui.Config{Renderer: nefergui.RendererConfig{Transparent: true, Styles: h.styles}, InputRegion: true,
 		OnPointer: func(ev *neferclient.PointerEvent) bool {
 			now := time.Now()
 			if h.m.stack.reportID() == 0 {
@@ -505,6 +506,9 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 	m := newModel(opts.Top)
 	m.stack.log = opts.Log
 	b := &bubble{m: m, top: opts.Top, log: opts.Log}
+	// Closed last, after the renderers that may read it.
+	styles := stylesheet(opts.Log)
+	defer styles.close(opts.Log)
 	defer func() {
 		for _, e := range m.stack.entries {
 			m.stack.removed(e, "overlay closed")
@@ -526,11 +530,11 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 		return fmt.Errorf("overlay: surface: %w", err)
 	}
 	// The input region stays the click-through one from the layer config.
-	s = gui.NewSurface(conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, m, viewNow)
+	s = gui.NewSurface(conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true, Styles: styles.path}}, m, viewNow)
 	w := &owner{id: s.ID(), onReportFrame: opts.OnReportFrame, onReportGeometry: opts.OnReportGeometry}
 	router := gui.NewRouter(w)
 	router.Add(s)
-	b.host, b.w = &connHost{owner: w, conn: conn, router: router, m: m, log: opts.Log}, w
+	b.host, b.w = &connHost{owner: w, conn: conn, router: router, m: m, log: opts.Log, styles: styles.path}, w
 
 	show := func(v domain.View) {
 		now := time.Now()

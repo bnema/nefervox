@@ -35,6 +35,8 @@ type stackEntry struct {
 	slideAt     time.Time
 	enteredAt   time.Time
 	copiedUntil time.Time
+	// blocks is a report's Markdown, parsed once: the view runs every frame.
+	blocks []mdBlock
 }
 
 func (e stackEntry) slot(now time.Time) float64 {
@@ -74,6 +76,7 @@ func (s *messageStack) add(message bubbleMessage, now time.Time) {
 	}
 	if message.kind == bubbleReport {
 		entry.fadeAt = time.Time{}
+		entry.blocks = parseMarkdown(message.text)
 	}
 	if len(s.entries) == stackLimit {
 		s.removed(s.entries[stackLimit-1], "capacity")

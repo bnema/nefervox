@@ -40,6 +40,7 @@ func TestReportPersistsCopiesAndCloses(t *testing.T) {
 	id := m.stack.reportID()
 	require.NotZero(t, id)
 	require.Equal(t, full, m.stack.entries[0].message.text)
+	require.Len(t, m.stack.entries[0].blocks, 2*150-1, "lines with one gap between paragraphs")
 	now = now.Add(time.Hour)
 	m.stack.expire(now)
 	require.Equal(t, id, m.stack.reportID())

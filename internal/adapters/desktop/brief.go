@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"bnema.dev/nefervox/internal/domain"
 )
 
 const maxBriefBytes = 4 << 10
@@ -110,13 +111,13 @@ func activeWorkspace(m model, output string) (wsInfo, bool) {
 // cleanText drops control and format runes and caps s at max runes, so text
 // chosen by clients cannot break the brief's lines.
 func cleanText(s string, max int) string {
-	if utf8.RuneCountInString(s) <= max && !strings.ContainsFunc(s, unsafeRune) {
+	if utf8.RuneCountInString(s) <= max && !strings.ContainsFunc(s, domain.UnsafeTextRune) {
 		return s
 	}
 	var b strings.Builder
 	n := 0
 	for _, r := range s {
-		if unsafeRune(r) {
+		if domain.UnsafeTextRune(r) {
 			continue
 		}
 		if n == max {
@@ -127,8 +128,4 @@ func cleanText(s string, max int) string {
 		n++
 	}
 	return b.String()
-}
-
-func unsafeRune(r rune) bool {
-	return r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }

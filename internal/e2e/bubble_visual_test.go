@@ -50,7 +50,9 @@ func TestBubbleVisual(t *testing.T) {
 	// Keep the fixture mapped while the operator captures and clicks.
 	time.Sleep(7 * time.Second)
 
-	report := "Draft review\n\n" + strings.Repeat("The draft is ready for review. Check the names, dates, and figures before sharing.\n", 36)
+	report := "# Draft review\n\nThe draft is **ready** for review. Open `draft.md` or see [the guide](https://example.com/guide).\n\n" +
+		"## Checks\n- Confirm the **names** and dates\n* Run `make check` before sharing\n1. Fix the figures\n2. Send it to [Ana](mailto:ana@example.com)\n\n" +
+		strings.Repeat("The draft is ready for review. Check the names, dates, and figures before sharing.\n", 30)
 	o.Show(domain.View{Phase: domain.PhaseDone, Report: true, Message: report})
 	select {
 	case <-presented:

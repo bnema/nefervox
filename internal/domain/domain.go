@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ErrCanceled reports a dictation the user canceled.
@@ -46,6 +48,13 @@ const (
 	PhaseWorking
 	PhaseConfirm
 )
+
+// UnsafeTextRune reports runes that must not reach displayed text: invalid
+// UTF-8, control runes and format runes (bidi overrides, zero-width
+// characters).
+func UnsafeTextRune(r rune) bool {
+	return r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
 
 // View is one overlay state. Level is polled while recording.
 type View struct {

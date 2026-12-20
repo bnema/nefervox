@@ -51,11 +51,30 @@ func closeKey(id uint64) string { return fmt.Sprintf("close-%d", id) }
 func reportContents(col nefergui.Node, e stackEntry, pixelSize int, icons iconCache, alpha float64, now time.Time) {
 	row := col.Row(nefergui.Inline("height:100%;min-height:0;align-items:flex-start;gap:8px"))
 	body := row.Scroll(nefergui.Key("report-body"), nefergui.Inline("height:100%;min-width:0;flex-grow:1;flex-shrink:1;overflow-y:auto"))
-	body.Text(e.message.text, nefergui.Inline(fmt.Sprintf(cssMessage, alpha)+";white-space:pre-wrap;overflow-wrap:anywhere"))
+	reportBlocks(body, e.blocks, alpha)
 	ink := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 	style := nefergui.Inline(iconCSS + fmt.Sprintf(";opacity:%.2f", alpha))
 	row.Image(icons.get(e.icon(now), pixelSize, ink), nefergui.Key(copyKey(e.id)), style)
 	row.Image(icons.get(iconClose, pixelSize, ink), nefergui.Key(closeKey(e.id)), style)
+}
+
+// reportBlocks draws a report's Markdown blocks, one node per line.
+func reportBlocks(body nefergui.Node, blocks []mdBlock, alpha float64) {
+	base := fmt.Sprintf(cssMessage, alpha)
+	for _, b := range blocks {
+		switch b.kind {
+		case mdHeading1:
+			body.Heading(b.text, nefergui.Level(1), nefergui.Inline(base+";font-size:19px;font-weight:700;margin-bottom:2px"))
+		case mdHeading2:
+			body.Heading(b.text, nefergui.Level(2), nefergui.Inline(base+";font-size:17px;font-weight:700;margin-bottom:2px"))
+		case mdBlank:
+			body.Box(nefergui.Inline("height:8px;flex-shrink:0"))
+		case mdBullet, mdNumbered:
+			body.Spans(b.text, b.spans, nefergui.Inline(base+";padding-left:14px;color:rgba(255,255,255,0.88)"))
+		default:
+			body.Spans(b.text, b.spans, nefergui.Inline(base+";color:rgba(255,255,255,0.88)"))
+		}
+	}
 }
 
 func (l *stackLayout) view(f *nefergui.Frame, m *model, now time.Time, scale float64) {
