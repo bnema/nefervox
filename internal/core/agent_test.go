@@ -853,3 +853,50 @@ func TestAgentSteps(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentLaunchCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		id      string
+		allowed bool
+	}{{"editor.desktop", true}, {"unknown.desktop", false}, {"Editor.desktop", false}} {
+		t.Run(tc.id, func(t *testing.T) {
+			const brief = "Apps you can launch:\neditor.desktop: Editor\n"
+			f := newAgentFixture(t)
+			f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+			f.a.Modes[f.mode] = f.workspaces
+			ws := portsmocks.NewMockLaunchExecutor(t)
+			f.preflight()
+			f.workspaces.EXPECT().Open(mock.Anything, true).Return(ws, nil).Once()
+			ws.EXPECT().Lost().Return(nil).Once()
+			ws.EXPECT().Brief().Return(brief).Once()
+			ws.EXPECT().Vision().Return(true).Once()
+			ws.EXPECT().HasApp(tc.id).Return(tc.allowed).Once()
+			ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+			ws.EXPECT().Close().Return(nil).Once()
+			f.planner.EXPECT().Begin(planMatches("request", brief, true, f.set)).Return(f.conv).Once()
+			action := domain.Action{Tool: domain.ToolLaunch, App: tc.id}
+			if tc.allowed {
+				ws.EXPECT().Authorize(action).Return("", false).Once()
+				ws.EXPECT().Run(mock.Anything, action).Return(domain.ToolResult{Text: "launched"}, nil).Once()
+			}
+			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+				result := act(domain.ToolCall{ID: "launch", Name: "launch", Args: []byte(`{"app":"` + tc.id + `"}`)})
+				if tc.allowed {
+					require.Equal(t, "launched", result.Text)
+					require.False(t, result.IsError)
+				} else {
+					require.True(t, result.IsError)
+					require.Equal(t, domain.ErrBadToolCall.Error(), result.Text)
+				}
+				act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)})
+				return 2, nil
+			})
+			_, err := f.submit(context.Background())
+			require.NoError(t, err)
+			if !tc.allowed {
+				ws.AssertNumberOfCalls(t, "Authorize", 0)
+				ws.AssertNumberOfCalls(t, "Run", 0)
+			}
+		})
+	}
+}

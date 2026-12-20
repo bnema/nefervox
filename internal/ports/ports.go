@@ -186,3 +186,9 @@ type Highlighter interface {
 	// cancels the pending removal.
 	ClearAfter(d time.Duration)
 }
+
+// LaunchExecutor exposes membership in the command catalog shown in Brief.
+type LaunchExecutor interface {
+	Executor
+	HasApp(id string) bool
+}

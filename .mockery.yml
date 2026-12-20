@@ -30,6 +30,7 @@ packages:
       PlanConversation:
       Executors:
       Executor:
+      LaunchExecutor:
       Confirmer:
       Highlighter:
   bnema.dev/nefervox/internal/adapters/desktop:

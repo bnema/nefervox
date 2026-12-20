@@ -178,6 +178,12 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			if err != nil {
 				return toolError(domain.ErrBadToolCall)
 			}
+			if action.Tool == domain.ToolLaunch {
+				catalog, ok := ws.(ports.LaunchExecutor)
+				if !ok || !catalog.HasApp(action.App) {
+					return toolError(domain.ErrBadToolCall)
+				}
+			}
 			if action.Tool == domain.ToolFinish {
 				summary, finished = action.Summary, true
 				res.Text = "ok"

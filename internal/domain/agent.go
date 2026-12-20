@@ -69,6 +69,7 @@ type ToolCall struct {
 type Rect struct{ X, Y, W, H int }
 
 type Action struct {
+	App                       string // desktop application catalog ID
 	Tool                      ToolName
 	Text, Key, Summary, Label string
 	Window                    uint64

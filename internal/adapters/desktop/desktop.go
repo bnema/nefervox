@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,7 +40,7 @@ type Options struct {
 type Executors struct{ Opts Options }
 
 var _ ports.Executors = Executors{}
-var _ ports.Executor = (*executor)(nil)
+var _ ports.LaunchExecutor = (*executor)(nil)
 var _ desktopClient = (*wlClient)(nil)
 
 type desktopClient interface {
@@ -217,6 +218,16 @@ func newExecutor(c desktopClient, src InputStream, tagged bool, opts Options, vi
 		note = limitedTakeover
 	}
 	x.brief = brief(c.Snapshot(), note)
+	if opts.Hands != "off" {
+		var menu strings.Builder
+		menu.WriteString("Apps you can launch:\n")
+		x.catalog = make(map[string]apps.Entry)
+		for _, entry := range apps.Scan(opts.Apps) {
+			x.catalog[entry.ID] = entry
+			fmt.Fprintf(&menu, "%s: %s\n", entry.ID, entry.Name)
+		}
+		x.brief += menu.String()
+	}
 	return x
 }
 
@@ -233,9 +244,15 @@ type executor struct {
 	prompted       handTarget      // protected by authMu
 	grantedScreens map[string]bool // protected by authMu
 	brief          string
+	catalog        map[string]apps.Entry
 	mu             sync.Mutex
 	kept, closed   bool
 	closeErr       error
+}
+
+func (x *executor) HasApp(id string) bool {
+	_, ok := x.catalog[id]
+	return ok
 }
 
 func (x *executor) Brief() string { return x.brief }

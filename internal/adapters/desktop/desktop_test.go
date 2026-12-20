@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"bnema.dev/nefervox/internal/adapters/apps"
 	"bnema.dev/nefervox/internal/domain"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 )
@@ -292,6 +293,29 @@ func TestAttachReadsNeferWLCapabilities(t *testing.T) {
 			require.Equal(t, tt.tagged, ex.guard.tagged)
 			require.NotNil(t, ex.guard.src)
 			require.NoError(t, x.Close())
+		})
+	}
+}
+
+func TestExecutorLaunchBrief(t *testing.T) {
+	for _, mode := range []string{"off", "confirm", "yolo"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "applications")
+			require.NoError(t, os.Mkdir(dir, 0700))
+			for _, row := range []struct{ id, name string }{{"z.desktop", "Alpha"}, {"a.desktop", "Zulu"}} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, row.id), []byte("[Desktop Entry]\nType=Application\nName="+row.name+"\nExec=never-started\n"), 0600))
+			}
+			c, _ := executorClient(t)
+			x := newExecutor(c, nil, false, Options{Hands: mode, Apps: apps.Options{DataDirs: []string{root}}}, false)
+			t.Cleanup(func() { require.NoError(t, x.Close()) })
+			if mode == "off" {
+				require.NotContains(t, x.Brief(), "Apps you can launch:")
+			} else {
+				require.True(t, strings.HasSuffix(x.Brief(), "Apps you can launch:\nz.desktop: Alpha\na.desktop: Zulu\n"))
+			}
+			require.Equal(t, mode != "off", x.HasApp("a.desktop"))
+			require.False(t, x.HasApp("missing.desktop"))
 		})
 	}
 }
