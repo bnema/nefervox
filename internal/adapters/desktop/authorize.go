@@ -6,31 +6,73 @@ import (
 	"bnema.dev/nefervox/internal/domain"
 )
 
-// Authorize checks the command's grant against the currently focused window.
+type handTarget struct {
+	output string
+	window uint64
+}
+
+func (x *executor) target(m model) handTarget {
+	if x.looker != nil {
+		if look, ok := x.looker.last(); ok && look.output == m.FocusedOutput() {
+			return handTarget{look.output, focusedID(m)}
+		}
+	}
+	return handTarget{}
+}
+
 func (x *executor) Authorize(a domain.Action) (string, bool) {
 	if !domain.IsHand(a.Tool) || x.handMode == "off" || x.handMode == "yolo" {
 		return "", false
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	w, _ := x.client.Snapshot().Focused()
-	if x.handGranted && w.ID == x.grantedWindow {
+	x.authMu.Lock()
+	defer x.authMu.Unlock()
+	x.prompted = handTarget{}
+	m := x.client.Snapshot()
+	target := x.target(m)
+	if target.output == "" || x.grantedScreens[target.output] {
 		return "", false
 	}
+	x.prompted = target
+	w, _ := m.Focused()
 	name := cleanText(w.AppID, maxAppIDRunes)
 	if name == "" {
 		name = fmt.Sprintf("window %d", w.ID)
 	}
-	return fmt.Sprintf("Let the agent click and type in %q?", name), true
+	return fmt.Sprintf("Let the agent click and type on screen %s (focused: %q)?", cleanText(target.output, 32), name), true
 }
 
-// Granted records approval for the focused window for this command only.
 func (x *executor) Granted(a domain.Action) {
 	if !domain.IsHand(a.Tool) || x.handMode == "off" || x.handMode == "yolo" {
 		return
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	x.grantedWindow = focusedID(x.client.Snapshot())
-	x.handGranted = true
+	x.authMu.Lock()
+	defer x.authMu.Unlock()
+	prompted := x.prompted
+	x.prompted = handTarget{}
+	if prompted.output == "" || prompted != x.target(x.client.Snapshot()) {
+		return
+	}
+	if x.grantedScreens == nil {
+		x.grantedScreens = make(map[string]bool)
+	}
+	x.grantedScreens[prompted.output] = true
+}
+
+func (x *executor) checkHand(output string, keyboard bool) error {
+	if err := x.guard.check(); err != nil {
+		return err
+	}
+	x.authMu.Lock()
+	defer x.authMu.Unlock()
+	target := x.target(x.client.Snapshot())
+	if target.output == "" || target.output != output {
+		return fmt.Errorf("%w: call look first", domain.ErrActionFailed)
+	}
+	if x.handMode != "yolo" && !x.grantedScreens[output] {
+		return fmt.Errorf("%w: screen input is not confirmed", domain.ErrActionFailed)
+	}
+	if keyboard && target.window == 0 {
+		return fmt.Errorf("%w: no focused window", domain.ErrActionFailed)
+	}
+	return nil
 }

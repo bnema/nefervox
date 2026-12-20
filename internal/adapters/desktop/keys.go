@@ -27,12 +27,22 @@ type keyboardDevice interface {
 }
 
 type handKeyboard struct {
-	conn *neferclient.Conn
+	conn     *neferclient.Conn
+	validate func() error
 	*virtualkeyboard.VirtualKeyboard
 }
 
 func (k handKeyboard) Keymap(ctx context.Context, km string) error {
 	return vkbd.UploadKeymap(ctx, k.conn, k.VirtualKeyboard, km)
+}
+
+func (k handKeyboard) Key(t, code, state uint32) error {
+	if state != 0 {
+		if err := k.validate(); err != nil {
+			return err
+		}
+	}
+	return k.VirtualKeyboard.Key(t, code, state)
 }
 
 // Linux evdev codes, before the XKB offset of 8.

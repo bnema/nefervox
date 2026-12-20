@@ -240,21 +240,25 @@ func (x *executor) handAction(ctx context.Context, a domain.Action, m model) (do
 			return domain.ToolResult{}, domain.ErrBadToolCall
 		}
 	}
+	validate := func() error { return x.checkHand(look.output, !pointer) }
+	if err := validate(); err != nil {
+		return domain.ToolResult{}, err
+	}
 	if err := x.guard.begin(true); err != nil {
 		return domain.ToolResult{}, err
 	}
 	var err error
 	if pointer {
-		err = x.hands.pointer(ctx, look, a)
+		err = x.hands.pointer(ctx, look, a, validate)
 	} else {
-		err = x.hands.keyAction(ctx, a)
+		err = x.hands.keyAction(ctx, a, validate)
 	}
 	x.guard.settleHand()
 	if loss := x.guard.LossErr(); loss != nil {
 		return domain.ToolResult{}, loss
 	}
 	if err != nil {
-		if errors.Is(err, domain.ErrStaleTarget) || ctx.Err() != nil {
+		if errors.Is(err, domain.ErrStaleTarget) || errors.Is(err, domain.ErrActionFailed) || ctx.Err() != nil {
 			return domain.ToolResult{}, err
 		}
 		return domain.ToolResult{}, fmt.Errorf("%w: %w", domain.ErrActionFailed, err)

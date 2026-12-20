@@ -44,7 +44,7 @@ type hands struct {
 
 var handsClock = time.Now()
 
-func (h *hands) pointer(ctx context.Context, look lastLook, a domain.Action) error {
+func (h *hands) pointer(ctx context.Context, look lastLook, a domain.Action, validate func() error) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -85,6 +85,9 @@ func (h *hands) pointer(ctx context.Context, look lastLook, a domain.Action) err
 		return err
 	}
 	stamp := func() uint32 { return uint32(time.Since(handsClock).Milliseconds()) }
+	if err := validate(); err != nil {
+		return err
+	}
 	if err := sendPointer(p.device, stamp, look, a); err != nil {
 		return errors.Join(err, h.reset())
 	}
@@ -207,7 +210,7 @@ func sendPointer(p pointerDevice, stamp func() uint32, look lastLook, a domain.A
 	return nil
 }
 
-func (h *hands) keyAction(ctx context.Context, a domain.Action) error {
+func (h *hands) keyAction(ctx context.Context, a domain.Action, validate func() error) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -229,7 +232,7 @@ func (h *hands) keyAction(ctx context.Context, a domain.Action) error {
 			return errors.Join(err, h.reset())
 		}
 	}
-	k := handKeyboard{conn: h.conn, VirtualKeyboard: h.keyboard}
+	k := handKeyboard{conn: h.conn, VirtualKeyboard: h.keyboard, validate: validate}
 	stamp := func() uint32 { return uint32(time.Since(handsClock).Milliseconds()) }
 	var err error
 	if a.Tool == domain.ToolPressKey {

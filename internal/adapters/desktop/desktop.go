@@ -143,20 +143,21 @@ func newExecutor(c desktopClient, src InputStream, opts Options, vision bool) *e
 }
 
 type executor struct {
-	client        desktopClient
-	guard         *watchGuard
-	log           zerowrap.Logger
-	highlighter   ports.Highlighter
-	linger        time.Duration
-	looker        *outputLooker
-	hands         *hands
-	handMode      string
-	handGranted   bool   // protected by mu
-	grantedWindow uint64 // protected by mu
-	brief         string
-	mu            sync.Mutex
-	kept, closed  bool
-	closeErr      error
+	client         desktopClient
+	guard          *watchGuard
+	log            zerowrap.Logger
+	highlighter    ports.Highlighter
+	linger         time.Duration
+	looker         *outputLooker
+	hands          *hands
+	handMode       string
+	authMu         sync.Mutex
+	prompted       handTarget      // protected by authMu
+	grantedScreens map[string]bool // protected by authMu
+	brief          string
+	mu             sync.Mutex
+	kept, closed   bool
+	closeErr       error
 }
 
 func (x *executor) Brief() string { return x.brief }

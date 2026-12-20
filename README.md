@@ -101,9 +101,14 @@ IDs, app IDs and titles.
 | `finish` | No | End with a one-sentence summary |
 
 **Confirmation.** Closing a window always asks. With `agent.hands = confirm`
-(the default), the first hand action in a window asks for approval; acting in
-another window asks again. `off` disables the hand tools, including inside
-`steps`; `yolo` skips hand approval but still asks before closing a window.
+(the default), the first hand action on a screen asks for approval for that
+screen, naming the focused window, for this command only. Consent is per
+screen because the pointer can reach any window on it. If focus changes while
+the prompt is open, the approval is not kept and the next action asks again.
+Before each injection, the agent checks that the approved screen still has
+focus; keyboard actions also need a focused window. Moving focus to another
+screen asks again. `off` disables the hand tools, including inside `steps`;
+`yolo` skips hand approval but still asks before closing a window.
 Press the command shortcut within `agent.confirm-timeout` to approve in the
 pill, or answer `y` at the terminal with `nefervox agent --desktop`.
 

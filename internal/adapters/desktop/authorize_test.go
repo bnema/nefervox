@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"testing"
+	"testing/synctest"
 
 	"bnema.dev/nefervox/internal/domain"
 	"github.com/stretchr/testify/require"
@@ -17,11 +18,12 @@ func TestDesktopHandPolicy(t *testing.T) {
 			opts := Options{Hands: tt.mode}
 			x := newExecutor(c, nil, opts, false)
 			t.Cleanup(func() { require.NoError(t, x.Close()) })
+			x.looker = &outputLooker{previous: lastLook{output: "DP-1"}}
 			a := domain.Action{Tool: domain.ToolClick}
 			prompt, need := x.Authorize(a)
 			require.Equal(t, tt.ask, need)
 			if need {
-				require.Equal(t, `Let the agent click and type in "foot"?`, prompt)
+				require.Equal(t, `Let the agent click and type on screen DP-1 (focused: "foot")?`, prompt)
 			}
 			x.Granted(a)
 			text := domain.Action{Tool: domain.ToolTypeText, Text: "hello"}
@@ -31,11 +33,13 @@ func TestDesktopHandPolicy(t *testing.T) {
 				m.Windows[0].Activated = false
 				m.Windows[1].Activated = true
 				m.Windows[1].AppID = "\n"
+				m.Windows[1].Outputs = []string{"DP-2"}
 			})
+			x.looker.previous.output = "DP-2"
 			prompt, need = x.Authorize(text)
 			require.Equal(t, tt.ask, need)
 			if need {
-				require.Equal(t, `Let the agent click and type in "window 2"?`, prompt)
+				require.Equal(t, `Let the agent click and type on screen DP-2 (focused: "window 2")?`, prompt)
 			}
 			_, need = x.Authorize(domain.Action{Tool: domain.ToolCloseWindow})
 			require.False(t, need)
@@ -62,6 +66,97 @@ func TestDesktopHandPolicy(t *testing.T) {
 				require.ErrorIs(t, err, domain.ErrActionFailed)
 				require.ErrorContains(t, err, "hands are disabled")
 			}
+		})
+	}
+}
+
+func TestHandTargetChanges(t *testing.T) {
+	for _, tt := range []struct {
+		name                     string
+		beforeApproval, noWindow bool
+	}{
+		{name: "focus changes before approval", beforeApproval: true},
+		{name: "screen changes after approval"},
+		{name: "keyboard needs a focused window", noWindow: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, update := executorClient(t)
+			x := newExecutor(c, nil, Options{Hands: "confirm"}, false)
+			t.Cleanup(func() { require.NoError(t, x.Close()) })
+			x.looker = &outputLooker{previous: lastLook{output: "DP-1"}}
+			a := domain.Action{Tool: domain.ToolTypeText, Text: "hello"}
+			_, need := x.Authorize(a)
+			require.True(t, need)
+			if !tt.beforeApproval {
+				x.Granted(a)
+			}
+			require.NoError(t, x.guard.begin(true))
+			update(func(m *model) {
+				m.Windows[0].Activated = false
+				if !tt.noWindow {
+					m.Windows[1].Activated = true
+				}
+				if !tt.beforeApproval && !tt.noWindow {
+					m.Windows[1].Outputs = []string{"DP-2"}
+				}
+			})
+			x.guard.settleHand()
+			if tt.beforeApproval {
+				x.Granted(a)
+			}
+			err := x.checkHand("DP-1", true)
+			require.ErrorIs(t, err, domain.ErrActionFailed)
+			if tt.noWindow {
+				require.ErrorContains(t, err, "no focused window")
+				return
+			}
+			if !tt.beforeApproval {
+				x.looker.previous.output = "DP-2"
+			}
+			_, need = x.Authorize(a)
+			require.True(t, need)
+		})
+	}
+}
+
+func TestHandRunRevalidates(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*model)
+		look   string
+		want   string
+	}{
+		{name: "focus moves to another screen", change: func(m *model) {
+			m.Windows[0].Activated, m.Windows[1].Activated = false, true
+			m.Windows[1].Outputs = []string{"DP-2"}
+		}, look: "DP-1", want: "call look first"},
+		{name: "look on an unapproved screen", change: func(m *model) {
+			m.Windows[0].Activated, m.Windows[1].Activated = false, true
+			m.Windows[1].Outputs = []string{"DP-2"}
+		}, look: "DP-2", want: "not confirmed"},
+		{name: "no focused window for keys", change: func(m *model) { m.Windows[0].Activated = false }, look: "DP-1", want: "no focused window"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, update := executorClient(t)
+				x := newExecutor(c, nil, Options{Hands: "confirm"}, false)
+				defer func() { require.NoError(t, x.Close()) }()
+				// No display: an injection that passed validation could not connect anywhere.
+				x.hands = &hands{}
+				x.looker = &outputLooker{previous: lastLook{output: "DP-1", imageW: 100, imageH: 50}}
+				a := domain.Action{Tool: domain.ToolTypeText, Text: "hello"}
+				_, need := x.Authorize(a)
+				require.True(t, need)
+				x.Granted(a)
+				// A previous hand gesture may move focus during its settle window.
+				require.NoError(t, x.guard.begin(true))
+				update(tt.change)
+				x.guard.settleHand()
+				x.looker.previous.output = tt.look
+				_, err := x.Run(t.Context(), a)
+				require.ErrorIs(t, err, domain.ErrActionFailed)
+				require.ErrorContains(t, err, tt.want)
+			})
 		})
 	}
 }

@@ -281,7 +281,9 @@ func TestDesktopPointer(t *testing.T) {
 	d := newDesktop(t, ctx)
 	_, err := d.c.Do(ctx, "move-window-to-workspace 1", control.TargetWindow(d.b), control.Wait(control.Settled))
 	require.NoError(t, err)
-	x, err := d.executors(t).Open(ctx, true)
+	ex := d.executors(t)
+	ex.Opts.Hands = "yolo"
+	x, err := ex.Open(ctx, true)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, x.Close()) })
 	res, err := x.Run(ctx, domain.Action{Tool: domain.ToolLook})
@@ -303,6 +305,7 @@ func TestDesktopKeyboard(t *testing.T) {
 	// Use a predictable shell without startup scripts or disk history.
 	d := newDesktopWithCommand(t, ctx, "foot env ENV=/dev/null HISTFILE=/dev/null /bin/sh")
 	ex := d.executors(t)
+	ex.Opts.Hands = "yolo"
 	title := watchTitle(t, ctx, d.display, "nvx-typed")
 	x, err := ex.Open(ctx, true)
 	require.NoError(t, err)
@@ -358,8 +361,8 @@ func TestDesktopAgentHands(t *testing.T) {
 	ex.Opts.Hands = "confirm"
 	chat := aimocks.NewMockChat(t)
 	confirm := portsmocks.NewMockConfirmer(t)
-	const prompt = `Let the agent click and type in "foot"?`
-	confirm.EXPECT().Confirm(mock.Anything, prompt).Return(true, nil).Twice()
+	prompt := fmt.Sprintf(`Let the agent click and type on screen %s (focused: "foot")?`, d.state(t, ctx).Output)
+	confirm.EXPECT().Confirm(mock.Anything, prompt).Return(true, nil).Once()
 	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
 		for _, msg := range r.Messages {
 			for _, part := range msg.Parts {
@@ -400,7 +403,7 @@ func TestDesktopAgentSteps(t *testing.T) {
 	title := watchTitle(t, ctx, d.display, "nvx-steps")
 	chat := aimocks.NewMockChat(t)
 	confirm := portsmocks.NewMockConfirmer(t)
-	confirm.EXPECT().Confirm(mock.Anything, `Let the agent click and type in "foot"?`).Return(true, nil).Once()
+	confirm.EXPECT().Confirm(mock.Anything, fmt.Sprintf(`Let the agent click and type on screen %s (focused: "foot")?`, d.state(t, ctx).Output)).Return(true, nil).Once()
 	first := chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
 		for _, msg := range r.Messages {
 			for _, part := range msg.Parts {
