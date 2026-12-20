@@ -259,7 +259,7 @@ func (x *executor) handAction(ctx context.Context, a domain.Action) (domain.Tool
 	if err := validate(); err != nil {
 		return domain.ToolResult{}, err
 	}
-	if err := x.guard.beginGesture(true, !pointer, a.Tool == domain.ToolClick); err != nil {
+	if err := x.guard.beginGesture(true, !pointer); err != nil {
 		return domain.ToolResult{}, err
 	}
 	var err error
@@ -268,7 +268,7 @@ func (x *executor) handAction(ctx context.Context, a domain.Action) (domain.Tool
 	} else {
 		err = x.hands.keyAction(ctx, a, validate)
 	}
-	x.guard.settleHand(a.Tool == domain.ToolClick && err == nil)
+	x.guard.settleHand()
 	if loss := x.guard.LossErr(); loss != nil {
 		return domain.ToolResult{}, loss
 	}

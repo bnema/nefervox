@@ -531,12 +531,14 @@ exec "$NEFERVOX_TEST_NEFERWL" "$@"
 	require.Equal(t, d.a, d.state(t, ctx).FocusedID())
 	// Move without clicking so click-to-focus cannot make this check pass.
 	for _, point := range []struct {
-		x  int
-		id uint64
-	}{{256, d.a}, {768, d.b}, {256, d.a}} {
-		_, err := d.c.PointerMove(ctx, point.x, 320)
+		x    int
+		mark string
+		id   uint64
+	}{{256, "a", d.a}, {768, "b", d.b}, {256, "a", d.a}} {
+		rep, err := d.c.PointerMove(ctx, point.x, 320,
+			control.WithUntil(control.FocusedMark(point.mark)), control.Timeout(time.Second))
 		require.NoError(t, err)
-		require.Eventually(t, func() bool { return d.state(t, ctx).FocusedID() == point.id }, time.Second, 10*time.Millisecond)
+		require.Equal(t, point.id, rep.State.FocusedID())
 	}
 	sub, err := unixsock.Subscribe(ctx, d.s.ID, control.WithRuntimeDir(d.s.RuntimeDir))
 	require.NoError(t, err)

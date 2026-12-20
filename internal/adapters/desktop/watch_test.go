@@ -92,7 +92,7 @@ func TestWatchFocus(t *testing.T) {
 				if tt.gesture {
 					requireWatchLoss(t, g, nil)
 					if tt.hand {
-						g.settleHand(false)
+						g.settleHand()
 					} else {
 						g.settle(tt.settle)
 					}
@@ -115,7 +115,12 @@ func TestWatchInput(t *testing.T) {
 	plain := control.Event{Kind: control.EventInput}
 	window := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)) }
 	handInFlight := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)) }
-	handSettled := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)); g.settleHand(false) }
+	handSettled := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)); g.settleHand() }
+	keyboardSettled := func(t *testing.T, g *watchGuard) {
+		g.recordLook(focusOf(g.view.Snapshot()))
+		require.NoError(t, g.beginGesture(true, true))
+		g.settleHand()
+	}
 	paused := func(t *testing.T, g *watchGuard) { window(t, g); g.pause() }
 	resumed := func(t *testing.T, g *watchGuard) { window(t, g); g.pause(); g.resume() }
 	for _, tt := range []struct {
@@ -144,6 +149,8 @@ func TestWatchInput(t *testing.T) {
 		// An older server: plain input during a hand gesture is ours.
 		{name: "legacy: plain during hand", prepare: handInFlight, event: plain},
 		{name: "legacy: plain after hand settles", prepare: handSettled, event: plain, quiet: handSettle},
+		{name: "legacy: delayed keyboard input", prepare: keyboardSettled, event: plain, quiet: handSettle},
+		{name: "tagged: plain after keyboard", tagged: true, prepare: keyboardSettled, event: plain, trips: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -316,7 +323,7 @@ func TestHandFocusSettleWindow(t *testing.T) {
 				g := startWatchGuard(view, nil, false, zerowrap.Logger{})
 				defer func() { require.NoError(t, g.close()) }()
 				require.NoError(t, g.begin(true))
-				g.settleHand(false)
+				g.settleHand()
 				if tt.windowGesture {
 					require.NoError(t, g.begin(false))
 					g.settle(1)
@@ -476,7 +483,7 @@ func TestHandFocusBounce(t *testing.T) {
 			}
 		}
 		bounce()
-		g.settleHand(false)
+		g.settleHand()
 		time.Sleep(handSettle / 2)
 		bounce()
 		time.Sleep(handSettle / 2)

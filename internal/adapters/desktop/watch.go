@@ -44,15 +44,15 @@ type watchGuard struct {
 	closeOnce sync.Once
 	closeErr  error
 
-	mu                                  sync.Mutex
-	err                                 error
-	closing                             bool
-	focus                               focusState
-	armed, inFlight, hand, paused       bool
-	quiet                               time.Time
-	handSettleUntil                     time.Time
-	keyboard                            bool
-	gestureStart, lookFocus, clickFocus focusState
+	mu                                 sync.Mutex
+	err                                error
+	closing                            bool
+	focus                              focusState
+	armed, inFlight, hand, paused      bool
+	quiet                              time.Time
+	inputSettleUntil, focusSettleUntil time.Time
+	keyboard                           bool
+	lookFocus                          focusState
 	// tagged means the server marks virtual input, so plain input is physical.
 	tagged bool
 }
@@ -140,7 +140,7 @@ func (g *watchGuard) inputLocked(virtual bool) {
 	switch {
 	case !g.armed || g.paused || now.Before(g.quiet):
 	case g.tagged && virtual:
-	case !g.tagged && (g.inFlight && g.hand || now.Before(g.handSettleUntil)):
+	case !g.tagged && (g.inFlight && g.hand || now.Before(g.inputSettleUntil)):
 	default:
 		g.tripLocked(domain.ErrUserTakeover, focusedID(g.view.Snapshot()))
 	}
@@ -156,11 +156,10 @@ func (g *watchGuard) checkFocusLocked(current focusState) {
 	default:
 		switch {
 		case current == g.focus:
-		case !g.keyboard && (g.inFlight && g.hand || time.Now().Before(g.handSettleUntil)):
+		case !g.keyboard && (g.inFlight && g.hand || time.Now().Before(g.focusSettleUntil)):
 			// Foreign toplevels do not expose hit-test geometry. Follow the
 			// observed focus, including bounces; tagged physical input still trips.
 			g.focus = current
-			g.clickFocus = focusState{}
 		case !g.inFlight || g.keyboard:
 			g.tripLocked(domain.ErrFocusChanged, current.id)
 		}
@@ -204,9 +203,9 @@ func (g *watchGuard) checkedSnapshot() (model, error) {
 	return m, g.err
 }
 
-func (g *watchGuard) begin(hand bool) error { return g.beginGesture(hand, false, false) }
+func (g *watchGuard) begin(hand bool) error { return g.beginGesture(hand, false) }
 
-func (g *watchGuard) beginGesture(hand, keyboard, click bool) error {
+func (g *watchGuard) beginGesture(hand, keyboard bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	current := focusOf(g.view.Snapshot())
@@ -217,14 +216,11 @@ func (g *watchGuard) beginGesture(hand, keyboard, click bool) error {
 	if g.closing {
 		return context.Canceled
 	}
-	if keyboard && (current.id == 0 || current != g.lookFocus && current != g.clickFocus) {
+	if keyboard && (current.id == 0 || current != g.lookFocus) {
 		return domain.ErrKeyboardTargetUnverified
 	}
-	if click {
-		g.clickFocus = focusState{}
-	}
-	g.keyboard, g.gestureStart = keyboard, current
-	g.handSettleUntil = time.Time{}
+	g.keyboard = keyboard
+	g.focusSettleUntil = time.Time{}
 	g.armed, g.inFlight, g.hand = true, true, hand
 	return nil
 }
@@ -236,32 +232,27 @@ func (g *watchGuard) settle(focus uint64) {
 	defer g.mu.Unlock()
 	current := focusOf(g.view.Snapshot())
 	g.inFlight, g.focus = false, focusState{focus, current.seq}
-	g.handSettleUntil = time.Time{}
+	g.focusSettleUntil = time.Time{}
 	g.checkFocusLocked(current)
 }
 
-func (g *watchGuard) settleHand(verifyClick bool) {
+func (g *watchGuard) settleHand() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	current := focusOf(g.view.Snapshot())
 	g.checkFocusLocked(current)
 	g.inFlight = false
-	if g.keyboard {
-		g.keyboard = false
-		return
+	g.inputSettleUntil = time.Now().Add(handSettle)
+	if !g.keyboard {
+		g.focusSettleUntil = g.inputSettleUntil
 	}
-	// A transition first observed after completion cannot be attributed
-	// to our click. It is tolerated, but revokes click verification.
-	if verifyClick && g.err == nil && current.id != 0 && current.seq-g.gestureStart.seq == 1 {
-		g.clickFocus = current
-	}
-	g.handSettleUntil = time.Now().Add(handSettle)
+	g.keyboard = false
 }
 
 func (g *watchGuard) recordLook(before focusState) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.lookFocus, g.clickFocus = focusState{}, focusState{}
+	g.lookFocus = focusState{}
 	if before == focusOf(g.view.Snapshot()) {
 		g.lookFocus = before
 	}

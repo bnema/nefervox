@@ -27,7 +27,7 @@ var (
 	ErrUserTakeover             = errors.New("stopped: you took over")
 	ErrDesktopLocked            = errors.New("stopped: the desktop is locked")
 	ErrStaleTarget              = errors.New("stopped: the target window changed")
-	ErrKeyboardTargetUnverified = errors.New("focus moved to another window since your last look; look again")
+	ErrKeyboardTargetUnverified = errors.New("focus moved since your last look; look again")
 	ErrFocusChanged             = errors.New("stopped: focus changed unexpectedly")
 	ErrDeclined                 = errors.New("not confirmed")
 )
@@ -66,11 +66,11 @@ func desktopSystem(hands HandMode) func(vision bool) string {
 			if hands != HandsOff {
 				parts = append(parts,
 					"To act inside a window: look, then click, scroll, type_text or press_key with coordinates from the latest image.",
-					"Look again after actions that change the screen.")
+					"After a click that changes focus, look again before typing. Look again after actions that change the screen.")
 				if hands == HandsConfirm {
 					parts = append(parts, "The user confirms before your first click or keystroke on a screen.")
 				}
-				parts = append(parts, "Use steps to chain predictable actions (for example focus, click a field, type, press return) in one call.")
+				parts = append(parts, "Use steps to chain predictable actions (for example click a field in the already focused window, type, press return) in one call.")
 			} else {
 				parts = append(parts, "Use steps to chain predictable actions (for example focus a window, then toggle fullscreen) in one call.")
 			}

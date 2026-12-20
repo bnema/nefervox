@@ -102,7 +102,7 @@ func TestHandTargetChanges(t *testing.T) {
 					m.Windows[1].Outputs = []string{"DP-2"}
 				}
 			})
-			x.guard.settleHand(false)
+			x.guard.settleHand()
 			if tt.beforeApproval {
 				x.Granted(a)
 			}
@@ -159,7 +159,7 @@ func TestHandRunRevalidates(t *testing.T) {
 				// A previous hand gesture may move focus during its settle window.
 				require.NoError(t, x.guard.begin(true))
 				update(tt.change)
-				x.guard.settleHand(false)
+				x.guard.settleHand()
 				x.looker.previous.output = tt.look
 				_, err := x.Run(t.Context(), a)
 				require.ErrorIs(t, err, domain.ErrActionFailed)
@@ -191,16 +191,19 @@ func TestUnresolvedFocusedOutput(t *testing.T) {
 
 func TestKeyboardTargetPinning(t *testing.T) {
 	for _, tt := range []struct {
-		name         string
-		click        []uint64
-		late, during uint64
-		want         error
+		name          string
+		click         []uint64
+		late, during  uint64
+		afterKeyboard bool
+		want          error
 	}{
 		{name: "after look"},
-		{name: "one click transition", click: []uint64{2}},
+		{name: "one click transition", click: []uint64{2}, want: domain.ErrKeyboardTargetUnverified},
+		{name: "click returns to look window", click: []uint64{2, 1}, want: domain.ErrKeyboardTargetUnverified},
 		{name: "steal during click grace", click: []uint64{}, late: 2, want: domain.ErrKeyboardTargetUnverified},
 		{name: "click bounce", click: []uint64{2, 1, 2}, want: domain.ErrKeyboardTargetUnverified},
 		{name: "steal during typing", during: 2},
+		{name: "focus not forgiven during keyboard input grace", during: 2, afterKeyboard: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -216,18 +219,25 @@ func TestKeyboardTargetPinning(t *testing.T) {
 					})
 				}
 				if tt.click != nil {
-					require.NoError(t, x.guard.beginGesture(true, false, true))
+					require.NoError(t, x.guard.begin(true))
 					for _, id := range tt.click {
 						set(id)
 					}
-					x.guard.settleHand(true)
+					x.guard.settleHand()
 				}
 				if tt.late != 0 {
 					set(tt.late)
 				}
-				err := x.guard.beginGesture(true, true, false)
+				err := x.guard.beginGesture(true, true)
 				require.ErrorIs(t, err, tt.want)
 				require.NoError(t, x.LossErr())
+				if tt.want != nil {
+					x.guard.recordLook(focusOf(c.Snapshot()))
+					require.NoError(t, x.guard.beginGesture(true, true))
+				}
+				if tt.afterKeyboard {
+					x.guard.settleHand()
+				}
 				if tt.during != 0 {
 					set(tt.during)
 					requireWatchLoss(t, x.guard, domain.ErrFocusChanged)
