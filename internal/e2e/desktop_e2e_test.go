@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -245,8 +247,43 @@ func TestDesktopStandardProtocols(t *testing.T) {
 	}
 }
 
+// A separate virtual pointer client on the session display stands in for the
+// user's mouse: NeferWL reports Wayland virtual devices as user input, while
+// it excludes control-socket injection. The window gesture arms the guard
+// without a quiet period, so no real-time wait is needed.
 func TestDesktopTakeover(t *testing.T) {
-	t.Skip("NeferWL intentionally excludes control-injected keys from input events; no isolated virtual keyboard driver in this test")
+	ctx := testContext(t)
+	d := newDesktop(t, ctx)
+	bin := requireTools(t)
+	x, err := d.executors(t).Open(ctx, false)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, x.Close()) })
+	a, _ := briefWindows(t, x.Brief())
+	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolToggleFullscreen, Window: a})
+	require.NoError(t, err)
+	select {
+	case <-x.Lost():
+		t.Fatalf("guard tripped before input: %v", x.LossErr())
+	default:
+	}
+	// Explicit environment: the client reaches only the isolated session.
+	cmd := exec.CommandContext(ctx, bin, "pointer", "abs", "0.25", "0.5")
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"XDG_RUNTIME_DIR=" + d.s.RuntimeDir,
+		"WAYLAND_DISPLAY=" + filepath.Base(d.display),
+	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "pointer client: %s", out)
+	select {
+	case <-x.Lost():
+	case <-ctx.Done():
+		t.Fatal("no takeover after user input")
+	}
+	require.ErrorIs(t, x.LossErr(), domain.ErrUserTakeover)
+	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolToggleFullscreen, Window: a})
+	require.ErrorIs(t, err, domain.ErrUserTakeover)
+	require.True(t, window(t, d.state(t, ctx), d.a).Fullscreen, "the action after takeover did not run")
 }
 
 func TestDesktopAgentConfirm(t *testing.T) {
