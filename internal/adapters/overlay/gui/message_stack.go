@@ -21,12 +21,13 @@ type messageStack struct {
 }
 
 type stackEntry struct {
-	message bubbleMessage
-	id      uint64
-	fadeAt  time.Time
-	from    float64
-	target  int
-	slideAt time.Time
+	message     bubbleMessage
+	id          uint64
+	fadeAt      time.Time
+	from        float64
+	target      int
+	slideAt     time.Time
+	copiedUntil time.Time
 }
 
 func (e stackEntry) slot(now time.Time) float64 {

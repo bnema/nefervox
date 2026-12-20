@@ -85,12 +85,13 @@ const (
 )
 
 type bubbleMessage struct {
+	full string
 	text string
 	kind bubbleKind
 }
 
 func messageFor(v domain.View) bubbleMessage {
-	msg := bubbleMessage{text: bubbleText(v.Message)}
+	msg := bubbleMessage{text: bubbleText(v.Message), full: v.Message}
 	switch v.Phase {
 	case domain.PhaseError:
 		msg.kind = bubbleError

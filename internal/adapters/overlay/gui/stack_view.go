@@ -58,7 +58,7 @@ func (l *stackLayout) view(f *nefergui.Frame, m *model, now time.Time, scale flo
 		col.Text(e.message.text, nefergui.Inline(fmt.Sprintf(cssMessage, alpha)))
 		row := col.Row(nefergui.Inline("justify-content:flex-end;height:20px"))
 		pixelSize := int(math.Ceil(iconSize * max(1, scale)))
-		row.Image(l.icons.get(iconCopy, pixelSize, color.NRGBA{R: 255, G: 255, B: 255, A: 255}), nefergui.Inline(fmt.Sprintf("width:16px;height:16px;opacity:%.2f", alpha)))
+		row.Image(l.icons.get(e.icon(now), pixelSize, color.NRGBA{R: 255, G: 255, B: 255, A: 255}), nefergui.Key(copyKey(e.id)), nefergui.Inline(fmt.Sprintf("width:16px;height:16px;opacity:%.2f", alpha)))
 		x0, y0 := max(0, int32(x)), max(0, int32(y))
 		x1, y1 := min(int32(w), int32(x)+box.w), min(int32(h), int32(y)+box.h)
 		if x1 > x0 && y1 > y0 {

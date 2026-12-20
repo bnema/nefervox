@@ -67,7 +67,7 @@ func TestModelBubbleMessage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newModel(false)
 			m.set(domain.View{Phase: tc.phase, Message: longSummary}, time.Now())
-			assert.Equal(t, bubbleMessage{text: longSummary, kind: tc.kind}, m.message)
+			assert.Equal(t, bubbleMessage{text: longSummary, full: longSummary, kind: tc.kind}, m.message)
 			m.set(domain.View{Phase: tc.phase, Message: " \n "}, time.Now())
 			assert.Empty(t, m.message.text)
 		})

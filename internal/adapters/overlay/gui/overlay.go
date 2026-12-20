@@ -221,6 +221,7 @@ type connHost struct {
 	conn   *neferclient.Conn
 	router *gui.Router
 	m      *model
+	log    zerowrap.Logger
 }
 
 func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
@@ -228,13 +229,28 @@ func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 	if err != nil {
 		return nil, err
 	}
+	var s *gui.Surface[model]
 	cfgGUI := gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}, InputRegion: true,
 		OnPointer: func(ev *neferclient.PointerEvent) bool {
-			h.m.stack.hover(ev.Kind != neferclient.PointerLeave, time.Now())
+			now := time.Now()
+			h.m.stack.hover(ev.Kind != neferclient.PointerLeave, now)
+			// The seat records BTN_LEFT's press serial before dispatching here.
+			// Copy synchronously on the owner goroutine using that serial.
+			const buttonLeft = 0x110
+			if r := s.Renderer(); r != nil && ev.Kind == neferclient.PointerButton && ev.Button == buttonLeft && ev.Pressed {
+				for _, e := range h.m.stack.entries {
+					if r.HitWithin(ev.X, ev.Y, copyKey(e.id)) {
+						if h.m.stack.copy(e.id, h.conn.Seat(), now, h.log) {
+							s.Invalidate()
+						}
+						break
+					}
+				}
+			}
 			return true
 		},
 	}
-	s := gui.NewSurface(h.conn, surf, cfgGUI, h.m, func(f *nefergui.Frame, m *model) {
+	s = gui.NewSurface(h.conn, surf, cfgGUI, h.m, func(f *nefergui.Frame, m *model) {
 		_, _, scale := surf.Size()
 		m.layout.view(f, m, time.Now(), scale)
 	})
@@ -346,6 +362,14 @@ func (b *bubble) nextFrame(now time.Time) time.Duration {
 		if now.Sub(e.slideAt) < bubbleIn+tick {
 			return tick
 		}
+		if d := e.copiedUntil.Sub(now); !e.copiedUntil.IsZero() {
+			if d <= 0 {
+				return time.Nanosecond
+			}
+			if wait == 0 || d < wait {
+				wait = d
+			}
+		}
 		if b.m.stack.paused.IsZero() {
 			d := e.fadeAt.Sub(now)
 			if d <= 0 {
@@ -420,7 +444,7 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 	w := &owner{id: s.ID()}
 	router := gui.NewRouter(w)
 	router.Add(s)
-	b.host, b.w = &connHost{conn: conn, router: router, m: m}, w
+	b.host, b.w = &connHost{conn: conn, router: router, m: m, log: opts.Log}, w
 
 	frame := time.NewTimer(time.Hour)
 	frame.Stop()
@@ -454,6 +478,11 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 				b.s.Invalidate()
 			}
 		case now := <-frameC:
+			for i := range m.stack.entries {
+				if !now.Before(m.stack.entries[i].copiedUntil) {
+					m.stack.entries[i].copiedUntil = time.Time{}
+				}
+			}
 			if m.animate(now) {
 				s.Invalidate()
 			}
