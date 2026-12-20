@@ -149,6 +149,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools,
 		History: domain.RenderSessionContext(prior, 6000),
 	})
+	listedSessions := make(map[string]bool)
 	var finished bool
 	declinedTurn := -1 // the turn in which the user declined, -1 if none
 	var summary, title string
@@ -189,6 +190,18 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			action, err := tools.Parse(call)
 			if err != nil {
 				return toolError(domain.ErrBadToolCall)
+			}
+			if action.Tool == domain.ToolRecentSessions || action.Tool == domain.ToolReadSession {
+				if mode != domain.ModeDesktop {
+					return toolError(domain.ErrBadToolCall)
+				}
+				text, err := a.sessionTool(action, listedSessions)
+				if err != nil {
+					return toolError(err)
+				}
+				toolErrors = 0
+				res.Text = text
+				return res
 			}
 			if action.Tool == domain.ToolLaunch {
 				catalog, ok := ws.(ports.LaunchExecutor)

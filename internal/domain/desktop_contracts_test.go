@@ -71,7 +71,7 @@ func TestDesktopContractParsing(t *testing.T) {
 	}
 }
 
-func TestDeferredDesktopToolSpecs(t *testing.T) {
+func TestDesktopSessionToolSpecs(t *testing.T) {
 	for _, spec := range []ToolSpec{recentSessionsSpec, readSessionSpec} {
 		t.Run(string(spec.Name), func(t *testing.T) {
 			var schema struct {
@@ -81,11 +81,20 @@ func TestDeferredDesktopToolSpecs(t *testing.T) {
 			if err := json.Unmarshal(spec.Schema, &schema); err != nil || schema.Type != "object" || schema.AdditionalProperties == nil || *schema.AdditionalProperties {
 				t.Fatalf("invalid tool schema: %s (%v)", spec.Schema, err)
 			}
-			for _, vision := range []bool{false, true} {
-				for _, offered := range DesktopTools().Specs(vision) {
-					if offered.Name == spec.Name {
-						t.Fatalf("%s advertised with vision=%t", spec.Name, vision)
+			for _, hands := range []HandMode{HandsOff, HandsConfirm, HandsYolo} {
+				for _, vision := range []bool{false, true} {
+					found := false
+					for _, offered := range DesktopToolsFor(hands).Specs(vision) {
+						found = found || offered.Name == spec.Name
 					}
+					if !found {
+						t.Fatalf("%s not advertised with hands=%v vision=%t", spec.Name, hands, vision)
+					}
+				}
+			}
+			for _, offered := range EditorTools().Specs(true) {
+				if offered.Name == spec.Name {
+					t.Fatalf("%s advertised in Headless", spec.Name)
 				}
 			}
 		})
