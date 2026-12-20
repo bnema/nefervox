@@ -44,6 +44,9 @@ func (m *model) set(v domain.View, now time.Time) {
 		m.stack.resolve(now)
 	}
 	msg := messageFor(v)
+	if m.message.kind == bubbleReport && msg != m.message {
+		m.stack.dismissReport(m.stack.reportID(), now)
+	}
 	if msg.text != "" && (v.Phase != m.v.Phase || msg != m.message) {
 		m.stack.add(msg, now)
 	}
@@ -76,6 +79,7 @@ const (
 	bubbleInfo bubbleKind = iota
 	bubbleError
 	bubbleConfirm
+	bubbleReport
 	bubbleBorder = 2
 )
 
@@ -99,6 +103,10 @@ func (msg bubbleMessage) title() string {
 func messageFor(v domain.View) bubbleMessage {
 	msg := bubbleMessage{text: bubbleText(v.Message), full: v.Message}
 	switch v.Phase {
+	case domain.PhaseDone:
+		if v.Report {
+			msg.kind, msg.text = bubbleReport, v.Message
+		}
 	case domain.PhaseError:
 		msg.kind = bubbleError
 		// Provider and system errors have no length bound. Limit the displayed
@@ -125,6 +133,8 @@ func (k bubbleKind) String() string {
 		return "error"
 	case bubbleConfirm:
 		return "confirm"
+	case bubbleReport:
+		return "report"
 	default:
 		return "info"
 	}

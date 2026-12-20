@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"bnema.dev/neferclient"
@@ -50,12 +51,13 @@ type Options struct {
 
 // Overlay implements ports.Overlay. Show never blocks.
 type Overlay struct {
-	views  chan domain.View
-	drain  chan struct{}
-	cancel context.CancelFunc
-	done   chan struct{}
-	err    error
-	once   sync.Once
+	views     chan domain.View
+	drain     chan struct{}
+	cancel    context.CancelFunc
+	done      chan struct{}
+	err       error
+	once      sync.Once
+	reporting atomic.Bool
 }
 
 var _ ports.Overlay = (*Overlay)(nil)
@@ -67,7 +69,7 @@ func Start(opts Options) *Overlay {
 	o := &Overlay{views: make(chan domain.View, 8), cancel: cancel, drain: make(chan struct{}, 1), done: make(chan struct{})}
 	go func() {
 		defer close(o.done)
-		o.err = run(ctx, opts, o.views, o.drain)
+		o.err = run(ctx, opts, o.views, o.drain, &o.reporting)
 	}()
 	return o
 }
@@ -96,8 +98,8 @@ func (o *Overlay) Drain() <-chan struct{} {
 	return o.done
 }
 
-// Reporting is false until the overlay supports persistent reports.
-func (o *Overlay) Reporting() bool { return false }
+// Reporting reports whether a persistent report is shown.
+func (o *Overlay) Reporting() bool { return o.reporting.Load() }
 
 // Close hides the overlay and waits for it to go away. A broken overlay
 // never fails the dictation: its error is kept for Err.
@@ -223,6 +225,11 @@ type connHost struct {
 	log    zerowrap.Logger
 }
 
+func dismissReportAt(stack *messageStack, r *nefergui.Renderer, x, y float64, now time.Time) bool {
+	id := stack.reportID()
+	return id != 0 && r.HitWithin(x, y, closeKey(id)) && stack.dismissReport(id, now)
+}
+
 func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 	surf, err := h.conn.NewLayerSurface(cfg)
 	if err != nil {
@@ -232,11 +239,16 @@ func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 	cfgGUI := gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}, InputRegion: true,
 		OnPointer: func(ev *neferclient.PointerEvent) bool {
 			now := time.Now()
-			h.m.stack.hover(ev.Kind != neferclient.PointerLeave, now)
+			if h.m.stack.reportID() == 0 {
+				h.m.stack.hover(ev.Kind != neferclient.PointerLeave, now)
+			}
 			// The seat records BTN_LEFT's press serial before dispatching here.
 			// Copy synchronously on the owner goroutine using that serial.
 			const buttonLeft = 0x110
 			if r := s.Renderer(); r != nil && ev.Kind == neferclient.PointerButton && ev.Button == buttonLeft && ev.Pressed {
+				if dismissReportAt(&h.m.stack, r, ev.X, ev.Y, now) {
+					return true
+				}
 				for _, e := range h.m.stack.entries {
 					if r.HitWithin(ev.X, ev.Y, copyKey(e.id)) {
 						if h.m.stack.copy(e.id, h.conn.Seat(), now, h.log) {
@@ -246,7 +258,7 @@ func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 					}
 				}
 			}
-			return true
+			return h.m.stack.reportID() == 0 // Let the renderer handle report scrolling.
 		},
 	}
 	s = gui.NewSurface(h.conn, surf, cfgGUI, h.m, func(f *nefergui.Frame, m *model) {
@@ -279,6 +291,30 @@ type bubble struct {
 	s             BubbleSurface
 	width, height int32
 	estimated     bool
+	reportBox     bubbleBox
+}
+
+func reportCaps(outputs []neferclient.Output) (w, maxH int32) {
+	var width, height int32
+	for _, o := range outputs {
+		if o.LogicalWidth <= 0 || o.LogicalHeight <= 0 {
+			continue
+		}
+		if width == 0 {
+			width, height = o.LogicalWidth, o.LogicalHeight
+		} else {
+			width, height = min(width, o.LogicalWidth), min(height, o.LogicalHeight)
+		}
+	}
+	if width == 0 {
+		width, height = 1280, 720
+	}
+	return min(720, int32(int64(width)*45/100)), int32(int64(height) * 60 / 100)
+}
+
+func (b *bubble) reporting() bool { return b.s != nil && b.m.stack.reportID() != 0 }
+func (b *bubble) drained(reportDismissed bool) bool {
+	return !b.reporting() && (b.s == nil || reportDismissed)
 }
 
 // sync measures added entries and only replaces the layer when its size changes.
@@ -302,7 +338,9 @@ func (b *bubble) sync(measure *nefergui.Renderer, now time.Time) {
 	for _, e := range stack.entries {
 		box, ok := b.m.layout.boxes[e.id]
 		if !ok {
-			if measure == nil {
+			if e.message.kind == bubbleReport {
+				box = b.reportBox
+			} else if measure == nil {
 				box = estimateCard(e.message)
 			} else {
 				var err error
@@ -421,7 +459,8 @@ func (b *bubble) draw() {
 	}
 }
 
-func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-chan struct{}) (err error) {
+func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-chan struct{}, reporting *atomic.Bool) (err error) {
+	defer reporting.Store(false)
 	conn, err := neferclient.Connect(ctx, opts.Display)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -462,9 +501,16 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 
 	show := func(v domain.View) {
 		now := time.Now()
+		previous := m.stack.reportID()
 		m.set(v, now)
+		if id := m.stack.reportID(); id != 0 && id != previous {
+			w, h := reportCaps(conn.Outputs())
+			b.reportBox = bubbleBox{w, h}
+			m.stack.hover(false, now)
+		}
 		s.Invalidate()
 		b.sync(s.Renderer(), now)
+		reporting.Store(b.reporting())
 		if b.s != nil {
 			b.s.Invalidate()
 		}
@@ -483,12 +529,21 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 			}
 		}
 		frameC := frame.arm(now, wait)
+		reportDismissed := false
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-conn.Wake():
+			hadReport := m.stack.reportID() != 0
 			if err := conn.Dispatch(router); err != nil {
 				return fmt.Errorf("overlay: dispatch: %w", err)
+			}
+			reportDismissed = hadReport && m.stack.reportID() == 0
+			if reportDismissed && !draining {
+				b.sync(s.Renderer(), time.Now())
+				if b.s != nil {
+					b.s.Invalidate()
+				}
 			}
 		case v := <-views:
 			show(v)
@@ -526,7 +581,7 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 		case <-b.wake():
 		case <-b.timer():
 		}
-		if w.closed || (draining && b.s == nil) {
+		if w.closed || (draining && b.drained(reportDismissed)) {
 			return nil
 		}
 		if err := s.Draw(); err != nil {
@@ -539,7 +594,8 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 			}
 		}
 		b.draw()
-		if draining && b.s == nil {
+		reporting.Store(b.reporting())
+		if draining && b.drained(reportDismissed) {
 			return nil
 		}
 	}

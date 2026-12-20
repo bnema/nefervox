@@ -8,13 +8,14 @@ import (
 	"golang.org/x/image/vector"
 )
 
-// Geometry from Lucide's copy and check icons (https://lucide.dev/).
+// Geometry from Lucide's copy, check and x icons (https://lucide.dev/).
 // See THIRD_PARTY_NOTICES for the ISC license.
 type bubbleIcon uint8
 
 const (
 	iconCopy bubbleIcon = iota
 	iconCheck
+	iconClose
 )
 
 type iconPoint struct{ x, y float64 }
@@ -73,9 +74,13 @@ func rasterBubbleIcon(key iconKey) *image.RGBA {
 			r.ClosePath()
 		}
 	}
-	if key.icon == iconCheck {
+	switch key.icon {
+	case iconClose:
+		stroke([]iconPoint{{18, 6}, {6, 18}})
+		stroke([]iconPoint{{6, 6}, {18, 18}})
+	case iconCheck:
 		stroke([]iconPoint{{20, 6}, {9, 17}, {4, 12}})
-	} else {
+	default:
 		// The SVG's radius-2 corners are quarter circles at this scale.
 		front := []iconPoint{{10, 8}, {20, 8}}
 		front = iconArc(front, 20, 10, -math.Pi/2)

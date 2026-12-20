@@ -508,7 +508,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		s.stats.StopToFinal = time.Since(decided)
 		stopWatch()
 		<-watchDone // Hand key presses back to drain before showing the summary.
-		s.Overlay.Show(domain.View{Phase: domain.PhaseDone, Message: res.Summary})
+		s.Overlay.Show(domain.View{Phase: domain.PhaseDone, Message: res.Summary, Report: res.Report})
 		return nil
 	}
 	if err := s.Sink.Insert(pctx, text); err != nil {

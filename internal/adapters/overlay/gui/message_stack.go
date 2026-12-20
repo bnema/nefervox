@@ -72,6 +72,9 @@ func (s *messageStack) add(message bubbleMessage, now time.Time) {
 		s.resolve(now)
 		entry.fadeAt = time.Time{}
 	}
+	if message.kind == bubbleReport {
+		entry.fadeAt = time.Time{}
+	}
 	if len(s.entries) == stackLimit {
 		s.removed(s.entries[stackLimit-1], "capacity")
 		s.entries = s.entries[:stackLimit-1]
@@ -145,4 +148,27 @@ func (s *messageStack) resolve(now time.Time) {
 	clear(s.entries[len(kept):])
 	s.entries = kept
 	s.retarget(now)
+}
+
+func (s *messageStack) reportID() uint64 {
+	for _, e := range s.entries {
+		if e.message.kind == bubbleReport {
+			return e.id
+		}
+	}
+	return 0
+}
+
+func (s *messageStack) dismissReport(id uint64, now time.Time) bool {
+	for i, e := range s.entries {
+		if e.id == id && e.message.kind == bubbleReport {
+			s.removed(e, "dismissed")
+			copy(s.entries[i:], s.entries[i+1:])
+			s.entries[len(s.entries)-1] = stackEntry{}
+			s.entries = s.entries[:len(s.entries)-1]
+			s.retarget(now)
+			return true
+		}
+	}
+	return false
 }

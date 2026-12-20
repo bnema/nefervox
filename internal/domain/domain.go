@@ -51,6 +51,7 @@ const (
 type View struct {
 	Phase    Phase
 	Message  string
+	Report   bool // PhaseDone displays a persistent command report.
 	Question bool // PhaseConfirm is an agent question, not an action approval.
 	Level    func() float64
 	Started  time.Time
