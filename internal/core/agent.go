@@ -149,7 +149,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools,
 		History: domain.RenderSessionContext(prior, 6000),
 	})
-	listedSessions := make(map[string]bool)
+	sessionAccess := sessionToolAccess{listed: make(map[string]bool), read: make(map[string]bool)}
 	var finished bool
 	declinedTurn := -1 // the turn in which the user declined, -1 if none
 	var summary, title string
@@ -195,7 +195,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				if mode != domain.ModeDesktop {
 					return toolError(domain.ErrBadToolCall)
 				}
-				text, err := a.sessionTool(action, listedSessions)
+				text, err := a.sessionTool(action, &sessionAccess)
 				if err != nil {
 					return toolError(err)
 				}
