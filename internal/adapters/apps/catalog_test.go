@@ -1,0 +1,62 @@
+package apps
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestScan(t *testing.T) {
+	const entry = "[Desktop Entry]\nType=Application\nName=Base\nExec=never-started\n"
+	for _, tc := range []struct {
+		name, filename, upper, lower string
+		terminals                    bool
+		want                         []Entry
+	}{
+		{name: "precedence", upper: entry, lower: strings.Replace(entry, "Base", "Lower", 1), want: []Entry{{ID: "test.desktop", Name: "Base"}}},
+		{name: "hidden masks lower", upper: entry + "Hidden=true\n", lower: entry},
+		{name: "no display", upper: entry + "NoDisplay=true\n"},
+		{name: "requires terminal", upper: entry + "Terminal=true\n", terminals: true},
+		{name: "terminal filtered", upper: entry + "Categories=System;TerminalEmulator;\n"},
+		{name: "terminal allowed", upper: entry + "Categories=System;TerminalEmulator;\n", terminals: true, want: []Entry{{ID: "test.desktop", Name: "Base"}}},
+		{name: "missing TryExec", upper: entry + "TryExec=missing\n"},
+		{name: "nonexecutable TryExec", upper: entry + "TryExec=nonexecutable\n"},
+		{name: "executable TryExec", upper: entry + "TryExec=available\n", want: []Entry{{ID: "test.desktop", Name: "Base"}}},
+		{name: "only show mismatch", upper: entry + "OnlyShowIn=Other;\n"},
+		{name: "only show match", upper: entry + "OnlyShowIn=Second;\n", want: []Entry{{ID: "test.desktop", Name: "Base"}}},
+		{name: "not show match", upper: entry + "NotShowIn=Second;\n"},
+		{name: "not show mismatch", upper: entry + "NotShowIn=Other;\n", want: []Entry{{ID: "test.desktop", Name: "Base"}}},
+		{name: "localized", upper: entry + "Name[fr]=Langue\nName[fr_CA]=Pays\nName[fr_CA@variant]=Variante\n", want: []Entry{{ID: "test.desktop", Name: "Variante"}}},
+		{name: "locale fallback", upper: entry + "Name[fr]=Langue\nName[fr@variant]=Variante\n", want: []Entry{{ID: "test.desktop", Name: "Variante"}}},
+		{name: "sanitize", upper: entry + "Name[fr]=A\\n\x01\u202e" + strings.Repeat("é", 65) + "\n", want: []Entry{{ID: "test.desktop", Name: "A" + strings.Repeat("é", 59)}}},
+		{name: "subdir id", filename: "vendor/test.desktop", upper: entry, want: []Entry{{ID: "vendor-test.desktop", Name: "Base"}}},
+		{name: "DBus only", upper: strings.Replace(entry, "Exec=never-started", "DBusActivatable=true", 1)},
+		{name: "not application", upper: strings.Replace(entry, "Type=Application", "Type=Link", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upper, lower, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "available"), nil, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "nonexecutable"), nil, 0600))
+			filename := tc.filename
+			if filename == "" {
+				filename = "test.desktop"
+			}
+			for _, file := range []struct{ root, data string }{{upper, tc.upper}, {lower, tc.lower}} {
+				if file.data == "" {
+					continue
+				}
+				path := filepath.Join(file.root, "applications", filename)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+				require.NoError(t, os.WriteFile(path, []byte(file.data), 0600))
+			}
+			got := Scan(Options{DataDirs: []string{upper, lower}, Locale: "fr_CA.UTF-8@variant", Desktop: "First:Second", Path: bin, AllowTerminals: tc.terminals})
+			for i := range got {
+				got[i] = Entry{ID: got[i].ID, Name: got[i].Name}
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
