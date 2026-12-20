@@ -2,7 +2,7 @@
 
 Push-to-talk dictation for Wayland. Press a key to talk: a small overlay shows the microphone level. Press it again to stop capture and finish dictation. `anthropic` and `chatgpt` stream audio during capture, even with `live = false`; `openai` uploads it after capture stops.
 
-- Overlay: a click-through layer-shell pill drawn with NeferGUI shows status only. A speech bubble above or below it wraps messages (summaries, errors, confirmation prompts, and other information) and sizes to the text. Errors have a red border; confirmation prompts have an amber border. Exceptionally long errors are capped at 1,000 characters, including an ellipsis. Neither surface takes focus.
+- Overlay: a click-through layer-shell pill shows status only. A stack of up to five speech bubbles above or below it shows summaries, errors, confirmation prompts, and other messages, with the newest nearest the pill. Bubbles size to their text and wrap long lines. Errors have a red border; confirmations have an amber border. Bubbles fade automatically, and hovering over any bubble pauses fading for the whole stack. Click a copy icon to copy the full original message; a check mark briefly confirms success. Exceptionally long errors are capped at 1,000 characters on screen, including the ellipsis. Neither the pill nor the bubbles take keyboard focus.
 - Typing: `zwp_virtual_keyboard_v1` with a keymap built from the transcript, so accents, `'`, `~`, `^` and non-Latin text come out exactly, whatever the keyboard layout or dead keys. Line breaks become spaces.
 - If typing fails, the text goes to the clipboard (`wl-copy`).
 - Audio: `pw-record`, 24 kHz mono, kept in memory.
