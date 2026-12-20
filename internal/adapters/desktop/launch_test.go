@@ -92,7 +92,12 @@ func TestRunLaunch(t *testing.T) {
 					update(func(m *model) { m.Windows[2].Activated = false; m.Windows[0].Activated = true })
 					require.ErrorIs(t, x.guard.check(), domain.ErrFocusChanged)
 				case "no window", "new window without focus":
-					require.Equal(t, "launched Editor; no new window appeared, look again", got.Text)
+					want := "launched Editor; no new window appeared, look again"
+					if tc.name == "new window without focus" {
+						want = "launched Editor; its window opened without focus, look again"
+					}
+					require.Equal(t, want, got.Text)
+					require.False(t, got.IsError)
 					_, err := x.Run(ctx, domain.Action{Tool: domain.ToolTypeText, Text: "hello"})
 					require.ErrorContains(t, err, "call look first")
 					require.ErrorIs(t, x.guard.beginGesture(true, true), domain.ErrKeyboardTargetUnverified)

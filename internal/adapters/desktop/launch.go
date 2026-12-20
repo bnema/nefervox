@@ -69,7 +69,11 @@ func (x *executor) launch(ctx context.Context, id string, before model) (domain.
 		return domain.ToolResult{}, err
 	}
 	if !adopted {
-		return domain.ToolResult{Text: fmt.Sprintf("launched %s; no new window appeared, look again", entry.Name)}, nil
+		status := "no new window appeared"
+		if seen {
+			status = "its window opened without focus"
+		}
+		return domain.ToolResult{Text: fmt.Sprintf("launched %s; %s, look again", entry.Name, status)}, nil
 	}
 	result.Text = fmt.Sprintf("launched %s; %s", entry.Name, result.Text)
 	return result, nil
