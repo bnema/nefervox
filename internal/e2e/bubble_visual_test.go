@@ -84,7 +84,10 @@ func TestBubbleVisual(t *testing.T) {
 func TestReportOwnerDrain(t *testing.T) {
 	for _, dismiss := range []string{"click", "concurrent close"} {
 		t.Run(dismiss, func(t *testing.T) {
-			bin := requireTools(t)
+			bin, err := session.ResolveBin()
+			if err != nil {
+				t.Skipf("neferwl unavailable: %v", err)
+			}
 			isolate(t)
 			ctx := testContext(t)
 			s, err := session.Start(ctx, session.Options{Bin: bin, Size: "1024x640", TTL: time.Minute})
