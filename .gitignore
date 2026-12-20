@@ -1,3 +1,5 @@
 /bin/
 /.worktrees/
 /dist/
+/go.work
+/go.work.sum
