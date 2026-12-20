@@ -60,7 +60,7 @@ func TestConversationToolsAndRetry(t *testing.T) {
 			var request ai.ChatRequest
 			chat.EXPECT().Stream(ctx, mock.Anything).RunAndReturn(func(_ context.Context, req ai.ChatRequest) (<-chan ai.Event, error) {
 				require.Equal(t, "model", req.Model)
-				require.Equal(t, set.System, req.System)
+				require.Equal(t, set.System(tc.vision), req.System)
 				require.Equal(t, 2048, req.MaxTokens)
 				require.Equal(t, []ai.Message{initial}, req.Messages)
 				require.Len(t, req.Tools, tc.count)
@@ -142,10 +142,10 @@ func TestBeginCachesSpecsByToolSetAndVision(t *testing.T) {
 		for _, vision := range []bool{false, true} {
 			req := domain.PlanRequest{Text: "request", Brief: "brief", Vision: vision, Tools: set}
 			first := p.Begin(req).(*conversation)
-			req.Tools.System += " changed"
+			req.Tools.System = func(vision bool) string { return set.System(vision) + " changed" }
 			second := p.Begin(req).(*conversation)
-			require.Equal(t, set.System, first.system)
-			require.Equal(t, req.Tools.System, second.system)
+			require.Equal(t, set.System(vision), first.system)
+			require.Equal(t, set.System(vision)+" changed", second.system)
 			require.Same(t, &first.tools[0], &second.tools[0])
 			require.Len(t, first.tools, len(specs(vision)))
 			for i, spec := range specs(vision) {

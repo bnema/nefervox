@@ -84,7 +84,7 @@ type Action struct {
 // ToolSet defines the tools and policy for one agent mode.
 type ToolSet struct {
 	Name    string
-	System  string
+	System  func(vision bool) string // The prompt for the tools Specs(vision) offers.
 	Limits  AgentLimits
 	Specs   func(vision bool) []ToolSpec // Returns shared, read-only specs.
 	Parse   func(ToolCall) (Action, error)
@@ -101,7 +101,7 @@ const editorSystemPrompt = "You operate an isolated text editor for the user, th
 
 func EditorTools() ToolSet {
 	return ToolSet{
-		Name: "headless", System: editorSystemPrompt, Limits: DefaultAgentLimits,
+		Name: "headless", System: func(bool) string { return editorSystemPrompt }, Limits: DefaultAgentLimits,
 		Specs: Tools, Parse: ParseAction, Confirm: func(Action) bool { return false },
 	}
 }

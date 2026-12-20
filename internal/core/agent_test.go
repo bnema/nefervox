@@ -124,7 +124,7 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 
 func planMatches(text, brief string, vision bool, set domain.ToolSet) any {
 	return mock.MatchedBy(func(r domain.PlanRequest) bool {
-		return r.Text == text && r.Brief == brief && r.Vision == vision && r.Tools.Name == set.Name && r.Tools.System == set.System && r.Tools.Limits == set.Limits
+		return r.Text == text && r.Brief == brief && r.Vision == vision && r.Tools.Name == set.Name && r.Tools.System(vision) == set.System(vision) && r.Tools.Limits == set.Limits
 	})
 }
 

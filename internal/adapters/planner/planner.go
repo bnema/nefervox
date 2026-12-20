@@ -99,7 +99,7 @@ func (p *Planner) cachedTools(set domain.ToolSet, vision bool) []ai.Tool {
 }
 
 func (p *Planner) Begin(req domain.PlanRequest) ports.PlanConversation {
-	return &conversation{log: p.Log, chat: p.Chat, model: p.Model, cliName: p.CLIName, system: req.Tools.System, tools: p.cachedTools(req.Tools, req.Vision), history: []ai.Message{{
+	return &conversation{log: p.Log, chat: p.Chat, model: p.Model, cliName: p.CLIName, system: req.Tools.System(req.Vision), tools: p.cachedTools(req.Tools, req.Vision), history: []ai.Message{{
 		Role:  ai.RoleUser,
 		Parts: []ai.Part{ai.Text{Text: "Transcript (final): " + req.Text + "\n" + req.Brief}},
 	}}}

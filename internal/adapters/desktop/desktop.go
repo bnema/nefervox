@@ -50,11 +50,14 @@ type desktopClient interface {
 }
 
 func (e Executors) Tools() domain.ToolSet {
-	tools := domain.DesktopTools()
-	if e.Opts.Hands == "off" {
-		return tools.WithoutHands()
+	switch e.Opts.Hands {
+	case "off":
+		return domain.DesktopToolsFor(domain.HandsOff)
+	case "yolo":
+		return domain.DesktopToolsFor(domain.HandsYolo)
+	default:
+		return domain.DesktopToolsFor(domain.HandsConfirm)
 	}
-	return tools
 }
 
 func (e Executors) Check() error {
