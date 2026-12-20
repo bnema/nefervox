@@ -27,9 +27,10 @@ type Options struct {
 
 // Entry is an installed application and its adapter-private launch metadata.
 type Entry struct {
-	ID, Name string
-	argv     []string
-	cwd      string
+	ID, Name       string
+	startupWMClass string
+	argv           []string
+	cwd            string
 }
 
 // Scan returns the visible application menu, sorted by name and then by ID.
@@ -148,7 +149,7 @@ func readEntry(path, id string, opts Options, locales, desktops []string) (Entry
 	if clean.Len() == 0 {
 		return Entry{}, false
 	}
-	return Entry{ID: id, Name: clean.String(), argv: argv, cwd: unescape(keys["Path"])}, true
+	return Entry{ID: id, Name: clean.String(), startupWMClass: keys["StartupWMClass"], argv: argv, cwd: unescape(keys["Path"])}, true
 }
 
 func unsafeText(r rune) bool {

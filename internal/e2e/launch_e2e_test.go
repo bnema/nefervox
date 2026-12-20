@@ -66,7 +66,7 @@ exec "$TEST_LAUNCH_FOOT" --app-id=nefervox-launch-test
 	require.NoError(t, os.WriteFile(filepath.Join(dataHome, "probe"), []byte(probe), 0600))
 	dir := filepath.Join(dataHome, "applications")
 	require.NoError(t, os.Mkdir(dir, 0700))
-	entry := fmt.Sprintf("[Desktop Entry]\nType=Application\nName=Isolated Foot\nExec=/bin/sh probe\nPath=%s\n", dataHome)
+	entry := fmt.Sprintf("[Desktop Entry]\nType=Application\nName=Isolated Foot\nStartupWMClass=nefervox-launch-test\nExec=/bin/sh probe\nPath=%s\n", dataHome)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "test-foot.desktop"), []byte(entry), 0600))
 	ex := desktop.Executors{Opts: desktop.Options{
 		Hands: "yolo", Display: display, NeferWL: desktop.NeferWLOptions{SessionID: s.ID, RuntimeDir: s.RuntimeDir},

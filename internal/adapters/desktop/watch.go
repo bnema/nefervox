@@ -54,6 +54,7 @@ type watchGuard struct {
 	inputSettleUntil, focusSettleUntil time.Time
 	keyboard                           bool
 	lookFocus                          focusState
+	gestureFocus                       func(model) bool
 	// tagged means the server marks virtual input, so plain input is physical.
 	tagged bool
 }
@@ -93,7 +94,7 @@ func (g *watchGuard) watchView(ctx context.Context, changed <-chan struct{}) {
 		case <-changed:
 			changed = g.view.Changed()
 			g.mu.Lock()
-			g.checkFocusLocked(focusOf(g.view.Snapshot()))
+			g.checkModelLocked(g.view.Snapshot())
 			g.mu.Unlock()
 		}
 	}
@@ -144,6 +145,13 @@ func (g *watchGuard) inputLocked(virtual bool) {
 	case !g.tagged && (g.inFlight && g.hand || now.Before(g.inputSettleUntil)):
 	default:
 		g.tripLocked(domain.ErrUserTakeover, focusedID(g.view.Snapshot()))
+	}
+}
+
+func (g *watchGuard) checkModelLocked(m model) {
+	g.checkFocusLocked(focusOf(m))
+	if g.gestureFocus != nil && !g.gestureFocus(m) {
+		g.tripLocked(domain.ErrFocusChanged, focusedID(m))
 	}
 }
 
@@ -200,7 +208,7 @@ func (g *watchGuard) checkedSnapshot() (model, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	m := g.view.Snapshot()
-	g.checkFocusLocked(focusOf(m))
+	g.checkModelLocked(m)
 	return m, g.err
 }
 
@@ -226,12 +234,21 @@ func (g *watchGuard) beginGesture(hand, keyboard bool) error {
 	return nil
 }
 
+func (g *watchGuard) restrictGestureFocus(allowed func(model) bool) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.gestureFocus = allowed
+	g.checkModelLocked(g.view.Snapshot())
+	return g.err
+}
+
 // settle ends a window gesture that expects focus on the given window.
 // Changes during the gesture are accepted if they end there; later ones trip.
 func (g *watchGuard) settle(focus uint64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	current := focusOf(g.view.Snapshot())
+	g.gestureFocus = nil
 	g.inFlight, g.focus = false, focusState{focus, current.seq}
 	g.focusSettleUntil = time.Time{}
 	g.checkFocusLocked(current)

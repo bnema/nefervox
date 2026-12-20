@@ -16,8 +16,21 @@ func (x *executor) launch(ctx context.Context, id string, before model) (domain.
 	started := time.Now()
 	pid := 0
 	seen, adopted := false, false
+	match := func(w winInfo) bool {
+		_, existed := before.Window(w.ID)
+		return !existed && entry.MatchesAppID(w.AppID)
+	}
 	result, err := x.gesture(before, 0, focusedID, func() (model, error) {
 		if err := ctx.Err(); err != nil {
+			return model{}, err
+		}
+		if err := x.guard.restrictGestureFocus(func(m model) bool {
+			if focusOf(m) == focusOf(before) {
+				return true
+			}
+			w, ok := m.Focused()
+			return ok && match(w)
+		}); err != nil {
 			return model{}, err
 		}
 		var err error
@@ -28,17 +41,19 @@ func (x *executor) launch(ctx context.Context, id string, before model) (domain.
 		}
 		after, err := x.waitModelFor(ctx, launchTimeout, func(m model) (bool, error) {
 			for _, w := range m.Windows {
-				if _, existed := before.Window(w.ID); !existed {
-					seen = true
-					if w.ID == focusedID(m) {
-						adopted = true
-						return true, nil
-					}
-				}
+				seen = seen || match(w)
 			}
-			return false, nil
+			if focusOf(m) == focusOf(before) {
+				return false, nil
+			}
+			if w, ok := m.Focused(); ok && match(w) {
+				adopted = true
+				return true, nil
+			}
+			x.guard.trip(domain.ErrFocusChanged)
+			return false, domain.ErrFocusChanged
 		})
-		if !seen && errors.Is(err, domain.ErrActionUncertain) {
+		if errors.Is(err, domain.ErrActionUncertain) {
 			return before, nil
 		}
 		return after, err
@@ -49,7 +64,7 @@ func (x *executor) launch(ctx context.Context, id string, before model) (domain.
 	if err != nil {
 		return domain.ToolResult{}, err
 	}
-	if !seen {
+	if !adopted {
 		return domain.ToolResult{Text: fmt.Sprintf("launched %s; no new window appeared, look again", entry.Name)}, nil
 	}
 	result.Text = fmt.Sprintf("launched %s; %s", entry.Name, result.Text)

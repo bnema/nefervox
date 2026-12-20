@@ -20,8 +20,9 @@ func TestRunLaunch(t *testing.T) {
 	}{
 		{"new focus", 2 * time.Second, nil},
 		{"no window", launchTimeout, nil},
-		{"new window without focus", launchTimeout, domain.ErrActionUncertain},
-		{"old window focused", launchTimeout, domain.ErrFocusChanged},
+		{"new window without focus", launchTimeout, nil},
+		{"old window focused", time.Second, domain.ErrFocusChanged},
+		{"competing window focused", time.Second, domain.ErrFocusChanged},
 		{"canceled", time.Second, context.Canceled},
 		{"spawn error", 0, domain.ErrActionFailed},
 	} {
@@ -46,6 +47,11 @@ func TestRunLaunch(t *testing.T) {
 							switch tc.name {
 							case "canceled":
 								cancel()
+							case "competing window focused":
+								update(func(m *model) {
+									m.Windows[0].Activated = false
+									m.Windows = append(m.Windows, winInfo{ID: 3, AppID: "editor"}, winInfo{ID: 4, AppID: "other", Activated: true})
+								})
 							case "old window focused":
 								update(func(m *model) { m.Windows[0].Activated = false; m.Windows[1].Activated = true })
 							default:
@@ -77,7 +83,7 @@ func TestRunLaunch(t *testing.T) {
 					require.NoError(t, x.guard.check())
 					update(func(m *model) { m.Windows[2].Activated = false; m.Windows[0].Activated = true })
 					require.ErrorIs(t, x.guard.check(), domain.ErrFocusChanged)
-				case "no window":
+				case "no window", "new window without focus":
 					require.Equal(t, "launched Editor; no new window appeared, look again", got.Text)
 					require.NoError(t, x.guard.check())
 				case "spawn error":
