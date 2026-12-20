@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -16,7 +17,9 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 	}
 	m := x.client.Snapshot()
 	switch a.Tool {
-	case domain.ToolClick, domain.ToolScroll, domain.ToolTypeText, domain.ToolPressKey:
+	case domain.ToolClick, domain.ToolScroll:
+		return x.pointerAction(ctx, a, m)
+	case domain.ToolTypeText, domain.ToolPressKey:
 		return domain.ToolResult{}, fmt.Errorf("%w: %s not available yet", domain.ErrActionFailed, a.Tool)
 	case domain.ToolLook:
 		return x.look(ctx, m.FocusedOutput())
@@ -212,4 +215,46 @@ func (x *executor) highlight(ctx context.Context, a domain.Action, m model) (dom
 		return domain.ToolResult{}, fmt.Errorf("%w: highlight: %w", domain.ErrActionFailed, err)
 	}
 	return domain.ToolResult{Text: "ok: highlighted area on " + cleanText(look.output, 32)}, nil
+}
+
+func (x *executor) pointerAction(ctx context.Context, a domain.Action, m model) (domain.ToolResult, error) {
+	if x.hands == nil || x.looker == nil {
+		return domain.ToolResult{}, fmt.Errorf("%w: call look first", domain.ErrActionFailed)
+	}
+	look, ok := x.looker.last()
+	if !ok || look.output != m.FocusedOutput() {
+		return domain.ToolResult{}, fmt.Errorf("%w: call look first", domain.ErrActionFailed)
+	}
+	if a.X < 0 || a.Y < 0 || a.X >= look.imageW || a.Y >= look.imageH {
+		return domain.ToolResult{}, fmt.Errorf("%w: point is outside the image", domain.ErrActionFailed)
+	}
+	switch a.Tool {
+	case domain.ToolClick:
+		if a.Button != "left" && a.Button != "right" && a.Button != "middle" || a.Count < 1 || a.Count > 2 {
+			return domain.ToolResult{}, domain.ErrBadToolCall
+		}
+	case domain.ToolScroll:
+		if a.DY == 0 || a.DY < -20 || a.DY > 20 {
+			return domain.ToolResult{}, domain.ErrBadToolCall
+		}
+	}
+	if err := x.guard.begin(true); err != nil {
+		return domain.ToolResult{}, err
+	}
+	err := x.hands.pointer(ctx, look, a)
+	x.guard.settleHand()
+	if loss := x.guard.LossErr(); loss != nil {
+		return domain.ToolResult{}, loss
+	}
+	if err != nil {
+		if errors.Is(err, domain.ErrStaleTarget) || ctx.Err() != nil {
+			return domain.ToolResult{}, err
+		}
+		return domain.ToolResult{}, fmt.Errorf("%w: %w", domain.ErrActionFailed, err)
+	}
+	verb := "clicked"
+	if a.Tool == domain.ToolScroll {
+		verb = "scrolled"
+	}
+	return domain.ToolResult{Text: fmt.Sprintf("ok: %s at %d,%d; %s", verb, a.X, a.Y, focusText(x.client.Snapshot()))}, nil
 }

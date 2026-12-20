@@ -39,6 +39,12 @@ packages:
       filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
     interfaces:
       InputStream:
+      pointerDevice:
+        config:
+          dir: internal/adapters/desktop
+          pkgname: desktop
+          filename: pointer_device_mock_test.go
+          structname: pointerDeviceDouble
       desktopClient:
         config:
           dir: internal/adapters/desktop

@@ -123,6 +123,7 @@ func newExecutor(c desktopClient, src InputStream, opts Options, vision bool) *e
 	x := &executor{client: c, guard: startWatchGuard(c, src), log: opts.Log.WithField(zerowrap.FieldComponent, "desktop"), highlighter: opts.Highlighter, linger: opts.Linger}
 	if vision && opts.Capture != nil {
 		x.looker = newOutputLooker(opts.Capture)
+		x.hands = &hands{display: opts.Display}
 	}
 	note := ""
 	if src == nil {
@@ -139,6 +140,7 @@ type executor struct {
 	highlighter  ports.Highlighter
 	linger       time.Duration
 	looker       *outputLooker
+	hands        *hands
 	brief        string
 	mu           sync.Mutex
 	kept, closed bool
@@ -177,6 +179,9 @@ func (x *executor) Close() error {
 	}
 	x.closed = true
 	err := errors.Join(x.guard.close(), x.client.Shutdown())
+	if x.hands != nil {
+		err = errors.Join(err, x.hands.close())
+	}
 	switch {
 	case x.highlighter == nil:
 	case x.kept:

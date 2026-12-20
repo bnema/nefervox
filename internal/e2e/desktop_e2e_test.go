@@ -268,3 +268,25 @@ func TestDesktopAgentConfirm(t *testing.T) {
 	require.Len(t, d.state(t, ctx).Windows, 1)
 	require.Equal(t, d.a, d.state(t, ctx).FocusedID())
 }
+
+func TestDesktopPointer(t *testing.T) {
+	ctx := testContext(t)
+	d := newDesktop(t, ctx)
+	_, err := d.c.Do(ctx, "move-window-to-workspace 1", control.TargetWindow(d.b), control.Wait(control.Settled))
+	require.NoError(t, err)
+	x, err := d.executors(t).Open(ctx, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, x.Close()) })
+	res, err := x.Run(ctx, domain.Action{Tool: domain.ToolLook})
+	require.NoError(t, err)
+	img, err := png.DecodeConfig(bytes.NewReader(res.Image))
+	require.NoError(t, err)
+	px, py := 3*img.Width/4, img.Height/2
+	// Scroll over the initially focused tile before the click changes focus.
+	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolScroll, X: img.Width / 4, Y: py, DY: 1})
+	require.NoError(t, err)
+	res, err = x.Run(ctx, domain.Action{Tool: domain.ToolClick, X: px, Y: py, Button: "left", Count: 1})
+	require.NoError(t, err)
+	require.Contains(t, res.Text, fmt.Sprintf("clicked at %d,%d", px, py))
+	require.Equal(t, d.b, d.state(t, ctx).FocusedID())
+}
