@@ -98,6 +98,9 @@ func TestWatchFocus(t *testing.T) {
 				}
 				requireWatchLoss(t, g, tt.want)
 				if tt.want == nil {
+					if tt.hand {
+						<-time.After(handSettle)
+					}
 					setFocus(1)
 					requireWatchLoss(t, g, domain.ErrFocusChanged)
 				}
@@ -272,4 +275,40 @@ func stateEvent(kind control.EventKind, rev, focus uint64) control.Event {
 		ev.State.Window = &control.Window{ID: focus}
 	}
 	return ev
+}
+
+func TestHandFocusSettleWindow(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		delay         time.Duration
+		windowGesture bool
+		want          error
+	}{
+		{name: "late focus from hand accepted", delay: 100 * time.Millisecond},
+		{name: "after hand grace", delay: 400 * time.Millisecond, want: domain.ErrFocusChanged},
+		{name: "window settle remains strict", delay: 100 * time.Millisecond, windowGesture: true, want: domain.ErrFocusChanged},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				view, setFocus, _, _ := watchViewFrom(t)
+				g := startWatchGuard(view, nil)
+				defer func() { require.NoError(t, g.close()) }()
+				require.NoError(t, g.begin(true))
+				g.settleHand()
+				if tt.windowGesture {
+					require.NoError(t, g.begin(false))
+					g.settle(1)
+				}
+				<-time.After(tt.delay)
+				setFocus(2)
+				requireWatchLoss(t, g, tt.want)
+				if tt.want == nil {
+					<-time.After(300 * time.Millisecond)
+					require.NoError(t, g.check(), "late focus became the expected baseline")
+					setFocus(1)
+					requireWatchLoss(t, g, domain.ErrFocusChanged)
+				}
+			})
+		})
+	}
 }

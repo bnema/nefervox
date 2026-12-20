@@ -282,11 +282,11 @@ func TestDesktopPointer(t *testing.T) {
 	img, err := png.DecodeConfig(bytes.NewReader(res.Image))
 	require.NoError(t, err)
 	px, py := 3*img.Width/4, img.Height/2
-	// Scroll over the initially focused tile before the click changes focus.
-	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolScroll, X: img.Width / 4, Y: py, DY: 1})
-	require.NoError(t, err)
 	res, err = x.Run(ctx, domain.Action{Tool: domain.ToolClick, X: px, Y: py, Button: "left", Count: 1})
 	require.NoError(t, err)
 	require.Contains(t, res.Text, fmt.Sprintf("clicked at %d,%d", px, py))
+	// Immediately scroll, without any control request or observer sync between gestures.
+	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolScroll, X: px, Y: py, DY: 1})
+	require.NoError(t, err)
 	require.Equal(t, d.b, d.state(t, ctx).FocusedID())
 }

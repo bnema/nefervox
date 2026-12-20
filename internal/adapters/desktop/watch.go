@@ -46,6 +46,7 @@ type watchGuard struct {
 	focus                         uint64
 	armed, inFlight, hand, paused bool
 	quiet                         time.Time
+	handSettleUntil               time.Time
 }
 
 func startWatchGuard(view desktopView, src InputStream) *watchGuard {
@@ -123,7 +124,11 @@ func (g *watchGuard) checkFocusLocked(current uint64) {
 		g.tripLocked(sessionLoss("Wayland desktop", g.view.Err()))
 	default:
 		if !g.inFlight && current != g.focus {
-			g.tripLocked(domain.ErrFocusChanged)
+			if time.Now().Before(g.handSettleUntil) {
+				g.focus = current
+			} else {
+				g.tripLocked(domain.ErrFocusChanged)
+			}
 		}
 	}
 }
@@ -160,13 +165,18 @@ func (g *watchGuard) check() error {
 func (g *watchGuard) begin(hand bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.checkFocusLocked(focusedID(g.view.Snapshot()))
+	current := focusedID(g.view.Snapshot())
+	g.checkFocusLocked(current)
 	if g.err != nil {
 		return g.err
 	}
 	if g.closing {
 		return context.Canceled
 	}
+	if hand {
+		g.focus = current
+	}
+	g.handSettleUntil = time.Time{}
 	g.armed, g.inFlight, g.hand = true, true, hand
 	return nil
 }
@@ -175,6 +185,7 @@ func (g *watchGuard) settle(focus uint64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.inFlight, g.focus = false, focus
+	g.handSettleUntil = time.Time{}
 	g.checkFocusLocked(focusedID(g.view.Snapshot()))
 }
 
@@ -183,6 +194,7 @@ func (g *watchGuard) settleHand() {
 	defer g.mu.Unlock()
 	g.inFlight = false
 	g.focus = focusedID(g.view.Snapshot())
+	g.handSettleUntil = time.Now().Add(handSettle)
 	g.extendQuietLocked(handSettle)
 }
 
