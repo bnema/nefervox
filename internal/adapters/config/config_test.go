@@ -96,15 +96,11 @@ func TestCommandWindowDefaultWithoutFile(t *testing.T) {
 func TestAgentConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, provider, model string
-		timeout                     time.Duration
-		warn                        bool
 	}{
-		{"defaults", "", "chatgpt", "gpt-5.5", 2 * time.Minute, false},
-		{"inherit anthropic", "provider = anthropic\n", "anthropic", "claude-sonnet-5-5", 2 * time.Minute, false},
-		{"openai fallback", "provider = openai\n", "chatgpt", "gpt-5.5", 2 * time.Minute, false},
-		{"override", "agent.provider = anthropic\nagent.model = m\nagent.timeout = 30s\n", "anthropic", "m", 30 * time.Second, false},
-		// kvconf rejects 1h and retains the 2m default.
-		{"out of range", "agent.timeout = 1h\n", "chatgpt", "gpt-5.5", 2 * time.Minute, true},
+		{"defaults", "", "chatgpt", "gpt-5.5"},
+		{"inherit anthropic", "provider = anthropic\n", "anthropic", "claude-sonnet-5-5"},
+		{"openai fallback", "provider = openai\n", "chatgpt", "gpt-5.5"},
+		{"override", "agent.provider = anthropic\nagent.model = m\n", "anthropic", "m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -118,12 +114,42 @@ func TestAgentConfig(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.provider, cfg.AgentProvider())
 			require.Equal(t, tc.model, cfg.AgentModel())
-			require.Equal(t, tc.timeout, cfg.Agent.Timeout)
-			if tc.warn {
-				require.Len(t, warns, 1)
-				require.Equal(t, "agent.timeout", warns[0].Key)
-			} else {
+			require.Empty(t, warns)
+		})
+	}
+}
+
+func TestAgentModeTimeoutConfig(t *testing.T) {
+	const desktopDefault, headlessDefault = 10 * time.Minute, 2 * time.Minute
+	for _, tc := range []struct {
+		name, file        string
+		desktop, headless time.Duration
+		warn              string
+	}{
+		{"defaults", "", desktopDefault, headlessDefault, ""},
+		{"minima", "agent.desktop-timeout = 30s\nagent.headless-timeout = 10s\n", 30 * time.Second, 10 * time.Second, ""},
+		{"maxima", "agent.desktop-timeout = 15m\nagent.headless-timeout = 10m\n", 15 * time.Minute, 10 * time.Minute, ""},
+		{"desktop too short", "agent.desktop-timeout = 29s\n", desktopDefault, headlessDefault, "agent.desktop-timeout"},
+		{"desktop too long", "agent.desktop-timeout = 901s\n", desktopDefault, headlessDefault, "agent.desktop-timeout"},
+		{"headless too short", "agent.headless-timeout = 9s\n", desktopDefault, headlessDefault, "agent.headless-timeout"},
+		{"headless too long", "agent.headless-timeout = 601s\n", desktopDefault, headlessDefault, "agent.headless-timeout"},
+		{"old key", "agent.timeout = 30s\n", desktopDefault, headlessDefault, "agent.timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			path := filepath.Join(dir, "nefervox", "config")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			require.NoError(t, os.WriteFile(path, []byte(tc.file), 0600))
+			cfg, warns, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.desktop, cfg.Agent.DesktopTimeout)
+			require.Equal(t, tc.headless, cfg.Agent.HeadlessTimeout)
+			if tc.warn == "" {
 				require.Empty(t, warns)
+			} else {
+				require.Len(t, warns, 1)
+				require.Equal(t, tc.warn, warns[0].Key)
 			}
 		})
 	}

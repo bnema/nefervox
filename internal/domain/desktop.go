@@ -40,7 +40,7 @@ var (
 // maxAreaCoord bounds highlight area coordinates, in image pixels.
 const maxAreaCoord = 65535
 
-var DesktopLimits = AgentLimits{MaxTurns: 12, MaxActions: 40, MaxShots: 8, MaxToolErrors: 3, ModelRetries: 1, RetryDelay: time.Second}
+var DesktopLimits = AgentLimits{MaxTurns: 40, MaxActions: 120, MaxShots: 40, MaxToolErrors: 3, ModelRetries: 2, RetryDelay: time.Second, Timeout: 10 * time.Minute}
 
 // HandMode is the desktop hand policy for one command.
 type HandMode uint8

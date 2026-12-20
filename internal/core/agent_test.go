@@ -245,7 +245,7 @@ func TestAgentFailuresAndBounds(t *testing.T) {
 		}},
 		{"deadline", domain.ErrAgentLimit, func(t *testing.T, f *agentFixture, _ context.CancelFunc) {
 			f.ready()
-			f.a.Limits.Timeout = 5 * time.Second
+			f.a.Timeouts = map[domain.CommandMode]time.Duration{f.mode: 5 * time.Second}
 			f.turn(func(ctx context.Context, _ actFunc) (int, error) {
 				start := time.Now()
 				<-ctx.Done()
@@ -396,7 +396,7 @@ func TestAgentClosesExecutorThatArrivesAfterDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newAgentFixture(t)
 		f.preflight()
-		f.a.Limits.Timeout = time.Second
+		f.a.Timeouts = map[domain.CommandMode]time.Duration{f.mode: time.Second}
 		// Simulate Open handing back a workspace concurrently with cancellation.
 		f.workspaces.EXPECT().Open(mock.Anything, true).RunAndReturn(func(ctx context.Context, _ bool) (ports.Executor, error) {
 			<-ctx.Done()
@@ -458,7 +458,7 @@ func TestAgentClassifiesActionDeadline(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newAgentFixture(t)
 				f.ready()
-				f.a.Limits.Timeout = 3 * time.Second
+				f.a.Timeouts = map[domain.CommandMode]time.Duration{f.mode: 3 * time.Second}
 				f.ws.EXPECT().Run(mock.Anything, domain.Action{Tool: domain.ToolTypeText, Text: "note"}).RunAndReturn(func(ctx context.Context, _ domain.Action) (domain.ToolResult, error) {
 					request, cancel := context.WithTimeout(ctx, tc.actionTimeout)
 					defer cancel()
@@ -897,6 +897,46 @@ func TestAgentLaunchCatalog(t *testing.T) {
 				ws.AssertNumberOfCalls(t, "Authorize", 0)
 				ws.AssertNumberOfCalls(t, "Run", 0)
 			}
+		})
+	}
+}
+
+func TestAgentModeTimeouts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mode     domain.CommandMode
+		override bool
+		want     time.Duration
+	}{
+		{"desktop default", domain.ModeDesktop, false, 10 * time.Minute},
+		{"headless default", domain.ModeHeadless, false, 2 * time.Minute},
+		{"desktop override", domain.ModeDesktop, true, 12 * time.Minute},
+		{"headless override", domain.ModeHeadless, true, time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newAgentFixture(t)
+				f.mode = tc.mode
+				if tc.mode == domain.ModeDesktop {
+					f.set = domain.DesktopTools()
+				}
+				f.a.Modes[tc.mode] = f.workspaces
+				if tc.override {
+					f.a.Timeouts = map[domain.CommandMode]time.Duration{
+						domain.ModeDesktop: 12 * time.Minute, domain.ModeHeadless: time.Minute,
+					}
+				}
+				f.ready()
+				f.turn(func(ctx context.Context, _ func(domain.ToolCall) domain.ToolResult) (int, error) {
+					start := time.Now()
+					<-ctx.Done()
+					require.Equal(t, tc.want, time.Since(start))
+					return 0, ctx.Err()
+				})
+				_, err := f.submit(t.Context())
+				require.ErrorIs(t, err, domain.ErrAgentLimit)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			})
 		})
 	}
 }

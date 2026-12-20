@@ -17,11 +17,11 @@ import (
 
 // Agent executes final transcripts through the selected mode.
 type Agent struct {
-	Planner ports.Planner
-	Modes   map[domain.CommandMode]ports.Executors
-	Confirm ports.Confirmer
-	Limits  domain.AgentLimits // Only Timeout overrides the tool set.
-	Log     zerowrap.Logger    // the zero Logger discards
+	Planner  ports.Planner
+	Modes    map[domain.CommandMode]ports.Executors
+	Confirm  ports.Confirmer
+	Timeouts map[domain.CommandMode]time.Duration // Overrides the tool set by mode.
+	Log      zerowrap.Logger                      // the zero Logger discards
 	// Provider and Model name the chat model in debug logs only.
 	Provider, Model string
 }
@@ -66,7 +66,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 
 	tools := ex.Tools()
 	limits := tools.Limits
-	limits.Timeout = limitOrDefault(a.Limits.Timeout, limitOrDefault(limits.Timeout, domain.DefaultAgentLimits.Timeout))
+	limits.Timeout = limitOrDefault(a.Timeouts[mode], limitOrDefault(limits.Timeout, domain.DefaultAgentLimits.Timeout))
 	timeoutCtx, cancel := context.WithTimeout(ctx, limits.Timeout)
 	defer cancel()
 	ctx, cancelRun := context.WithCancelCause(timeoutCtx)

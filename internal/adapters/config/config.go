@@ -88,9 +88,10 @@ type OpenAI struct {
 
 // AgentConfig configures voice commands.
 type AgentConfig struct {
-	Provider string        `kv:"provider" oneof:"chatgpt|anthropic"`
-	Model    string        `kv:"model"`
-	Timeout  time.Duration `kv:"timeout" min:"10s" max:"10m"`
+	Provider        string        `kv:"provider" oneof:"chatgpt|anthropic"`
+	Model           string        `kv:"model"`
+	DesktopTimeout  time.Duration `kv:"desktop-timeout" min:"30s" max:"15m"`
+	HeadlessTimeout time.Duration `kv:"headless-timeout" min:"10s" max:"10m"`
 	// Highlight is how long a desktop highlight stays after the summary.
 	Highlight time.Duration `kv:"highlight" min:"1s" max:"60s"`
 	// ConfirmTimeout is how long a confirmation prompt waits for the command key.
@@ -153,7 +154,8 @@ func (c *Config) SetDefaults() {
 	c.Position = "bottom"
 	c.CommandWindowMS = DefaultCommandWindowMS
 	c.LogLevel = "info"
-	c.Agent.Timeout = 2 * time.Minute
+	c.Agent.DesktopTimeout = 10 * time.Minute
+	c.Agent.HeadlessTimeout = 2 * time.Minute
 	c.Agent.Highlight = 6 * time.Second
 	c.Agent.ConfirmTimeout = 15 * time.Second
 	c.Agent.DesktopSession = "desktop"
