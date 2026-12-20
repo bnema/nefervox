@@ -43,7 +43,7 @@ type watchGuard struct {
 	mu                            sync.Mutex
 	err                           error
 	closing                       bool
-	focus                         uint64
+	focus                         focusState
 	armed, inFlight, hand, paused bool
 	quiet                         time.Time
 	handSettleUntil               time.Time
@@ -54,7 +54,7 @@ func startWatchGuard(view desktopView, src InputStream) *watchGuard {
 	g := &watchGuard{view: view, src: src, cancel: cancel, done: ctx.Done(), lost: make(chan struct{})}
 	// Subscribe before reading the baseline so an intervening change wakes us.
 	changed := view.Changed()
-	g.focus = focusedID(view.Snapshot())
+	g.focus = focusOf(view.Snapshot())
 	g.workers.Go(func() { g.watchView(ctx, changed) })
 	if src != nil {
 		g.workers.Go(func() { g.watchInput(ctx) })
@@ -67,6 +67,12 @@ func focusedID(m model) uint64 {
 	return w.ID
 }
 
+// focusState is the focused window and the owner's focus sequence. Equal
+// IDs with different sequences mean focus left and came back.
+type focusState struct{ id, seq uint64 }
+
+func focusOf(m model) focusState { return focusState{focusedID(m), m.focusSeq} }
+
 func (g *watchGuard) watchView(ctx context.Context, changed <-chan struct{}) {
 	for {
 		select {
@@ -78,7 +84,7 @@ func (g *watchGuard) watchView(ctx context.Context, changed <-chan struct{}) {
 		case <-changed:
 			changed = g.view.Changed()
 			g.mu.Lock()
-			g.checkFocusLocked(focusedID(g.view.Snapshot()))
+			g.checkFocusLocked(focusOf(g.view.Snapshot()))
 			g.mu.Unlock()
 		}
 	}
@@ -115,7 +121,7 @@ func (g *watchGuard) watchInput(ctx context.Context) {
 	}
 }
 
-func (g *watchGuard) checkFocusLocked(current uint64) {
+func (g *watchGuard) checkFocusLocked(current focusState) {
 	if g.err != nil || g.closing {
 		return
 	}
@@ -158,14 +164,14 @@ func (g *watchGuard) LossErr() error {
 func (g *watchGuard) check() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.checkFocusLocked(focusedID(g.view.Snapshot()))
+	g.checkFocusLocked(focusOf(g.view.Snapshot()))
 	return g.err
 }
 
 func (g *watchGuard) begin(hand bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	current := focusedID(g.view.Snapshot())
+	current := focusOf(g.view.Snapshot())
 	g.checkFocusLocked(current)
 	if g.err != nil {
 		return g.err
@@ -181,19 +187,22 @@ func (g *watchGuard) begin(hand bool) error {
 	return nil
 }
 
+// settle ends a window gesture that expects focus on the given window.
+// Changes during the gesture are accepted if they end there; later ones trip.
 func (g *watchGuard) settle(focus uint64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.inFlight, g.focus = false, focus
+	current := focusOf(g.view.Snapshot())
+	g.inFlight, g.focus = false, focusState{focus, current.seq}
 	g.handSettleUntil = time.Time{}
-	g.checkFocusLocked(focusedID(g.view.Snapshot()))
+	g.checkFocusLocked(current)
 }
 
 func (g *watchGuard) settleHand() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.inFlight = false
-	g.focus = focusedID(g.view.Snapshot())
+	g.focus = focusOf(g.view.Snapshot())
 	g.handSettleUntil = time.Now().Add(handSettle)
 	g.extendQuietLocked(handSettle)
 }
@@ -205,8 +214,9 @@ func (g *watchGuard) waitFocus(ctx context.Context, id uint64, timeout time.Dura
 	for {
 		changed := g.view.Changed()
 		g.mu.Lock()
-		current := focusedID(g.view.Snapshot())
-		g.checkFocusLocked(current)
+		snapshot := focusOf(g.view.Snapshot())
+		g.checkFocusLocked(snapshot)
+		current := snapshot.id
 		err, closing := g.err, g.closing
 		g.mu.Unlock()
 		switch {

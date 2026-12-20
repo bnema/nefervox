@@ -376,3 +376,63 @@ func TestAwaitInputReady(t *testing.T) {
 		})
 	}
 }
+
+// Focus A→B→A between two reads of the guard leaves the same focused
+// window in the snapshot; the owner's focus sequence still reveals it.
+func TestWatchCoalescedFocus(t *testing.T) {
+	focused := func(id uint64) model {
+		return model{Windows: []winInfo{{ID: 1, Activated: id == 1}, {ID: 2, Activated: id == 2}}}
+	}
+	for _, tt := range []struct {
+		name    string
+		gesture bool
+		want    error
+	}{
+		{name: "idle", want: domain.ErrFocusChanged},
+		{name: "after window gesture", gesture: true, want: domain.ErrFocusChanged},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := &wlClient{changed: make(chan struct{}), lost: make(chan struct{})}
+				c.publish(focused(1))
+				g := startWatchGuard(c, nil)
+				defer func() { require.NoError(t, g.close()) }()
+				if tt.gesture {
+					require.NoError(t, g.begin(false))
+					g.settle(1)
+				}
+				// Hold the guard so it cannot read between the changes.
+				g.mu.Lock()
+				c.publish(focused(2))
+				c.publish(focused(1))
+				require.Equal(t, uint64(1), focusedID(c.Snapshot()))
+				g.mu.Unlock()
+				requireWatchLoss(t, g, tt.want)
+			})
+		})
+	}
+	t.Run("sequence", func(t *testing.T) {
+		c := &wlClient{changed: make(chan struct{}), lost: make(chan struct{})}
+		c.publish(focused(1))
+		c.publish(focused(1))
+		require.Equal(t, uint64(1), c.Snapshot().focusSeq)
+		c.publish(focused(2))
+		c.publish(focused(0))
+		c.publish(focused(1))
+		require.Equal(t, uint64(4), c.Snapshot().focusSeq)
+	})
+	t.Run("gesture accepts its own changes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := &wlClient{changed: make(chan struct{}), lost: make(chan struct{})}
+			c.publish(focused(1))
+			g := startWatchGuard(c, nil)
+			defer func() { require.NoError(t, g.close()) }()
+			require.NoError(t, g.begin(false))
+			c.publish(focused(0))
+			c.publish(focused(2))
+			synctest.Wait()
+			g.settle(2)
+			requireWatchLoss(t, g, nil)
+		})
+	})
+}

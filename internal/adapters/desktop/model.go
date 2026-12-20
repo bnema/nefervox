@@ -29,6 +29,9 @@ type outInfo struct {
 type model struct {
 	Windows []winInfo // announce order
 	Outputs []outInfo // name order
+	// focusSeq counts committed changes of the focused window, so a reader
+	// sees A→B→A even when it only gets the last snapshot.
+	focusSeq uint64
 }
 
 func (m model) Focused() (winInfo, bool) {

@@ -63,9 +63,15 @@ func (c *wlClient) Changed() <-chan struct{} {
 	return c.changed
 }
 
+// publish is called for every committed batch, so the focus sequence counts
+// each focus change even when readers only see the last snapshot.
 func (c *wlClient) publish(m model) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	m.focusSeq = c.snapshot.focusSeq
+	if focusedID(m) != focusedID(c.snapshot) {
+		m.focusSeq++
+	}
 	if reflect.DeepEqual(c.snapshot, m) {
 		return
 	}
