@@ -12,8 +12,9 @@ import (
 	"bnema.dev/nefervox/internal/domain"
 )
 
-// handSettle is how long after a hand gesture a focus change is taken as
-// caused by it.
+// handSettle is the grace after a hand gesture: delayed input from any hand
+// gesture is not taken as the user's, and a focus change after a pointer
+// gesture is taken as caused by it. Keyboard gestures get no focus grace.
 const handSettle = 300 * time.Millisecond
 
 type desktopView interface {
