@@ -204,3 +204,29 @@ func TestLogLevel(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentHands(t *testing.T) {
+	for _, tt := range []struct {
+		value, want string
+		warning     bool
+	}{{"", "confirm", false}, {"confirm", "confirm", false}, {"off", "off", false}, {"yolo", "yolo", false}, {"invalid", "confirm", true}} {
+		t.Run(tt.value, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			if tt.value != "" {
+				path := filepath.Join(dir, "nefervox", "config")
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+				require.NoError(t, os.WriteFile(path, []byte("agent.hands = "+tt.value+"\n"), 0600))
+			}
+			cfg, warnings, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, cfg.Agent.Hands)
+			if tt.warning {
+				require.Len(t, warnings, 1)
+				require.Equal(t, "agent.hands", warnings[0].Key)
+			} else {
+				require.Empty(t, warnings)
+			}
+		})
+	}
+}

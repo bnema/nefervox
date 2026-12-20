@@ -18,6 +18,9 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 	m := x.client.Snapshot()
 	switch a.Tool {
 	case domain.ToolClick, domain.ToolScroll, domain.ToolTypeText, domain.ToolPressKey:
+		if x.handMode == "off" {
+			return domain.ToolResult{}, fmt.Errorf("%w: desktop hands are disabled", domain.ErrActionFailed)
+		}
 		return x.handAction(ctx, a, m)
 	case domain.ToolLook:
 		return x.look(ctx, m.FocusedOutput())

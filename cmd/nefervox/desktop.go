@@ -30,10 +30,11 @@ func newDesktopResources() *desktopResources {
 	}
 }
 
-func (r *desktopResources) executors(session string, linger time.Duration, log zerowrap.Logger) desktop.Executors {
+func (r *desktopResources) executors(session, hands string, linger time.Duration, log zerowrap.Logger) desktop.Executors {
 	return desktop.Executors{Opts: desktop.Options{
 		NeferWL:     desktop.NeferWLOptions{SessionID: session, RuntimeDir: os.Getenv("XDG_RUNTIME_DIR")},
 		Display:     r.display,
+		Hands:       hands,
 		Highlighter: r.highlighter,
 		Linger:      linger,
 		Capture:     r.capture,

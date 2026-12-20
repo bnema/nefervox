@@ -97,6 +97,7 @@ type AgentConfig struct {
 	ConfirmTimeout time.Duration `kv:"confirm-timeout" min:"5s" max:"2m"`
 	// DesktopSession is the NeferWL session that desktop commands control.
 	DesktopSession SessionID `kv:"desktop-session"`
+	Hands          string    `kv:"hands" oneof:"off|confirm|yolo"`
 }
 
 // SessionID is a NeferWL session id: 1 to 32 characters from [a-z0-9-],
@@ -155,6 +156,7 @@ func (c *Config) SetDefaults() {
 	c.Agent.Highlight = 6 * time.Second
 	c.Agent.ConfirmTimeout = 15 * time.Second
 	c.Agent.DesktopSession = "desktop"
+	c.Agent.Hands = "confirm"
 }
 
 // Load reads the config file; a missing file gives the defaults.

@@ -25,6 +25,7 @@ const limitedTakeover = "takeover detection is limited to focus changes\n"
 type NeferWLOptions struct{ SessionID, RuntimeDir string }
 
 type Options struct {
+	Hands       string // off, confirm (default), or yolo
 	Display     string // required: absolute socket path or name in XDG_RUNTIME_DIR
 	NeferWL     NeferWLOptions
 	Capture     outputCapturer // optional; caller owns its lifetime
@@ -48,7 +49,13 @@ type desktopClient interface {
 	Shutdown() error
 }
 
-func (e Executors) Tools() domain.ToolSet { return domain.DesktopTools() }
+func (e Executors) Tools() domain.ToolSet {
+	tools := domain.DesktopTools()
+	if e.Opts.Hands == "off" {
+		return tools.WithoutHands()
+	}
+	return tools
+}
 
 func (e Executors) Check() error {
 	path := e.Opts.Display
@@ -120,10 +127,12 @@ func (o NeferWLOptions) subscribe(ctx context.Context) (InputStream, error) {
 }
 
 func newExecutor(c desktopClient, src InputStream, opts Options, vision bool) *executor {
-	x := &executor{client: c, guard: startWatchGuard(c, src), log: opts.Log.WithField(zerowrap.FieldComponent, "desktop"), highlighter: opts.Highlighter, linger: opts.Linger}
+	x := &executor{client: c, guard: startWatchGuard(c, src), log: opts.Log.WithField(zerowrap.FieldComponent, "desktop"), highlighter: opts.Highlighter, linger: opts.Linger, handMode: opts.Hands}
 	if vision && opts.Capture != nil {
 		x.looker = newOutputLooker(opts.Capture)
-		x.hands = &hands{display: opts.Display}
+		if opts.Hands != "off" {
+			x.hands = &hands{display: opts.Display}
+		}
 	}
 	note := ""
 	if src == nil {
@@ -134,17 +143,20 @@ func newExecutor(c desktopClient, src InputStream, opts Options, vision bool) *e
 }
 
 type executor struct {
-	client       desktopClient
-	guard        *watchGuard
-	log          zerowrap.Logger
-	highlighter  ports.Highlighter
-	linger       time.Duration
-	looker       *outputLooker
-	hands        *hands
-	brief        string
-	mu           sync.Mutex
-	kept, closed bool
-	closeErr     error
+	client        desktopClient
+	guard         *watchGuard
+	log           zerowrap.Logger
+	highlighter   ports.Highlighter
+	linger        time.Duration
+	looker        *outputLooker
+	hands         *hands
+	handMode      string
+	handGranted   bool   // protected by mu
+	grantedWindow uint64 // protected by mu
+	brief         string
+	mu            sync.Mutex
+	kept, closed  bool
+	closeErr      error
 }
 
 func (x *executor) Brief() string { return x.brief }
@@ -196,6 +208,3 @@ func (x *executor) Close() error {
 	x.closeErr = err
 	return err
 }
-
-func (*executor) Authorize(domain.Action) (string, bool) { return "", false }
-func (*executor) Granted(domain.Action)                  {}

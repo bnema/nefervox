@@ -128,6 +128,7 @@ func TestNewAgentWiresDesktopMode(t *testing.T) {
 	cfg, _, err := config.Load()
 	require.NoError(t, err)
 	cfg.Agent.DesktopSession = "work"
+	cfg.Agent.Hands = "yolo"
 	res := newDesktopResources()
 	t.Cleanup(func() { require.NoError(t, res.Close()) })
 
@@ -138,6 +139,7 @@ func TestNewAgentWiresDesktopMode(t *testing.T) {
 	require.Equal(t, "work", ex.Opts.NeferWL.SessionID)
 	require.Equal(t, "/run/user/test", ex.Opts.NeferWL.RuntimeDir)
 	require.Equal(t, "wayland-7", ex.Opts.Display)
+	require.Equal(t, "yolo", ex.Opts.Hands)
 	require.Same(t, res.highlighter, ex.Opts.Highlighter)
 	require.Equal(t, 6*time.Second, ex.Opts.Linger)
 	require.Same(t, res.capture, ex.Opts.Capture)

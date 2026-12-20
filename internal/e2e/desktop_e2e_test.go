@@ -339,3 +339,46 @@ func TestDesktopKeyboard(t *testing.T) {
 		t.Fatal("foot did not publish the OSC-2 title")
 	}
 }
+
+func TestDesktopAgentHands(t *testing.T) {
+	ctx := testContext(t)
+	d := newDesktopWithCommand(t, ctx, "foot env ENV=/dev/null HISTFILE=/dev/null /bin/sh")
+	ex := d.executors(t)
+	ex.Opts.Hands = "confirm"
+	chat := aimocks.NewMockChat(t)
+	confirm := portsmocks.NewMockConfirmer(t)
+	const prompt = `Let the agent click and type in "foot"?`
+	confirm.EXPECT().Confirm(mock.Anything, prompt).Return(true, nil).Twice()
+	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
+		for _, msg := range r.Messages {
+			for _, part := range msg.Parts {
+				if text, ok := part.(ai.Text); ok && strings.Contains(text.Text, "Desktop state.") {
+					_, other := briefWindows(t, text.Text)
+					return stream(call("look1", "look", `{}`), call("click", "click", `{"x":512,"y":320}`), call("type1", "type_text", `{"text":"hello"}`), call("focus", "focus_window", fmt.Sprintf(`{"window":%d}`, other)), call("look2", "look", `{}`), call("type2", "type_text", `{"text":"world"}`), ai.Done{}), nil
+				}
+			}
+		}
+		t.Fatal("missing desktop brief")
+		return nil, nil
+	}).Once()
+	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
+		seen := map[string]bool{}
+		for _, msg := range r.Messages {
+			for _, part := range msg.Parts {
+				if result, ok := part.(ai.ToolResult); ok {
+					require.False(t, result.IsError, "%s: %v", result.CallID, result.Parts)
+					seen[result.CallID] = true
+				}
+			}
+		}
+		for _, id := range []string{"click", "type1", "focus", "type2"} {
+			require.True(t, seen[id], id)
+		}
+		return stream(call("done", "finish", `{"summary":"Typed in both windows."}`), ai.Done{}), nil
+	}).Once().NotBefore(chat.ExpectedCalls[0])
+	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Modes: map[domain.CommandMode]ports.Executors{domain.ModeDesktop: ex}, Confirm: confirm}
+	result, err := a.Submit(ctx, domain.ModeDesktop, "Click and type in this terminal, then type in the other one")
+	require.NoError(t, err)
+	require.Equal(t, "Typed in both windows.", result.Summary)
+	require.Equal(t, d.b, d.state(t, ctx).FocusedID())
+}

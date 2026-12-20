@@ -85,6 +85,28 @@ func DesktopTools() ToolSet {
 	}
 }
 
+// WithoutHands removes pointer and keyboard tools from the advertised specs.
+func (t ToolSet) WithoutHands() ToolSet {
+	specs := t.Specs
+	filter := func(vision bool) []ToolSpec {
+		var allowed []ToolSpec
+		for _, spec := range specs(vision) {
+			if !IsHand(spec.Name) {
+				allowed = append(allowed, spec)
+			}
+		}
+		return allowed
+	}
+	text, vision := filter(false), filter(true)
+	t.Specs = func(images bool) []ToolSpec {
+		if images {
+			return vision
+		}
+		return text
+	}
+	return t
+}
+
 func desktopSpecs(vision bool) []ToolSpec {
 	if vision {
 		return visionDesktopTools[:]
