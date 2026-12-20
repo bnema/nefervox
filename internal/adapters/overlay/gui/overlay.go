@@ -485,11 +485,9 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 	}
 	draining := false
 
-	frame := time.NewTimer(time.Hour)
-	frame.Stop()
-	defer frame.Stop()
+	var frame frameClock
+	defer frame.stop()
 	for {
-		var frameC <-chan time.Time
 		now := time.Now()
 		wait := b.nextFrame(now)
 		switch m.v.Phase {
@@ -498,10 +496,7 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 				wait = tick
 			}
 		}
-		if wait > 0 {
-			frame.Reset(wait)
-			frameC = frame.C
-		}
+		frameC := frame.arm(now, wait)
 		select {
 		case <-ctx.Done():
 			return nil
@@ -525,6 +520,7 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 				}
 			}
 		case now := <-frameC:
+			frame.fired()
 			for i := range m.stack.entries {
 				if !now.Before(m.stack.entries[i].copiedUntil) {
 					m.stack.entries[i].copiedUntil = time.Time{}
@@ -544,7 +540,6 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 		case <-b.wake():
 		case <-b.timer():
 		}
-		frame.Stop()
 		if w.closed || (draining && b.s == nil) {
 			return nil
 		}
