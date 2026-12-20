@@ -1,8 +1,8 @@
 package gui
 
 import (
-	"errors"
 	"fmt"
+	"os"
 	"strconv"
 
 	"bnema.dev/zerowrap"
@@ -31,13 +31,19 @@ type styleFile struct {
 // the overlay without one: Markdown still renders, its spans uncolored.
 func stylesheet(log zerowrap.Logger) styleFile {
 	f, err := openStylesheet()
-	if err != nil {
-		for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
-			err = next
-		}
-		log.Warn().Str("component", "overlay").Str("err", domain.ErrorClass(err)).Msg("overlay stylesheet")
+	return styleOrNone(log, f, err)
+}
+
+// styleOrNone logs a failed stylesheet and falls back to none. Error text
+// only goes to debug lines.
+func styleOrNone(log zerowrap.Logger, f styleFile, err error) styleFile {
+	if err == nil {
+		return f
 	}
-	return f
+	class := rootErrorClass(err)
+	log.Warn().Str("component", "overlay").Str("err", class).Msg("overlay stylesheet")
+	log.Debug().Str("component", "overlay").Str("err", class).Str("err_text", err.Error()).Msg("overlay stylesheet error detail")
+	return styleFile{}
 }
 
 func (f styleFile) close(log zerowrap.Logger) {
@@ -50,7 +56,7 @@ func (f styleFile) close(log zerowrap.Logger) {
 }
 
 // openStylesheet writes overlayCSS to a sealed memfd; its path is
-// /proc/self/fd/N.
+// /proc/self/fd/N, read back once so renderers can load it.
 func openStylesheet() (styleFile, error) {
 	fd, err := unix.MemfdCreate("nefervox-overlay-css", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
@@ -68,5 +74,10 @@ func openStylesheet() (styleFile, error) {
 		_ = unix.Close(fd)
 		return styleFile{}, fmt.Errorf("stylesheet write: %w", err)
 	}
-	return styleFile{path: "/proc/self/fd/" + strconv.Itoa(fd), fd: fd}, nil
+	path := "/proc/self/fd/" + strconv.Itoa(fd)
+	if _, err := os.ReadFile(path); err != nil {
+		_ = unix.Close(fd)
+		return styleFile{}, fmt.Errorf("stylesheet read: %w", err)
+	}
+	return styleFile{path: path, fd: fd}, nil
 }

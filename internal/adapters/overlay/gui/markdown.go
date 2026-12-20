@@ -40,11 +40,14 @@ type mdBlock struct {
 
 const mdBulletPrefix = "• "
 
-// parseMarkdown splits a report into blocks. Control and format runes other
-// than line breaks are dropped first. Runs of blank lines become one gap;
-// leading and trailing gaps are dropped.
+// parseMarkdown splits a report into blocks. Tabs become spaces, then
+// control and format runes other than line breaks are dropped. Runs of
+// blank lines become one gap; leading and trailing gaps are dropped.
 func parseMarkdown(src string) []mdBlock {
 	src = strings.Map(func(r rune) rune {
+		if r == '\t' {
+			return ' '
+		}
 		if r != '\n' && domain.UnsafeTextRune(r) {
 			return -1
 		}

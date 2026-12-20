@@ -1,6 +1,9 @@
 package gui
 
 import (
+	"bytes"
+	"fmt"
+	"io/fs"
 	"os"
 	"testing"
 	"time"
@@ -8,8 +11,10 @@ import (
 	"bnema.dev/nefergui"
 	"bnema.dev/nefergui/neferguitest"
 	"bnema.dev/zerowrap"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"bnema.dev/nefervox/internal/domain"
 	clipboardmocks "bnema.dev/nefervox/internal/mocks/overlayclipboard"
@@ -37,6 +42,7 @@ func TestParseInline(t *testing.T) {
 		{"link without url", "[a]() and [b] (c)", "[a]() and [b] (c)", nil},
 		{"link with space in url", "[a](b c)", "[a](b c)", nil},
 		{"link unclosed", "[a](b", "[a](b", nil},
+		{"url with parentheses", "[w](https://x.org/A_(b)) ok", "[w](https://x.org/A_(b)) ok", nil},
 		{"single star", "2 * 3 = 6", "2 * 3 = 6", nil},
 		{"bold then unbalanced", "**a** **b", "a **b", []nefergui.Span{sp(0, 1, mdStrong)}},
 		{"code inside bold stays literal", "**a `b`**", "a `b`", []nefergui.Span{sp(0, 5, mdStrong)}},
@@ -72,12 +78,25 @@ func TestParseMarkdown(t *testing.T) {
 		{"number without space", "3.14 is pi", []mdBlock{{kind: mdText, text: "3.14 is pi"}}},
 		{"indented item", "   - nested", []mdBlock{{kind: mdBullet, text: "• nested"}}},
 		{"paragraph gaps", "\n\nA\n\n\n \nB\n\n", []mdBlock{{kind: mdText, text: "A"}, {kind: mdBlank}, {kind: mdText, text: "B"}}},
-		{"controls dropped", "A\x00b\x1b\u200e\r\n- c\td\u202e", []mdBlock{{kind: mdText, text: "Ab"}, {kind: mdBullet, text: "• cd"}}},
+		{"controls dropped", "A\x00b\x1b\u200e\r\n- c\td\u202e", []mdBlock{{kind: mdText, text: "Ab"}, {kind: mdBullet, text: "• c d"}}},
 		{"control inside markers", "**a\x07b**", []mdBlock{{kind: mdText, text: "ab", spans: []nefergui.Span{sp(0, 2, mdStrong)}}}},
+		{"tab to space", "a\tb\t**c**", []mdBlock{{kind: mdText, text: "a b c", spans: []nefergui.Span{sp(4, 5, mdStrong)}}}},
+		{"tab before item", "\t-\tx", []mdBlock{{kind: mdBullet, text: "• x"}}},
+		{"spans after prefix", "- `é` and [l](u)", []mdBlock{{kind: mdBullet, text: "• é and l (u)", spans: []nefergui.Span{sp(4, 6, mdCode), sp(14, 15, mdLink)}}}},
 		{"empty", " \n\t\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, parseMarkdown(tc.src))
+			blocks := parseMarkdown(tc.src)
+			assert.Equal(t, tc.want, blocks)
+			for _, b := range blocks {
+				for i, s := range b.spans {
+					assert.Less(t, s.Start, s.End)
+					assert.LessOrEqual(t, s.End, len(b.text), "in range after the prefix shift")
+					if i > 0 {
+						assert.LessOrEqual(t, b.spans[i-1].End, s.Start, "sorted, non-overlapping")
+					}
+				}
+			}
 		})
 	}
 }
@@ -120,6 +139,50 @@ func TestReportMarkdownView(t *testing.T) {
 	clipboard := clipboardmocks.NewMockClipboard(t)
 	clipboard.EXPECT().SetClipboardText([]byte(raw)).Return(nil).Once()
 	assert.True(t, m.stack.copy(id, clipboard, now, zerowrap.Logger{}), "copy sends the raw Markdown")
+}
+
+func TestBlankReportShowsNothing(t *testing.T) {
+	for _, msg := range []string{" \n\t\n ", "\x00\u200e\n\x1b"} {
+		m := newModel(false)
+		m.set(domain.View{Phase: domain.PhaseDone, Report: true, Message: msg}, time.Now())
+		assert.Empty(t, m.stack.entries, "%q", msg)
+		assert.Zero(t, m.stack.reportID())
+	}
+}
+
+func TestStylesheetSealed(t *testing.T) {
+	f, err := openStylesheet()
+	require.NoError(t, err)
+	defer f.close(zerowrap.Logger{})
+	_, err = unix.Write(f.fd, []byte("x"))
+	require.ErrorIs(t, err, unix.EPERM)
+	data, err := os.ReadFile(f.path)
+	require.NoError(t, err)
+	require.Equal(t, overlayCSS, string(data))
+}
+
+// The fallback is tested with an injected error: making memfd_create or the
+// read-back fail in-process needs a seam or process-wide limits.
+func TestStylesheetFallback(t *testing.T) {
+	for _, level := range []zerolog.Level{zerolog.InfoLevel, zerolog.DebugLevel} {
+		t.Run(level.String(), func(t *testing.T) {
+			var out bytes.Buffer
+			log := zerowrap.Logger{Logger: zerolog.New(&out).Level(level)}
+			err := fmt.Errorf("stylesheet read: %w", &fs.PathError{Op: "open", Path: "/proc/self/fd/9", Err: unix.ENOENT})
+			f := styleOrNone(log, styleFile{path: "/proc/self/fd/9", fd: 9}, err)
+			assert.Equal(t, styleFile{}, f, "no stylesheet")
+			f.close(log) // closes nothing
+			assert.Contains(t, out.String(), `"level":"warn","component":"overlay","err":"syscall.Errno","message":"overlay stylesheet"`)
+			if level == zerolog.DebugLevel {
+				assert.Contains(t, out.String(), `"err_text":"stylesheet read: open /proc/self/fd/9: no such file or directory","message":"overlay stylesheet error detail"`)
+			} else {
+				assert.NotContains(t, out.String(), "/proc")
+			}
+			r, err := neferguitest.NewRenderer(nefergui.RendererConfig{Styles: f.path})
+			require.NoError(t, err, "renderers still start")
+			_ = r.Close()
+		})
+	}
 }
 
 func TestOtherBubblesStayPlain(t *testing.T) {

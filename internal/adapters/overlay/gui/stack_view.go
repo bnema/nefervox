@@ -61,18 +61,22 @@ func reportContents(col nefergui.Node, e stackEntry, pixelSize int, icons iconCa
 // reportBlocks draws a report's Markdown blocks, one node per line.
 func reportBlocks(body nefergui.Node, blocks []mdBlock, alpha float64) {
 	base := fmt.Sprintf(cssMessage, alpha)
+	h1 := base + ";font-size:19px;font-weight:700;margin-bottom:2px"
+	h2 := base + ";font-size:17px;font-weight:700;margin-bottom:2px"
+	text := base + ";color:rgba(255,255,255,0.88)"
+	item := text + ";padding-left:14px"
 	for _, b := range blocks {
 		switch b.kind {
 		case mdHeading1:
-			body.Heading(b.text, nefergui.Level(1), nefergui.Inline(base+";font-size:19px;font-weight:700;margin-bottom:2px"))
+			body.Heading(b.text, nefergui.Level(1), nefergui.Inline(h1))
 		case mdHeading2:
-			body.Heading(b.text, nefergui.Level(2), nefergui.Inline(base+";font-size:17px;font-weight:700;margin-bottom:2px"))
+			body.Heading(b.text, nefergui.Level(2), nefergui.Inline(h2))
 		case mdBlank:
 			body.Box(nefergui.Inline("height:8px;flex-shrink:0"))
 		case mdBullet, mdNumbered:
-			body.Spans(b.text, b.spans, nefergui.Inline(base+";padding-left:14px;color:rgba(255,255,255,0.88)"))
+			body.Spans(b.text, b.spans, nefergui.Inline(item))
 		default:
-			body.Spans(b.text, b.spans, nefergui.Inline(base+";color:rgba(255,255,255,0.88)"))
+			body.Spans(b.text, b.spans, nefergui.Inline(text))
 		}
 	}
 }

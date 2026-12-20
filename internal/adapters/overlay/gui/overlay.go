@@ -422,14 +422,18 @@ func (b *bubble) close() {
 // and closes the bubble. err names the type of the innermost error; error
 // text may hold the message, so only debug lines carry it.
 func (b *bubble) fail(op string, err error) {
-	root := err
-	for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
-		root = next
-	}
-	class := domain.ErrorClass(root)
+	class := rootErrorClass(err)
 	b.log.Warn().Str("component", "overlay").Str("op", op).Str("err", class).Msg("overlay bubble")
 	b.log.Debug().Str("component", "overlay").Str("op", op).Str("err", class).Str("err_text", err.Error()).Msg("overlay bubble error detail")
 	b.close()
+}
+
+// rootErrorClass names the type of err's innermost wrapped error.
+func rootErrorClass(err error) string {
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	return domain.ErrorClass(err)
 }
 
 // nextFrame wakes at the next fade deadline or while a slide/fade is active.

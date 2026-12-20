@@ -63,6 +63,13 @@ func (s *messageStack) add(message bubbleMessage, now time.Time) {
 	if message.text == "" {
 		return
 	}
+	var blocks []mdBlock
+	if message.kind == bubbleReport {
+		// A report of only blanks and controls has nothing to show.
+		if blocks = parseMarkdown(message.text); len(blocks) == 0 {
+			return
+		}
+	}
 	s.expire(now)
 	hold := stackHold
 	if message.kind == bubbleError {
@@ -76,7 +83,7 @@ func (s *messageStack) add(message bubbleMessage, now time.Time) {
 	}
 	if message.kind == bubbleReport {
 		entry.fadeAt = time.Time{}
-		entry.blocks = parseMarkdown(message.text)
+		entry.blocks = blocks
 	}
 	if len(s.entries) == stackLimit {
 		s.removed(s.entries[stackLimit-1], "capacity")
