@@ -18,6 +18,7 @@ nefervox cancel          # discard the running dictation or command
 nefervox login [P]       # log in to provider P (default: the configured one)
 nefervox logout P
 nefervox providers       # providers and login state (* = configured)
+nefervox sessions        # list saved command sessions
 nefervox transcribe a.wav
 nefervox type "texte"    # type text into the focused window
 nefervox version
@@ -25,13 +26,7 @@ nefervox version
 
 With `anthropic`, `transcribe` requires a 24 kHz, 16-bit mono PCM WAV file.
 
-NeferWL binds:
-
-```ini
-bind.cmd+v = spawn nefervox
-bind.shift+cmd+v = spawn nefervox cancel
-bind.cmd+shift+space = spawn nefervox command
-```
+Bind `nefervox`, `nefervox cancel`, and `nefervox command` to shortcuts in your compositor.
 
 ## Commands
 
@@ -96,13 +91,17 @@ as data, not instructions.
 | `launch` | No | Open an installed app by its catalog ID: `{"app":"example.desktop"}` |
 | `close_window` | No | Close a window by ID after confirmation |
 | `look` | Yes | Capture the focused screen |
+| `zoom` | Yes | Enlarge a region of the latest `look`; use the original image coordinates for clicks, scrolling, and highlights |
 | `highlight` | Yes | Draw a ring around an area in the last image, with an optional label |
 | `click` | Yes | Click at a point in the last image |
 | `scroll` | Yes | Scroll up or down at a point in the last image |
 | `type_text` | Yes | Type text into the focused window |
 | `press_key` | Yes | Press a key or chord, such as `ctrl+shift+t` |
 | `steps` | Yes | Run up to 10 predictable actions without looking between them; stop at the first failure |
-| `finish` | No | End with a one-sentence summary |
+| `ask_user` | No | Ask the user a yes-or-no question |
+| `recent_sessions` | No | List saved sessions for earlier work |
+| `read_session` | No | Read a session listed during this command |
+| `finish` | No | End with a report and a short title |
 
 **App catalog.** `launch` uses installed `.desktop` entries, like the app
 menu. It does not use `xdg-open`, which chooses a handler for a file type or
@@ -159,12 +158,21 @@ NeferWL does not tag virtual input: input during an agent hand gesture and for
 confirmation, and for 500 ms afterward, does not count. Run `nefervox cancel`
 to stop a command.
 
-A Desktop command allows up to 40 model turns, 120 actions and 40 shots
-within `agent.desktop-timeout`. A `steps` chain counts as one action and runs up to
-10 sub-actions. The highlight ring stays for `agent.highlight`, independently of the
-summary bubble. A voice command waits for both the ring and the bubble stack
-to finish (with a 60-second cap on the bubble wait); cancel dismisses both
-immediately. Ctrl+C ends the CLI's highlight wait early.
+**Autonomy.** The Desktop agent can work through multiple steps in one command:
+up to 40 model turns, 120 actions, and 40 combined `look` and `zoom` calls,
+with a default timeout of 10 minutes (`agent.desktop-timeout`). A `steps` chain
+counts as one action and runs up to 10 sub-actions. The model is instructed to
+use `ask_user` before sending, posting, buying, paying, deleting, or sharing
+personal data. This is a model-level rule, not a technical guarantee. In voice
+commands the question waits up to 30 seconds; no answer means no. If takeover
+stops a long run, say “continue” in the same mode within the session gap to
+resume with the saved session context.
+
+**Report bubble.** Desktop voice reports scroll and have a copy button and a
+✕ close button. Pressing the command shortcut while the report is open starts
+the next command. The highlight ring stays for `agent.highlight`, independently
+of the report. `nefervox cancel` dismisses both; Ctrl+C ends the typed command’s
+highlight wait early.
 
 **Limitations.** `look` refuses rotated screens (90° or 270°): the capture
 does not report the screen transform, so image points could not be mapped to
@@ -237,7 +245,7 @@ openai.api-key-env = OPENAI_API_KEY
 agent.desktop-timeout = 10m  # total Desktop command timeout (30s–15m)
 agent.headless-timeout = 2m   # total Headless command timeout (10s–10m)
 agent.session-gap = 5m        # reuse the latest session in the same mode within this gap (30s–1h)
-agent.session-retention = 720h # prune sessions older than this on command start (24h–8760h)
+agent.session-retention = 720h # prune on command start and before listing (24h–8760h)
 agent.highlight = 6s          # how long the desktop ring stays after the summary (1s–60s)
 agent.confirm-timeout = 15s   # wait for the command key on a confirmation (5s–2m)
 agent.desktop-session = desktop  # NeferWL session for the desktop guard
@@ -247,10 +255,28 @@ agent.launch-terminals = off # filter known terminals, shells, and interpreters
 log-level = info              # debug also logs transcripts, tool calls and full errors (troubleshooting only)
 ```
 
-Desktop and Headless command history is saved locally in
+## Sessions
+
+Desktop and Headless command sessions are stored as JSONL in
 `$XDG_STATE_HOME/nefervox/sessions/` (default `~/.local/state/nefervox/sessions/`).
-These private files contain command text, tool arguments and text results, and
-summaries, but not screenshots or audio.
+The directory is private (`0700`), and files are readable and writable only by
+the owner (`0600`). They contain command text, tool calls and text results
+(including typed text and Headless document text), and summaries. They never
+contain images or audio.
+
+A command resumes the latest session if it uses the same mode and the last
+event is within `agent.session-gap` (default `5m`). Sessions older than
+`agent.session-retention` (default `720h`, or 30 days) are pruned on command
+start and before listing. Saved text can be sent to the configured model
+provider as context when a session resumes or when Desktop uses `read_session`.
+
+```sh
+nefervox sessions                  # list the 20 most recent sessions
+nefervox sessions show ID          # show the full session
+nefervox sessions rm ID            # delete one session
+nefervox sessions rm --all         # delete all sessions after a terminal prompt
+nefervox sessions rm --all --yes   # delete all sessions without prompting
+```
 
 ## Architecture
 
