@@ -114,6 +114,13 @@ func TestScanCommandCapable(t *testing.T) {
 		{"env A=b node", true}, {"env A=b env C=d fish", true}, {"env -- footclient", true},
 		{"flatpak run --arch=x86_64 org.gnome.Ptyxis", true}, {"env A=b flatpak run org.kde.Konsole", true},
 		{"flatpak run --command=sh org.example.Editor", true},
+		{"env -- A=b sh", true}, {"env -i -- A=b editor", false}, {"env - A=b sh", true},
+		{"env -u NAME -C /tmp A=b sh", true}, {"env --unset=NAME --chdir=/tmp editor", false},
+		{"env -S sh", true}, {"env --split-string=editor", true}, {"env -u -- editor", true},
+		{"flatpak run --branch stable --arch x86_64 org.gnome.Ptyxis", true},
+		{"flatpak run --runtime org.example.Platform --cwd /tmp app/org.example.Editor/x86_64/stable", false},
+		{"flatpak run --command sh org.example.Editor", true},
+		{"flatpak run --unknown value org.example.Editor", true}, {"flatpak run --arch", true},
 		{"editor", false}, {"env A=b editor", false}, {"flatpak run org.example.Editor", false},
 	} {
 		t.Run(tc.exec, func(t *testing.T) {

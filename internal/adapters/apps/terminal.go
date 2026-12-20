@@ -11,36 +11,13 @@ func commandCapable(argv []string) bool {
 		program := strings.ToLower(filepath.Base(argv[0]))
 		switch program {
 		case "env":
-			argv = argv[1:]
-			for len(argv) > 0 {
-				if argv[0] == "--" {
-					argv = argv[1:]
-					break
-				}
-				if !strings.Contains(argv[0], "=") || strings.HasPrefix(argv[0], "-") {
-					break
-				}
-				argv = argv[1:]
-			}
-			// Unknown env options may change which command actually runs.
-			if len(argv) == 0 || strings.HasPrefix(argv[0], "-") {
+			argv = envCommand(argv[1:])
+			if len(argv) == 0 {
 				return true
 			}
 		case "flatpak":
-			if len(argv) < 2 || argv[1] != "run" {
-				return true
-			}
-			for _, arg := range argv[2:] {
-				if strings.HasPrefix(arg, "--command=") || arg == "--command" {
-					return true
-				}
-				if strings.HasPrefix(arg, "-") {
-					continue
-				}
-				appID, _, _ := strings.Cut(strings.TrimPrefix(arg, "app/"), "/")
-				return terminalName(strings.ToLower(appID[strings.LastIndexByte(appID, '.')+1:]))
-			}
-			return true
+			id := flatpakRunID(argv[1:])
+			return id == "" || terminalName(strings.ToLower(id[strings.LastIndexByte(id, '.')+1:]))
 		default:
 			switch program {
 			case "sh", "bash", "dash", "zsh", "fish", "ksh", "csh", "tcsh", "nu", "perl", "ruby", "node", "php":
@@ -50,6 +27,102 @@ func commandCapable(argv []string) bool {
 		}
 	}
 	return false
+}
+
+// envCommand recognizes options before assignments, including assignments
+// after --. Unrecognized or missing operands leave the command ambiguous.
+func envCommand(args []string) []string {
+options:
+	for len(args) > 0 {
+		opt, value, inline := strings.Cut(args[0], "=")
+		switch opt {
+		case "--":
+			if inline {
+				return nil
+			}
+			args = args[1:]
+			break options
+		case "-", "-i", "--ignore-environment":
+			if inline {
+				return nil
+			}
+		case "-u", "-C", "--unset", "--chdir":
+			if inline {
+				if value == "" || !strings.HasPrefix(opt, "--") {
+					return nil
+				}
+			} else {
+				if len(args) < 2 || args[1] == "" || strings.HasPrefix(args[1], "-") {
+					return nil
+				}
+				args = args[1:]
+			}
+		default:
+			if strings.HasPrefix(opt, "-") {
+				return nil
+			} // includes split-string
+			break options
+		}
+		args = args[1:]
+	}
+	for len(args) > 0 {
+		name, _, assignment := strings.Cut(args[0], "=")
+		if !assignment {
+			break
+		}
+		if name == "" || strings.HasPrefix(name, "-") {
+			return nil
+		}
+		args = args[1:]
+	}
+	if len(args) > 0 && (args[0] == "" || strings.HasPrefix(args[0], "-")) {
+		return nil
+	}
+	return args
+}
+
+// flatpakRunID returns an app ID only for recognized run syntax. Command
+// overrides and unknown options are deliberately not interpreted.
+func flatpakRunID(args []string) string {
+	if len(args) == 0 || args[0] != "run" {
+		return ""
+	}
+	args = args[1:]
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		opt, value, inline := strings.Cut(args[0], "=")
+		if opt == "--" && !inline {
+			args = args[1:]
+			break
+		}
+		switch opt {
+		case "--branch", "--arch", "--runtime", "--runtime-version", "--cwd", "--installation":
+			if inline {
+				if value == "" {
+					return ""
+				}
+			} else {
+				if len(args) < 2 || args[1] == "" || strings.HasPrefix(args[1], "-") {
+					return ""
+				}
+				args = args[1:]
+			}
+		case "--user", "--system", "--file-forwarding", "--no-a11y-bus", "--no-documents-portal":
+			if inline {
+				return ""
+			}
+		default:
+			return ""
+		}
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return ""
+	}
+	id, _, _ := strings.Cut(strings.TrimPrefix(args[0], "app/"), "/")
+	if strings.HasPrefix(id, "-") {
+		return ""
+	}
+	return id
 }
 
 func terminalName(name string) bool {
