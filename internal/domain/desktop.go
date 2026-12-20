@@ -273,21 +273,8 @@ func parseDesktopField(a *Action, area *Rect, field string, value json.Token) bo
 	case ToolLaunch:
 		a.App = text
 		return field == "app" && strings.TrimSpace(text) != ""
-	case ToolFocusWindow, ToolToggleFullscreen, ToolCloseWindow:
-		n, err := strconv.ParseUint(string(num), 10, 64)
-		a.Window = n
-		return field == "window" && err == nil && n > 0
-	case ToolFocusWorkspace:
-		if field != "workspace" {
-			return false
-		}
-		if text == "current" {
-			a.Workspace = -1
-			return true
-		}
-		n, err := strconv.Atoi(string(num))
-		a.Workspace = n
-		return err == nil && n >= 1 && n <= 99
+	case ToolFocusWindow, ToolToggleFullscreen, ToolCloseWindow, ToolFocusWorkspace:
+		return parseDesktopTargetField(a, field, text, num)
 	case ToolHighlight, ToolZoom:
 		if field == "label" {
 			a.Label = text
@@ -323,6 +310,25 @@ func parseDesktopField(a *Action, area *Rect, field string, value json.Token) bo
 		return field == "id" && isString && validDesktopSingleLine(text)
 	}
 	return false
+}
+
+// parseDesktopTargetField reads the window or workspace of a window gesture.
+func parseDesktopTargetField(a *Action, field, text string, num json.Number) bool {
+	if a.Tool != ToolFocusWorkspace {
+		n, err := strconv.ParseUint(string(num), 10, 64)
+		a.Window = n
+		return field == "window" && err == nil && n > 0
+	}
+	if field != "workspace" {
+		return false
+	}
+	if text == "current" {
+		a.Workspace = -1
+		return true
+	}
+	n, err := strconv.Atoi(string(num))
+	a.Workspace = n
+	return err == nil && n >= 1 && n <= 99
 }
 
 func validDesktopReportText(text string, maxRunes int) bool {
