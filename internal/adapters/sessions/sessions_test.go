@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -261,6 +263,158 @@ func TestPrune(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestSessionPathHardening(t *testing.T) {
+	for _, kind := range []string{"directory permissions", "directory symlink", "not a directory", "file permissions", "file symlink", "fifo", "directory as file"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "sessions")
+			switch kind {
+			case "directory permissions":
+				require.NoError(t, os.Mkdir(dir, 0o700))
+				require.NoError(t, os.Chmod(dir, 0o755))
+				_, err := New(dir, zerowrap.Logger{})
+				require.NoError(t, err)
+				info, err := os.Stat(dir)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+				return
+			case "directory symlink":
+				require.NoError(t, os.Symlink(root, dir))
+				_, err := New(dir+"/", zerowrap.Logger{})
+				require.Error(t, err)
+				return
+			case "not a directory":
+				require.NoError(t, os.WriteFile(dir, nil, 0o600))
+				_, err := New(dir, zerowrap.Logger{})
+				require.Error(t, err)
+				return
+			}
+			s, err := New(dir, zerowrap.Logger{})
+			require.NoError(t, err)
+			const id = "20261220-120000-000001"
+			path := filepath.Join(dir, id+fileSuffix)
+			switch kind {
+			case "file permissions":
+				seed(t, s, id, command(start, "private"))
+				for _, read := range []bool{true, false} {
+					require.NoError(t, os.Chmod(path, 0o644))
+					if read {
+						_, err := s.Read(id, 0)
+						require.NoError(t, err)
+					} else {
+						l, err := s.openLog(id, os.O_RDWR|os.O_APPEND)
+						require.NoError(t, err)
+						require.NoError(t, l.Close())
+					}
+					info, err := os.Stat(path)
+					require.NoError(t, err)
+					require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+				}
+				return
+			case "file symlink":
+				target := filepath.Join(root, "target")
+				require.NoError(t, os.WriteFile(target, []byte("untouched"), 0o600))
+				require.NoError(t, os.Chmod(target, 0o644))
+				require.NoError(t, os.Symlink(target, path))
+				t.Cleanup(func() {
+					info, err := os.Stat(target)
+					require.NoError(t, err)
+					require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+				})
+			case "fifo":
+				require.NoError(t, syscall.Mkfifo(path, 0o600))
+			case "directory as file":
+				require.NoError(t, os.Mkdir(path, 0o700))
+			}
+			_, err = s.Read(id, 0)
+			require.Error(t, err)
+			_, err = s.openLog(id, os.O_RDWR|os.O_APPEND)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestAppendLockContention(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := store(t, zerowrap.Logger{})
+		log, _, err := s.Open(start, domain.ModeDesktop, time.Minute)
+		require.NoError(t, err)
+		path := filepath.Join(s.dir, log.ID()+fileSuffix)
+		other, err := os.Open(path)
+		require.NoError(t, err)
+		require.NoError(t, syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+		before := time.Now()
+		require.ErrorIs(t, log.Append(command(start, "blocked")), lockBusyError{})
+		require.Equal(t, 475*time.Millisecond, time.Since(before))
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Zero(t, info.Size())
+		require.NoError(t, other.Close())
+		require.NoError(t, log.Append(command(start, "written")))
+		require.NoError(t, log.Close())
+	})
+}
+
+func TestScanRejectsBadMetadataAndOversizedRecords(t *testing.T) {
+	var logs bytes.Buffer
+	s := store(t, zerowrap.New(zerowrap.Config{Format: "json", Output: &logs}))
+	const id = "20261220-120000-000001"
+	path := filepath.Join(s.dir, id+fileSuffix)
+	recent := start.Add(2 * time.Hour)
+	title := domain.SessionEvent{Type: domain.SessionEventTitle, At: recent, Mode: domain.ModeDesktop, Title: "kept"}
+	seed(t, s, id, command(recent, strings.Repeat("x", maxRecordSize)), command(recent, "valid"), title,
+		domain.SessionEvent{Type: domain.SessionEventTitle, Mode: domain.ModeDesktop, Title: "zero timestamp"},
+		domain.SessionEvent{Type: domain.SessionEventCommand, At: start, Mode: 99})
+	infos, err := s.Recent(1)
+	require.NoError(t, err)
+	require.Len(t, infos, 1)
+	require.Equal(t, domain.ModeDesktop, infos[0].Mode)
+	require.True(t, recent.Equal(infos[0].Last))
+	require.Equal(t, 1, infos[0].Commands)
+	require.Equal(t, "kept", infos[0].Title)
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &entry))
+	require.Equal(t, float64(3), entry["malformed_lines"])
+	n, err := s.Prune(recent, time.Hour)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.FileExists(t, path)
+	l, events, err := s.Open(recent, domain.ModeDesktop, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, id, l.ID())
+	require.Len(t, events, 2)
+	require.ErrorContains(t, l.Append(command(recent, strings.Repeat("x", maxRecordSize))), "record too large")
+	require.NoError(t, l.Close())
+}
+
+func TestAppendRepairsUnterminatedTail(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		t.Run(fmt.Sprintf("valid=%t", valid), func(t *testing.T) {
+			s := store(t, zerowrap.Logger{})
+			l, _, err := s.Open(start, domain.ModeDesktop, time.Minute)
+			require.NoError(t, err)
+			line, err := json.Marshal(command(start, "old"))
+			require.NoError(t, err)
+			tail := line
+			want := "> user: old\n> user: new"
+			if !valid {
+				tail = line[:len(line)-1]
+				want = "> user: new"
+			}
+			path := filepath.Join(s.dir, l.ID()+fileSuffix)
+			require.NoError(t, os.WriteFile(path, tail, 0o600))
+			require.NoError(t, l.Append(command(start, "new")))
+			require.NoError(t, l.Close())
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.True(t, bytes.HasPrefix(raw, append(tail, '\n')))
+			got, err := s.Read(l.ID(), 0)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
 		})
 	}
 }
