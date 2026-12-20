@@ -89,19 +89,21 @@ func TestReportOwnerDrain(t *testing.T) {
 				t.Skipf("neferwl unavailable: %v", err)
 			}
 			isolate(t)
-			ctx := testContext(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
 			s, err := session.Start(ctx, session.Options{Bin: bin, Size: "1024x640", TTL: time.Minute})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
-			presented := make(chan struct{})
+			presented := make(chan int32, 1)
 			var once sync.Once
 			o := gui.Start(gui.Options{Top: true, Display: waylandSocket(t, s.RuntimeDir),
-				OnReportFrame: func() { once.Do(func() { close(presented) }) }})
+				OnReportGeometry: func(width int32) { once.Do(func() { presented <- width }) }})
 			t.Cleanup(func() { require.NoError(t, o.Close()); require.NoError(t, o.Err()) })
 			o.Show(domain.View{Phase: domain.PhaseDone, Report: true, Message: "Persistent report"})
 			drained := o.Drain()
+			var width int32
 			select {
-			case <-presented:
+			case width = <-presented:
 			case <-drained:
 				t.Fatal("drained before presenting the report")
 			case <-ctx.Done():
@@ -117,9 +119,9 @@ func TestReportOwnerDrain(t *testing.T) {
 				c, err := s.Dial(ctx)
 				require.NoError(t, err)
 				defer c.Close()
-				// Centered 460px report; close is 26px from its right edge,
-				// 23px below the card top (98px pill edge + 8px gap).
-				_, err = c.PointerMove(ctx, 716, 129)
+				// The report can use fallback sizing if output geometry isn't
+				// known at open. Use the actual presented width, not 460px.
+				_, err = c.PointerMove(ctx, (1024+int(width))/2-26, 129)
 				require.NoError(t, err)
 				_, err = c.PointerClick(ctx, "left")
 				require.NoError(t, err)

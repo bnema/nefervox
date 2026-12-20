@@ -50,6 +50,9 @@ type Options struct {
 	// OnReportFrame is an optional nonblocking hook on the owner goroutine,
 	// called when the compositor acknowledges the settled report frame.
 	OnReportFrame func()
+	// OnReportGeometry optionally receives the settled report surface width
+	// on the owner goroutine when its frame callback arrives. It must not block.
+	OnReportGeometry func(width int32)
 }
 
 // Overlay implements ports.Overlay. Show never blocks.
@@ -185,10 +188,12 @@ type owner struct {
 	closed bool
 	// bubble is the message bubble's surface ID, zero without one;
 	// bubbleClosed says the compositor closed it.
-	bubble        neferclient.SurfaceID
-	bubbleClosed  bool
-	reportFrame   bool
-	onReportFrame func()
+	bubble           neferclient.SurfaceID
+	bubbleClosed     bool
+	reportFrame      bool
+	onReportFrame    func()
+	onReportGeometry func(int32)
+	reportWidth      int32
 }
 
 // Closed: the compositor closed a surface. Without the pill the overlay
@@ -203,9 +208,14 @@ func (w *owner) Closed(id neferclient.SurfaceID) {
 }
 
 func (w *owner) Frame(id neferclient.SurfaceID) {
-	if id == w.bubble && w.reportFrame && w.onReportFrame != nil {
+	if id == w.bubble && w.reportFrame {
 		w.reportFrame = false
-		w.onReportFrame()
+		if w.onReportFrame != nil {
+			w.onReportFrame()
+		}
+		if w.onReportGeometry != nil {
+			w.onReportGeometry(w.reportWidth)
+		}
 	}
 }
 
@@ -275,11 +285,12 @@ func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 		},
 	}
 	s = gui.NewSurface(h.conn, surf, cfgGUI, h.m, func(f *nefergui.Frame, m *model) {
-		_, _, scale := surf.Size()
+		width, _, scale := surf.Size()
 		now := time.Now()
 		m.layout.view(f, m, now, scale)
-		if h.owner.onReportFrame != nil && len(m.stack.entries) != 0 {
+		if (h.owner.onReportFrame != nil || h.owner.onReportGeometry != nil) && len(m.stack.entries) != 0 {
 			e := m.stack.entries[0]
+			h.owner.reportWidth = width
 			h.owner.reportFrame = e.message.kind == bubbleReport && now.Sub(e.enteredAt) >= bubbleIn
 		}
 	})
@@ -516,7 +527,7 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 	}
 	// The input region stays the click-through one from the layer config.
 	s = gui.NewSurface(conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, m, viewNow)
-	w := &owner{id: s.ID(), onReportFrame: opts.OnReportFrame}
+	w := &owner{id: s.ID(), onReportFrame: opts.OnReportFrame, onReportGeometry: opts.OnReportGeometry}
 	router := gui.NewRouter(w)
 	router.Add(s)
 	b.host, b.w = &connHost{owner: w, conn: conn, router: router, m: m, log: opts.Log}, w
