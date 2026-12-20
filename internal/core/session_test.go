@@ -191,3 +191,32 @@ func TestWaitOverlayDrain(t *testing.T) {
 		})
 	}
 }
+
+func TestDesktopHighlightAndDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		drain, highlight, cancel, want time.Duration
+	}{
+		{"highlight outlasts bubbles", time.Second, 5 * time.Second, 0, 5 * time.Second},
+		{"bubbles outlast highlight", 5 * time.Second, time.Second, 0, 5 * time.Second},
+		{"cancel both", 0, 5 * time.Second, time.Second, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o := portsmocks.NewMockOverlay(t)
+				drained := make(chan struct{})
+				cmds := make(chan domain.Press, 1)
+				o.EXPECT().Drain().Return(drained).Once()
+				start := time.Now()
+				if tc.drain > 0 {
+					time.AfterFunc(tc.drain, func() { close(drained) })
+				}
+				if tc.cancel > 0 {
+					time.AfterFunc(tc.cancel, func() { cmds <- domain.Press{Cmd: domain.CommandCancel} })
+				}
+				waitOverlayDrain(t.Context(), o, cmds, start.Add(tc.highlight))
+				assert.Equal(t, tc.want, time.Since(start))
+			})
+		})
+	}
+}

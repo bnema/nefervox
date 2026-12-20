@@ -67,6 +67,8 @@ type Session struct {
 	Command ports.CommandSink
 	// ConfirmTimeout bounds a confirmation prompt; zero uses 15 seconds.
 	ConfirmTimeout time.Duration
+	// DesktopHighlight is the independent hold for a successful desktop command.
+	DesktopHighlight time.Duration
 	// Log receives save failures and ignored presses; the zero Logger discards.
 	Log zerowrap.Logger
 
@@ -121,6 +123,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 	if start.IsZero() {
 		start = time.Now()
 	}
+	var highlightUntil time.Time
 	defer func() {
 		canceled := errors.Is(err, domain.ErrCanceled) || errors.Is(err, context.Canceled)
 		if err != nil && !canceled {
@@ -132,7 +135,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
 		}
 		if !canceled {
-			WaitOverlayDrain(ctx, s.Overlay, cmds)
+			waitOverlayDrain(ctx, s.Overlay, cmds, highlightUntil)
 		}
 		err = errors.Join(err, s.Overlay.Close())
 	}()
@@ -499,6 +502,9 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		if err != nil {
 			return err
 		}
+		if mode == domain.ModeDesktop && s.DesktopHighlight > 0 {
+			highlightUntil = time.Now().Add(s.DesktopHighlight)
+		}
 		s.stats.StopToFinal = time.Since(decided)
 		stopWatch()
 		<-watchDone // Hand key presses back to drain before showing the summary.
@@ -646,16 +652,35 @@ func ErrorDisplayDuration(message string) time.Duration {
 // WaitOverlayDrain lets the overlay finish presenting messages, bounded even
 // when hover prevents expiry. A new press or canceled context dismisses it.
 func WaitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan domain.Press) {
+	waitOverlayDrain(ctx, overlay, cmds, time.Time{})
+}
+
+func waitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan domain.Press, highlightUntil time.Time) {
 	if ctx.Err() != nil {
 		return
 	}
 	timer := time.NewTimer(60 * time.Second)
 	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-cmds:
-	case <-overlay.Drain():
-	case <-timer.C:
+	drain, capC := overlay.Drain(), timer.C
+	var highlight <-chan time.Time
+	if remaining := time.Until(highlightUntil); remaining > 0 {
+		hold := time.NewTimer(remaining)
+		defer hold.Stop()
+		highlight = hold.C
+	}
+	for capC != nil || highlight != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-cmds:
+			return
+		case <-drain:
+			drain, capC = nil, nil
+		case <-capC:
+			drain, capC = nil, nil
+		case <-highlight:
+			highlight = nil
+		}
 	}
 }
 

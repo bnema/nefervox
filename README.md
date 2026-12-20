@@ -138,8 +138,10 @@ to stop a command.
 
 A Desktop command allows up to 12 model turns, 40 actions and 8 `look` images
 within `agent.timeout`. A `steps` chain counts as one action and runs up to
-10 sub-actions. The highlight ring and summary stay for
-`agent.highlight`; Ctrl+C ends the CLI's highlight wait early.
+10 sub-actions. The highlight ring stays for `agent.highlight`, independently of the
+summary bubble. A voice command waits for both the ring and the bubble stack
+to finish (with a 60-second cap on the bubble wait); cancel dismisses both
+immediately. Ctrl+C ends the CLI's highlight wait early.
 
 **Limitations.** `look` refuses rotated screens (90° or 270°): the capture
 does not report the screen transform, so image points could not be mapped to
