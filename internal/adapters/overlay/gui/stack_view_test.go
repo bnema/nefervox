@@ -1,0 +1,40 @@
+package gui
+
+import (
+	"testing"
+	"time"
+
+	"bnema.dev/nefergui"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestStackInputRects(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		top            bool
+		olderY, newerY int32
+	}{
+		{"above pill", false, 32, 72},
+		{"below pill", true, 48, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testRenderer(t)
+			start := time.Now()
+			m := newModel(tc.top)
+			m.stack.add(bubbleMessage{text: "Older"}, start)
+			m.stack.add(bubbleMessage{text: "Newer", kind: bubbleError}, start)
+			m.layout = stackLayout{boxes: map[uint64]bubbleBox{1: {80, 32}, 2: {100, 32}}, icons: make(iconCache)}
+			r.Resize(200, 112, 1)
+			var out nefergui.Output
+			ok, err := r.Render(&out, m, func(f *nefergui.Frame, m *model) { m.layout.view(f, m, start.Add(bubbleIn), 2) })
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, []nefergui.Rect{{X: 60, Y: tc.olderY, Width: 80, Height: 32}, {X: 50, Y: tc.newerY, Width: 100, Height: 32}}, out.InputRects)
+			for key := range m.layout.icons {
+				assert.Equal(t, 32, key.size)
+			}
+			assert.True(t, r.HitWithin(100, float64(tc.newerY)+10, "bubble-2"))
+		})
+	}
+}

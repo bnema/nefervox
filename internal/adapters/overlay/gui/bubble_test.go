@@ -58,6 +58,8 @@ func renderAt(t *testing.T, r *nefergui.Renderer, w, h int, m *model, v func(*ne
 	require.True(t, ok)
 }
 
+func bubbleNow(f *nefergui.Frame, m *model) { bubbleView(f, m, time.Now(), true) }
+
 func TestBubbleSizeFitsText(t *testing.T) {
 	r := testRenderer(t)
 	sw, sh, err := bubbleSize(r, doneModel(false, "Done."))

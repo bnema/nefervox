@@ -27,6 +27,8 @@ type model struct {
 	levels  [bars]float64
 	sampled time.Time
 	message bubbleMessage
+	stack   messageStack
+	layout  stackLayout
 	top     bool // the overlay sits at the top edge: the bubble goes below the pill
 	// bubbleAt is when the bubble surface could first draw; zero until then.
 	// Its slide and fade run from there.
@@ -40,8 +42,12 @@ func (m *model) set(v domain.View, now time.Time) {
 		m.since = now
 		m.levels = [bars]float64{}
 	}
+	msg := messageFor(v)
+	if msg.text != "" && (v.Phase != m.v.Phase || msg != m.message) {
+		m.stack.add(msg, now)
+	}
 	m.v = v
-	m.message = messageFor(v)
+	m.message = msg
 }
 
 // animate samples the level and reports whether the view changes over time.

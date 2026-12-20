@@ -23,11 +23,11 @@ func NewBubbleDriver(host BubbleHost, log zerowrap.Logger) *BubbleDriver {
 // Show sets the view and syncs the bubble, sized by the estimate.
 func (d *BubbleDriver) Show(v domain.View, now time.Time) {
 	d.b.m.set(v, now)
-	d.b.sync(nil)
+	d.b.sync(nil, now)
 }
 
-func (d *BubbleDriver) Draw(now time.Time)         { d.b.draw(now) }
-func (d *BubbleDriver) Animate(now time.Time) bool { return d.b.animate(now) }
+func (d *BubbleDriver) Draw(_ time.Time)           { d.b.draw() }
+func (d *BubbleDriver) Animate(now time.Time) bool { return d.b.nextFrame(now) == tick }
 func (d *BubbleDriver) Closed(id neferclient.SurfaceID) {
 	d.b.w.Closed(id)
 }

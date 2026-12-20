@@ -67,7 +67,7 @@ type layerError struct{ msg string }
 
 func (e *layerError) Error() string { return e.msg }
 
-func TestBubbleOpensOnSummaryOnly(t *testing.T) {
+func TestBubbleOpensOnMessage(t *testing.T) {
 	host := overlaymocks.NewMockBubbleHost(t)
 	log, _ := logger()
 	d := gui.NewBubbleDriver(host, log)
@@ -103,12 +103,12 @@ func TestBubbleReplacedOnNewText(t *testing.T) {
 	host.EXPECT().Open(mock.Anything).Return(second, nil).Once()
 	d.Show(done("Second, a longer summary."), now)
 	assert.True(t, d.Open())
-	assert.False(t, d.Animate(now), "the new bubble's slide waits for its own first draw")
+	assert.True(t, d.Animate(now), "adding a message starts a slide")
 	d.Draw(now)
 	assert.True(t, d.Animate(now))
 }
 
-func TestBubbleClosesWhenMessageGoes(t *testing.T) {
+func TestBubbleSurvivesMessageLessView(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		next domain.View
@@ -125,9 +125,8 @@ func TestBubbleClosesWhenMessageGoes(t *testing.T) {
 			host.EXPECT().Open(mock.Anything).Return(s, nil).Once()
 			d.Show(done("Done."), time.Now())
 
-			s.EXPECT().Close().Return(nil).Once()
 			d.Show(tc.next, time.Now())
-			assert.False(t, d.Open())
+			assert.True(t, d.Open())
 		})
 	}
 }
@@ -142,7 +141,7 @@ func TestBubbleAnimateAndCompositorClose(t *testing.T) {
 	host.EXPECT().Open(mock.Anything).Return(s, nil).Once()
 	start := time.Now()
 	d.Show(done("Done."), start)
-	assert.False(t, d.Animate(start), "not before the surface can draw")
+	assert.True(t, d.Animate(start))
 
 	d.Draw(start)
 	assert.True(t, d.Animate(start.Add(gui.BubbleIn/2)))
@@ -158,18 +157,6 @@ func TestBubbleAnimateAndCompositorClose(t *testing.T) {
 	assert.False(t, d.Open())
 	assert.False(t, d.Animate(start.Add(gui.BubbleIn/4)), "no bubble, no frames")
 	assert.False(t, d.PillClosed(), "the pill stays")
-}
-
-// A bubble that never got a renderer never animates.
-func TestBubbleNeverConfiguredStill(t *testing.T) {
-	host := overlaymocks.NewMockBubbleHost(t)
-	log, _ := logger()
-	d := gui.NewBubbleDriver(host, log)
-	host.EXPECT().Open(mock.Anything).Return(surface(t, 7, nil), nil).Once()
-	now := time.Now()
-	d.Show(done("Done."), now)
-	d.Draw(now)
-	assert.False(t, d.Animate(now.Add(time.Millisecond)))
 }
 
 // Bubble failures are logged with their step and the type of the innermost

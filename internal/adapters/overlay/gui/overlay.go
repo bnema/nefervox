@@ -196,8 +196,7 @@ func (w *owner) Closed(id neferclient.SurfaceID) {
 	}
 }
 
-func viewNow(f *nefergui.Frame, m *model)   { view(f, m, time.Now()) }
-func bubbleNow(f *nefergui.Frame, m *model) { bubbleView(f, m, time.Now(), true) }
+func viewNow(f *nefergui.Frame, m *model) { view(f, m, time.Now()) }
 
 // BubbleHost opens the bubble's layer surfaces, hosted on the overlay's
 // connection and drawing the overlay's model.
@@ -229,7 +228,16 @@ func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := gui.NewSurface(h.conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, h.m, bubbleNow)
+	cfgGUI := gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}, InputRegion: true,
+		OnPointer: func(ev *neferclient.PointerEvent) bool {
+			h.m.stack.hover(ev.Kind != neferclient.PointerLeave, time.Now())
+			return true
+		},
+	}
+	s := gui.NewSurface(h.conn, surf, cfgGUI, h.m, func(f *nefergui.Frame, m *model) {
+		_, _, scale := surf.Size()
+		m.layout.view(f, m, time.Now(), scale)
+	})
 	h.router.Add(s)
 	return &hosted{Surface: s, router: h.router}, nil
 }
@@ -248,42 +256,56 @@ func (s *hosted) Close() error {
 // bubble owns the surface while a message is shown. Its
 // failures are logged and close the bubble: the pill goes on without it.
 type bubble struct {
-	host    BubbleHost
-	w       *owner
-	m       *model
-	top     bool
-	log     zerowrap.Logger
-	s       BubbleSurface
-	message bubbleMessage
-	phase   domain.Phase
+	host          BubbleHost
+	w             *owner
+	m             *model
+	top           bool
+	log           zerowrap.Logger
+	s             BubbleSurface
+	width, height int32
 }
 
-// sync shows the model's message, if any, on a surface sized to it,
-// replacing it on message or phase changes and closing it when there is no
-// message. The pill's renderer shares the bubble's fonts and styles; nil
-// estimates the size.
-func (b *bubble) sync(measure *nefergui.Renderer) {
-	msg, phase := b.m.message, b.m.v.Phase
-	if b.s != nil && msg == b.message && phase == b.phase {
+// sync measures added entries and only replaces the layer when its size changes.
+func (b *bubble) sync(measure *nefergui.Renderer, now time.Time) {
+	stack := &b.m.stack
+	stack.expire(now)
+	if len(stack.entries) == 0 {
+		b.close()
+		return
+	}
+	if b.m.layout.icons == nil {
+		b.m.layout.icons = make(iconCache)
+	}
+	boxes := make(map[uint64]bubbleBox, len(stack.entries))
+	var w int32
+	h := int32(stackGap)
+	for _, e := range stack.entries {
+		box, ok := b.m.layout.boxes[e.id]
+		if !ok {
+			bw, bh, err := bubbleSize(measure, &model{message: e.message})
+			if err != nil {
+				b.fail("measure", err)
+				return
+			}
+			box = bubbleBox{bw, bh - bubbleSlide - tailH + 20}
+		}
+		boxes[e.id] = box
+		w = max(w, box.w)
+		h += box.h + stackGap
+	}
+	b.m.layout.boxes = boxes
+	if b.s != nil && b.width == w && b.height == h {
 		return
 	}
 	b.close()
-	if msg.text == "" {
-		return
-	}
-	b.m.bubbleAt = time.Time{}
-	w, h, err := bubbleSize(measure, b.m)
-	if err != nil {
-		b.fail("measure", err)
-		return
-	}
 	s, err := b.host.Open(bubbleLayer(b.top, w, h))
 	if err != nil {
 		b.fail("open", err)
 		return
 	}
-	b.s, b.message, b.phase = s, msg, phase
+	b.s, b.width, b.height = s, w, h
 	b.w.bubble, b.w.bubbleClosed = s.ID(), false
+	b.m.stack.hover(false, now)
 }
 
 // close removes the bubble's surface, if any.
@@ -314,9 +336,27 @@ func (b *bubble) fail(op string, err error) {
 	b.close()
 }
 
-// animate reports whether a live bubble is still sliding in.
-func (b *bubble) animate(now time.Time) bool {
-	return b.s != nil && b.m.bubbleFading(now)
+// nextFrame wakes at the next fade deadline or while a slide/fade is active.
+func (b *bubble) nextFrame(now time.Time) time.Duration {
+	if b.s == nil {
+		return 0
+	}
+	var wait time.Duration
+	for _, e := range b.m.stack.entries {
+		if now.Sub(e.slideAt) < bubbleIn+tick {
+			return tick
+		}
+		if b.m.stack.paused.IsZero() {
+			d := e.fadeAt.Sub(now)
+			if d <= 0 {
+				return tick
+			}
+			if wait == 0 || d < wait {
+				wait = d
+			}
+		}
+	}
+	return wait
 }
 
 // wake and timer are the bubble surface's channels; nil (never ready)
@@ -335,19 +375,14 @@ func (b *bubble) timer() <-chan time.Time {
 	return b.s.Timer()
 }
 
-// draw starts the bubble's slide once its renderer exists, then draws it.
-// A bubble the compositor closed is dropped.
-func (b *bubble) draw(now time.Time) {
+// draw drops a bubble surface the compositor closed.
+func (b *bubble) draw() {
 	if b.s == nil {
 		return
 	}
 	if b.w.bubbleClosed {
 		b.close()
 		return
-	}
-	if b.m.bubbleAt.IsZero() && b.s.Renderer() != nil {
-		b.m.bubbleAt = now
-		b.s.Invalidate()
 	}
 	if err := b.s.Draw(); err != nil {
 		b.fail("draw", err)
@@ -387,9 +422,23 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 	router.Add(s)
 	b.host, b.w = &connHost{conn: conn, router: router, m: m}, w
 
-	ticker := time.NewTicker(tick)
-	defer ticker.Stop()
+	frame := time.NewTimer(time.Hour)
+	frame.Stop()
+	defer frame.Stop()
 	for {
+		var frameC <-chan time.Time
+		now := time.Now()
+		wait := b.nextFrame(now)
+		switch m.v.Phase {
+		case domain.PhaseRecording, domain.PhaseTranscribing, domain.PhaseWorking:
+			if wait == 0 || wait > tick {
+				wait = tick
+			}
+		}
+		if wait > 0 {
+			frame.Reset(wait)
+			frameC = frame.C
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -400,25 +449,32 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 		case v := <-views:
 			m.set(v, time.Now())
 			s.Invalidate()
-			b.sync(s.Renderer())
-		case now := <-ticker.C:
+			b.sync(s.Renderer(), time.Now())
+			if b.s != nil {
+				b.s.Invalidate()
+			}
+		case now := <-frameC:
 			if m.animate(now) {
 				s.Invalidate()
 			}
-			if b.animate(now) {
-				b.s.Invalidate()
+			if b.s != nil {
+				b.sync(s.Renderer(), now)
+				if b.s != nil {
+					b.s.Invalidate()
+				}
 			}
 		case <-s.Wake():
 		case <-s.Timer(): // a frame waits for the GPU
 		case <-b.wake():
 		case <-b.timer():
 		}
+		frame.Stop()
 		if w.closed {
 			return nil
 		}
 		if err := s.Draw(); err != nil {
 			return fmt.Errorf("overlay: %w", err)
 		}
-		b.draw(time.Now())
+		b.draw()
 	}
 }
