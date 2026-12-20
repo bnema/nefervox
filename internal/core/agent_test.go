@@ -764,3 +764,72 @@ func TestAgentHandAuthorization(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentSteps(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		failure         error
+		decline, budget bool
+	}{
+		{name: "all succeed"}, {name: "middle failure", failure: domain.ErrActionFailed},
+		{name: "decline", decline: true}, {name: "abort", failure: domain.ErrStaleTarget},
+		{name: "one budget charge", budget: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentFixture(t)
+			f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+			f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
+			if tt.budget {
+				f.set.Limits.MaxActions = 1
+			}
+			// A middle tool failure can consume only one of these two error slots.
+			f.set.Limits.MaxToolErrors = 2
+			f.ready()
+			first := domain.Action{Tool: domain.ToolFocusWindow, Window: 1}
+			hand := domain.Action{Tool: domain.ToolTypeText, Text: "hello"}
+			last := domain.Action{Tool: domain.ToolToggleFullscreen, Window: 1}
+			one := f.ws.EXPECT().Run(mock.Anything, first).Return(domain.ToolResult{Text: "ok: focused"}, nil).Once()
+			auth := f.ws.EXPECT().Authorize(hand).Return("Approve?", tt.decline).Once().NotBefore(one)
+			want := "1 ok: focused\n2 ok: typed\n3 ok: toggled"
+			if tt.decline {
+				c := portsmocks.NewMockConfirmer(t)
+				f.a.Confirm = c
+				pause := f.ws.EXPECT().Pause().Return().Once().NotBefore(auth)
+				asked := c.EXPECT().Confirm(mock.Anything, "Approve?").Return(false, nil).Once().NotBefore(pause)
+				f.ws.EXPECT().Resume().Return().Once().NotBefore(asked)
+				want = "1 ok: focused\n2 failed: " + domain.ErrDeclined.Error() + "\n3 not run"
+			} else {
+				two := f.ws.EXPECT().Run(mock.Anything, hand).Return(domain.ToolResult{Text: "typed"}, tt.failure).Once().NotBefore(auth)
+				if tt.failure == nil {
+					f.ws.EXPECT().Run(mock.Anything, last).Return(domain.ToolResult{Text: "toggled"}, nil).Once().NotBefore(two)
+				} else {
+					want = "1 ok: focused\n2 failed: " + tt.failure.Error() + "\n3 not run"
+				}
+			}
+			var expected error
+			switch {
+			case tt.budget:
+				expected = domain.ErrAgentLimit
+			case tt.failure == domain.ErrStaleTarget:
+				expected = tt.failure
+			default:
+				f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+			}
+			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+				const args = `{"actions":[{"tool":"focus_window","args":{"window":1}},{"tool":"type_text","args":{"text":"hello"}},{"tool":"toggle_fullscreen","args":{"window":1}}]}`
+				require.Equal(t, domain.ToolResult{CallID: "chain", Text: want, IsError: tt.failure != nil || tt.decline}, act(domain.ToolCall{ID: "chain", Name: "steps", Args: []byte(args)}))
+				switch {
+				case tt.budget:
+					require.Equal(t, domain.ErrAgentLimit.Error(), act(domain.ToolCall{Name: "steps", Args: []byte(args)}).Text)
+				case expected != nil:
+					require.Equal(t, "not executed", act(domain.ToolCall{Name: "steps", Args: []byte(args)}).Text)
+				default:
+					require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+				}
+				return 2, nil
+			})
+			_, err := f.submit(t.Context())
+			require.ErrorIs(t, err, expected)
+		})
+	}
+}

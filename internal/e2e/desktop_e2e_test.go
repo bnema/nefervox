@@ -303,9 +303,22 @@ func TestDesktopKeyboard(t *testing.T) {
 	// Use a predictable shell without startup scripts or disk history.
 	d := newDesktopWithCommand(t, ctx, "foot env ENV=/dev/null HISTFILE=/dev/null /bin/sh")
 	ex := d.executors(t)
+	title := watchTitle(t, ctx, d.display, "nvx-typed")
+	x, err := ex.Open(ctx, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, x.Close()) })
+	for _, a := range []domain.Action{{Tool: domain.ToolLook}, {Tool: domain.ToolTypeText, Text: `printf '\033]2;nvx-typed\007'`}, {Tool: domain.ToolPressKey, Keys: "return"}} {
+		_, err := x.Run(ctx, a)
+		require.NoError(t, err, "%s", a.Tool)
+	}
+	awaitTitle(t, ctx, title)
+}
+
+func watchTitle(t *testing.T, ctx context.Context, display, want string) <-chan struct{} {
+	t.Helper()
 	// The control Window type has no title. Listen for OSC-2's effect on
 	// the isolated session's foreign-toplevel protocol instead.
-	conn, err := neferclient.Connect(ctx, d.display)
+	conn, err := neferclient.Connect(ctx, display)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
 	title := make(chan struct{}, 1)
@@ -313,7 +326,7 @@ func TestDesktopKeyboard(t *testing.T) {
 		m := wlr.NewForeignToplevelManager(c)
 		m.OnToplevel(func(h *wlr.ForeignToplevelHandle) {
 			h.OnTitle(func(s string) {
-				if s == "nvx-typed" {
+				if s == want {
 					select {
 					case title <- struct{}{}:
 					default:
@@ -324,13 +337,11 @@ func TestDesktopKeyboard(t *testing.T) {
 		return m
 	})
 	require.NoError(t, err)
-	x, err := ex.Open(ctx, true)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, x.Close()) })
-	for _, a := range []domain.Action{{Tool: domain.ToolLook}, {Tool: domain.ToolTypeText, Text: `printf '\033]2;nvx-typed\007'`}, {Tool: domain.ToolPressKey, Keys: "return"}} {
-		_, err := x.Run(ctx, a)
-		require.NoError(t, err, "%s", a.Tool)
-	}
+	return title
+}
+
+func awaitTitle(t *testing.T, ctx context.Context, title <-chan struct{}) {
+	t.Helper()
 	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	select {
@@ -381,4 +392,44 @@ func TestDesktopAgentHands(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Typed in both windows.", result.Summary)
 	require.Equal(t, d.b, d.state(t, ctx).FocusedID())
+}
+
+func TestDesktopAgentSteps(t *testing.T) {
+	ctx := testContext(t)
+	d := newDesktopWithCommand(t, ctx, "foot env ENV=/dev/null HISTFILE=/dev/null /bin/sh")
+	title := watchTitle(t, ctx, d.display, "nvx-steps")
+	chat := aimocks.NewMockChat(t)
+	confirm := portsmocks.NewMockConfirmer(t)
+	confirm.EXPECT().Confirm(mock.Anything, `Let the agent click and type in "foot"?`).Return(true, nil).Once()
+	first := chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
+		for _, msg := range r.Messages {
+			for _, part := range msg.Parts {
+				if text, ok := part.(ai.Text); ok && strings.Contains(text.Text, "Desktop state.") {
+					id, _ := briefWindows(t, text.Text)
+					args := fmt.Sprintf(`{"actions":[{"tool":"focus_window","args":{"window":%d}},{"tool":"click","args":{"x":512,"y":320}},{"tool":"type_text","args":{"text":%q}},{"tool":"press_key","args":{"keys":"return"}}]}`, id, `printf '\033]2;nvx-steps\007'`)
+					return stream(call("look", "look", `{}`), call("chain", "steps", args), ai.Done{}), nil
+				}
+			}
+		}
+		t.Fatal("missing desktop brief")
+		return nil, nil
+	}).Once()
+	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
+		for _, msg := range r.Messages {
+			for _, part := range msg.Parts {
+				if res, ok := part.(ai.ToolResult); ok && res.CallID == "chain" {
+					require.False(t, res.IsError, "%v", res.Parts)
+					require.Contains(t, res.Parts[0].(ai.Text).Text, "4 ok: pressed return")
+					return stream(call("done", "finish", `{"summary":"Changed the title."}`), ai.Done{}), nil
+				}
+			}
+		}
+		t.Fatal("missing steps result")
+		return nil, nil
+	}).Once().NotBefore(first)
+	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Modes: map[domain.CommandMode]ports.Executors{domain.ModeDesktop: d.executors(t)}, Confirm: confirm}
+	result, err := a.Submit(ctx, domain.ModeDesktop, "Change this terminal's title")
+	require.NoError(t, err)
+	require.Equal(t, "Changed the title.", result.Summary)
+	awaitTitle(t, ctx, title)
 }

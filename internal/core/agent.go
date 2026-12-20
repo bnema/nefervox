@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -167,7 +168,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				return abort(err)
 			}
 			action, err := tools.Parse(call)
-			if err != nil || action.Tool == domain.ToolLook && !vision {
+			if err != nil || (action.Tool == domain.ToolLook || action.Tool == domain.ToolSteps) && !vision {
 				return toolError(domain.ErrBadToolCall)
 			}
 			if action.Tool == domain.ToolFinish {
@@ -211,36 +212,69 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				}
 				return domain.ToolResult{}, true
 			}
-			if tools.Confirm(action) {
-				if result, ok := confirm(func() string { return ws.Prompt(action) }); !ok {
-					return result
+			count := func() {
+				if actions == 0 {
+					firstAction = time.Since(start)
 				}
+				actions++
 			}
-			if prompt, need := ws.Authorize(action); need {
-				if result, ok := confirm(func() string { return prompt }); !ok {
-					return result
+			execute := func(action domain.Action, countAction bool) domain.ToolResult {
+				if err := runError(); err != nil {
+					return abort(err)
 				}
-				ws.Granted(action)
+				if tools.Confirm(action) {
+					if result, ok := confirm(func() string { return ws.Prompt(action) }); !ok {
+						return result
+					}
+				}
+				if prompt, need := ws.Authorize(action); need {
+					if result, ok := confirm(func() string { return prompt }); !ok {
+						return result
+					}
+					ws.Granted(action)
+				}
+				if countAction {
+					count()
+				}
+				if action.Tool == domain.ToolLook {
+					shots++
+				}
+				result, err := ws.Run(turnCtx, action)
+				if ctxErr := runError(); ctxErr != nil {
+					return abort(ctxErr)
+				}
+				if errors.Is(err, domain.ErrActionFailed) || errors.Is(err, domain.ErrActionUncertain) {
+					return toolError(err)
+				}
+				if err != nil {
+					return abort(err)
+				}
+				return result
 			}
-			if actions == 0 {
-				firstAction = time.Since(start)
+			if action.Tool == domain.ToolSteps {
+				count()
+				lines := make([]string, 0, len(action.Steps))
+				for i, step := range action.Steps {
+					if res.IsError {
+						lines = append(lines, fmt.Sprintf("%d not run", i+1))
+						continue
+					}
+					result := execute(step, false)
+					res.IsError = result.IsError
+					if res.IsError {
+						lines = append(lines, fmt.Sprintf("%d failed: %s", i+1, result.Text))
+					} else {
+						lines = append(lines, fmt.Sprintf("%d ok: %s", i+1, strings.TrimPrefix(result.Text, "ok: ")))
+					}
+				}
+				res.Text = strings.Join(lines, "\n")
+			} else {
+				res = execute(action, true)
+				res.CallID = call.ID
 			}
-			actions++
-			if action.Tool == domain.ToolLook {
-				shots++
+			if !res.IsError {
+				toolErrors = 0
 			}
-			res, err = ws.Run(turnCtx, action)
-			res.CallID = call.ID
-			if ctxErr := runError(); ctxErr != nil {
-				return abort(ctxErr)
-			}
-			if errors.Is(err, domain.ErrActionFailed) || errors.Is(err, domain.ErrActionUncertain) {
-				return toolError(err)
-			}
-			if err != nil {
-				return abort(err)
-			}
-			toolErrors = 0
 			return res
 		}
 		act := func(call domain.ToolCall) domain.ToolResult {
