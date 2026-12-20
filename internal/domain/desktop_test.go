@@ -222,3 +222,24 @@ func TestDesktopSteps(t *testing.T) {
 	_, err = off.Parse(domain.ToolCall{Name: "steps", Args: []byte(wrap(focus + "," + click))})
 	require.ErrorIs(t, err, domain.ErrBadToolCall)
 }
+
+func TestWithoutHandsRejectsHandTools(t *testing.T) {
+	on, off := domain.DesktopTools(), domain.DesktopTools().WithoutHands()
+	for _, tt := range []struct {
+		tool domain.ToolName
+		args string
+	}{
+		{domain.ToolClick, `{"x":1,"y":2}`},
+		{domain.ToolScroll, `{"x":1,"y":2,"dy":3}`},
+		{domain.ToolTypeText, `{"text":"hello"}`},
+		{domain.ToolPressKey, `{"keys":"ctrl+t"}`},
+	} {
+		t.Run(string(tt.tool), func(t *testing.T) {
+			call := domain.ToolCall{Name: string(tt.tool), Args: []byte(tt.args)}
+			_, err := on.Parse(call)
+			require.NoError(t, err)
+			_, err = off.Parse(call)
+			require.ErrorIs(t, err, domain.ErrBadToolCall)
+		})
+	}
+}

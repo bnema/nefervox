@@ -122,12 +122,18 @@ func (t ToolSet) WithoutHands() ToolSet {
 	parse := t.Parse
 	t.Parse = func(c ToolCall) (Action, error) {
 		a, err := parse(c)
+		if err != nil {
+			return Action{}, err
+		}
+		if IsHand(a.Tool) {
+			return Action{}, ErrBadToolCall
+		}
 		for _, step := range a.Steps {
 			if IsHand(step.Tool) {
 				return Action{}, ErrBadToolCall
 			}
 		}
-		return a, err
+		return a, nil
 	}
 
 	return t
