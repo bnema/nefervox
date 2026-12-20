@@ -111,16 +111,27 @@ type conversation struct {
 	model, cliName, system string
 	tools                  []ai.Tool
 	history                []ai.Message
+	images                 []imagePosition
 	pending                []domain.ToolResult
+}
+
+// imagePosition tracks retained images without adding planner metadata to AI parts.
+type imagePosition struct {
+	message, part int
+	role          domain.ImageRole
 }
 
 func (c *conversation) Turn(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (calls int, err error) {
 	messages := slices.Clone(c.history)
+	images := slices.Clone(c.images)
 	if len(c.pending) != 0 {
-		messages = append(messages, resultMessage(c.pending))
+		var message ai.Message
+		message, images = resultMessage(c.pending, len(messages), images)
+		messages = append(messages, message)
 	}
+	images = pruneImages(messages, images)
 	events, err := c.chat.Stream(ctx, ai.ChatRequest{
-		Model: c.model, System: c.system, Messages: messages, Tools: c.tools, MaxTokens: 2048,
+		Model: c.model, System: c.system, Messages: messages, Tools: c.tools, MaxTokens: 8192,
 	})
 	if err != nil {
 		return 0, mapError(err, c.cliName)
@@ -148,21 +159,56 @@ func (c *conversation) Turn(ctx context.Context, act func(domain.ToolCall) domai
 		parts = append([]ai.Part{ai.Text{Text: text.String()}}, parts...)
 	}
 	c.history = append(messages[:len(messages):len(messages)], ai.Message{Role: ai.RoleAssistant, Parts: parts})
+	c.images = images
 	c.pending = results
 	return calls, nil
 }
 
-func resultMessage(results []domain.ToolResult) ai.Message {
+// pruneImages keeps the newest look and the two newest remaining images.
+// Copy changed part slices so previously sent requests are not mutated.
+func pruneImages(messages []ai.Message, images []imagePosition) []imagePosition {
+	newestLook := -1
+	for i := len(images) - 1; i >= 0; i-- {
+		if images[i].role == domain.ImageLook {
+			newestLook = i
+			break
+		}
+	}
+	others := 0
+	clonedMessage := -1
+	first := len(images)
+	for i := len(images) - 1; i >= 0; i-- {
+		pos := images[i]
+		if i == newestLook || others < 2 {
+			if i != newestLook {
+				others++
+			}
+			first--
+			images[first] = pos
+			continue
+		}
+		msg := &messages[pos.message]
+		if clonedMessage != pos.message {
+			msg.Parts = slices.Clone(msg.Parts)
+			clonedMessage = pos.message
+		}
+		msg.Parts[pos.part] = ai.Text{Text: "[older image removed]"}
+	}
+	return images[first:]
+}
+
+func resultMessage(results []domain.ToolResult, index int, images []imagePosition) (ai.Message, []imagePosition) {
 	parts := make([]ai.Part, 0, len(results))
 	for _, result := range results {
 		parts = append(parts, ai.ToolResult{CallID: result.CallID, Parts: []ai.Part{ai.Text{Text: result.Text}}, IsError: result.IsError})
 	}
 	for _, result := range results {
 		if len(result.Image) != 0 {
+			images = append(images, imagePosition{message: index, part: len(parts), role: result.ImageRole})
 			parts = append(parts, ai.Image{MIME: "image/png", Data: result.Image})
 		}
 	}
-	return ai.Message{Role: ai.RoleUser, Parts: parts}
+	return ai.Message{Role: ai.RoleUser, Parts: parts}, images
 }
 
 func mapError(err error, cliName string) error {

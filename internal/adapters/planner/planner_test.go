@@ -61,7 +61,7 @@ func TestConversationToolsAndRetry(t *testing.T) {
 			chat.EXPECT().Stream(ctx, mock.Anything).RunAndReturn(func(_ context.Context, req ai.ChatRequest) (<-chan ai.Event, error) {
 				require.Equal(t, "model", req.Model)
 				require.Equal(t, set.System(tc.vision), req.System)
-				require.Equal(t, 2048, req.MaxTokens)
+				require.Equal(t, 8192, req.MaxTokens)
 				require.Equal(t, []ai.Message{initial}, req.Messages)
 				require.Len(t, req.Tools, tc.count)
 				for i, spec := range domain.Tools(tc.vision) {
@@ -177,4 +177,63 @@ func TestDesktopPromptSentToModel(t *testing.T) {
 		return domain.ToolResult{}
 	})
 	require.NoError(t, err)
+}
+
+func TestConversationPrunesImages(t *testing.T) {
+	chat := aimocks.NewMockChat(t)
+	p := Planner{Chat: chat, Model: "model"}
+	c := p.Begin(domain.PlanRequest{Text: "inspect the screen", Vision: true, Tools: domain.DesktopTools()}).(*conversation)
+	ctx := t.Context()
+	var events []ai.Event
+	for _, id := range []string{"look1", "look2", "look3", "look4", "look5", "look6", "zoom1", "zoom2", "zoom3"} {
+		name := "look"
+		if id[0] == 'z' {
+			name = "zoom"
+		}
+		events = append(events, ai.ToolCallEvent{Call: ai.ToolCall{ID: id, Name: name}})
+	}
+	chat.EXPECT().Stream(ctx, mock.Anything).Return(eventStream(append(events, ai.Done{})...), nil).Once()
+	calls, err := c.Turn(ctx, func(call domain.ToolCall) domain.ToolResult {
+		role := domain.ImageLook
+		if call.Name == "zoom" {
+			role = domain.ImageZoom
+		}
+		return domain.ToolResult{CallID: call.ID, Text: call.ID, Image: []byte(call.ID), ImageRole: role}
+	})
+	require.NoError(t, err)
+	require.Equal(t, 9, calls)
+
+	check := func(messages []ai.Message) {
+		var images []string
+		var placeholders, results int
+		for _, msg := range messages {
+			for _, part := range msg.Parts {
+				switch part := part.(type) {
+				case ai.Image:
+					images = append(images, string(part.Data))
+				case ai.Text:
+					if part.Text == "[older image removed]" {
+						placeholders++
+					}
+				case ai.ToolResult:
+					require.Equal(t, []ai.Part{ai.Text{Text: part.CallID}}, part.Parts)
+					results++
+				}
+			}
+		}
+		require.Equal(t, []string{"look6", "zoom2", "zoom3"}, images)
+		require.Equal(t, 6, placeholders)
+		require.Equal(t, 9, results)
+	}
+	for range 2 {
+		chat.EXPECT().Stream(ctx, mock.Anything).RunAndReturn(func(_ context.Context, req ai.ChatRequest) (<-chan ai.Event, error) {
+			require.Equal(t, 8192, req.MaxTokens)
+			check(req.Messages)
+			return eventStream(ai.Done{}), nil
+		}).Once()
+		_, err := c.Turn(ctx, nil)
+		require.NoError(t, err)
+		check(c.history)
+		require.Empty(t, c.pending)
+	}
 }

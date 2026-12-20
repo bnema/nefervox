@@ -20,7 +20,7 @@ func TestExecutorRun(t *testing.T) {
 		{domain.Action{Tool: domain.ToolTypeText, Text: "note"}, domain.ToolResult{Text: focused}, control.Request{Op: control.OpInject, Kind: control.KindType, Text: "note"}},
 		{domain.Action{Tool: domain.ToolPressKey, Key: "Return"}, domain.ToolResult{Text: focused}, control.Request{Op: control.OpInject, Kind: control.KindKey, Combo: "Return"}},
 		{domain.Action{Tool: domain.ToolReadDocument}, domain.ToolResult{Text: "note\n"}, control.Request{Op: control.OpInject, Kind: control.KindKey, Combo: "F2"}},
-		{domain.Action{Tool: domain.ToolLook}, domain.ToolResult{Text: "screenshot attached", Image: png}, control.Request{Op: control.OpShot, Inline: true}},
+		{domain.Action{Tool: domain.ToolLook}, domain.ToolResult{Text: "screenshot attached", Image: png, ImageRole: domain.ImageLook}, control.Request{Op: control.OpShot, Inline: true}},
 	} {
 		t.Run(string(tc.action.Tool), func(t *testing.T) {
 			w, srv := testWorkspace(t)

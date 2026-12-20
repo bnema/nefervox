@@ -55,7 +55,7 @@ func (e executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult, 
 		return domain.ToolResult{Text: text}, err
 	case domain.ToolLook:
 		image, err := e.ws.Look(ctx)
-		return domain.ToolResult{Text: "screenshot attached", Image: image}, err
+		return domain.ToolResult{Text: "screenshot attached", Image: image, ImageRole: domain.ImageLook}, err
 	case domain.ToolTypeText:
 		obs, err = e.ws.Type(ctx, a.Text)
 	case domain.ToolPressKey:

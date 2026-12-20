@@ -176,7 +176,7 @@ func (l *outputLooker) look(ctx context.Context, output string) (domain.ToolResu
 		return domain.ToolResult{}, fmt.Errorf("%w: encode screen image: %v", domain.ErrActionFailed, err)
 	}
 	l.previous = lastLook{output: output, frameW: fw, frameH: fh, imageW: w, imageH: h, logicalW: int(out.LogicalWidth), logicalH: int(out.LogicalHeight)}
-	return domain.ToolResult{Text: fmt.Sprintf("image of screen %s attached (%dx%d px)", output, w, h), Image: png}, nil
+	return domain.ToolResult{Text: fmt.Sprintf("image of screen %s attached (%dx%d px)", output, w, h), Image: png, ImageRole: domain.ImageLook}, nil
 }
 
 func (l *outputLooker) last() (lastLook, bool) { return l.previous, l.previous.output != "" }
