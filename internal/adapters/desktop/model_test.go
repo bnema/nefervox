@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -73,7 +74,7 @@ func TestWorkspaceBatches(t *testing.T) {
 		name   string
 		number int
 	}{
-		{"1", 1}, {"99", 99}, {"007", 7}, {"coding", 2}, {"0", 2}, {"100", 2}, {"-1", 2}, {"", 2},
+		{"1", 1}, {"99", 99}, {"007", 7}, {"coding", 1}, {"0", 1}, {"100", 1}, {"-1", 1}, {"", 1}, {"10", 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b := newModelBuilder()
@@ -90,6 +91,7 @@ func TestWorkspaceBatches(t *testing.T) {
 			b.workspaceDone()
 			b.updateOutputs(outputs)
 			want := wsInfo{Name: tt.name, Number: tt.number, Active: true}
+			// The first "10" in announce order keeps its number.
 			require.Equal(t, []outInfo{{Name: "DP"}, {Name: "HDMI", LogicalW: 1920, LogicalH: 1080, Workspaces: []wsInfo{{Name: "10", Number: 10}, want}}}, b.current.Outputs)
 			got, ok := b.current.Workspace("HDMI", tt.number)
 			require.True(t, ok)
@@ -121,4 +123,36 @@ func TestFocusedOutput(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) { require.Equal(t, tt.want, tt.m.FocusedOutput()) })
 	}
+}
+
+func TestWorkspaceNumbers(t *testing.T) {
+	for _, tt := range []struct {
+		names []string
+		want  []int
+	}{
+		{[]string{"2", "web"}, []int{2, 1}},
+		{[]string{"1", "1"}, []int{1, 2}},
+		{[]string{"web", "1", "mail", "3"}, []int{2, 1, 4, 3}},
+		{[]string{"02", "2", "x"}, []int{2, 1, 3}},
+	} {
+		t.Run(fmt.Sprint(tt.names), func(t *testing.T) {
+			entries := make([]workspaceEntry, len(tt.names))
+			for i, name := range tt.names {
+				entries[i].Name = name
+			}
+			numberWorkspaces(entries)
+			var got []int
+			for _, e := range entries {
+				got = append(got, e.Number)
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+	t.Run("more than 99", func(t *testing.T) {
+		entries := make([]workspaceEntry, 101)
+		numberWorkspaces(entries)
+		require.Equal(t, 99, entries[98].Number)
+		require.Zero(t, entries[99].Number)
+		require.Zero(t, entries[100].Number)
+	})
 }

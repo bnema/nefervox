@@ -206,17 +206,11 @@ func (b *modelBuilder) workspaceDone() {
 	for _, g := range b.groups {
 		var entries []workspaceEntry
 		for _, w := range b.workspaces {
-			if !slices.Contains(g.workspaces, w.id) {
-				continue
+			if slices.Contains(g.workspaces, w.id) {
+				entries = append(entries, *w)
 			}
-			entry := *w
-			n, err := strconv.Atoi(w.Name)
-			if err != nil || n < 1 || n > 99 {
-				n = len(entries) + 1
-			}
-			entry.Number = n
-			entries = append(entries, entry)
 		}
+		numberWorkspaces(entries)
 		for _, id := range g.outputs {
 			b.workspaceBatch[id] = entries
 		}
@@ -249,4 +243,31 @@ func (b *modelBuilder) workspaceTarget(outputs map[uint32]outInfo, output string
 		}
 	}
 	return 0, false
+}
+
+// numberWorkspaces gives each workspace of a group a distinct number. Names
+// that are numbers from 1 to 99 keep them, the first in announce order
+// winning a duplicate. The others take the lowest unused numbers in announce
+// order; beyond 99 workspaces they get 0 and cannot be addressed.
+func numberWorkspaces(entries []workspaceEntry) {
+	var used [100]bool
+	for i := range entries {
+		entries[i].Number = 0
+		if n, err := strconv.Atoi(entries[i].Name); err == nil && n >= 1 && n <= 99 && !used[n] {
+			entries[i].Number, used[n] = n, true
+		}
+	}
+	next := 1
+	for i := range entries {
+		if entries[i].Number != 0 {
+			continue
+		}
+		for next <= 99 && used[next] {
+			next++
+		}
+		if next > 99 {
+			return
+		}
+		entries[i].Number, used[next] = next, true
+	}
 }
