@@ -11,14 +11,15 @@ func (e Entry) MatchesAppID(appID string, catalog map[string]Entry) bool {
 	if appID == "" {
 		return false
 	}
-	if e.exactAppID(appID) {
+	if strings.EqualFold(appID, e.desktopAppID()) {
 		return true
 	}
-	if genericAppID(appID) || !e.aliasAppID(appID) {
+	startupMatch := strings.EqualFold(appID, e.startupWMClass)
+	if !startupMatch && (genericAppID(appID) || !e.aliasAppID(appID)) {
 		return false
 	}
 	for id, other := range catalog {
-		if id != e.ID && (other.exactAppID(appID) || other.aliasAppID(appID)) {
+		if id != e.ID && (other.exactAppID(appID) || !startupMatch && other.aliasAppID(appID)) {
 			return false
 		}
 	}
@@ -55,13 +56,8 @@ func (e Entry) execAppID() string {
 		return ""
 	}
 	program := filepath.Base(e.argv[0])
-	if program == "flatpak" && len(e.argv) > 1 && e.argv[1] == "run" {
-		for _, arg := range e.argv[2:] {
-			if !strings.HasPrefix(arg, "-") {
-				return arg
-			}
-		}
-		return ""
+	if strings.EqualFold(program, "flatpak") {
+		return flatpakRunID(e.argv[1:])
 	}
 	return program
 }
