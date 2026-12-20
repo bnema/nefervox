@@ -202,7 +202,8 @@ func (o NeferWLOptions) subscribe(ctx context.Context) (InputStream, error) {
 // newExecutor starts the guard on src; tagged reports whether src marks
 // virtual input (see watchGuard.inputLocked).
 func newExecutor(c desktopClient, src InputStream, tagged bool, opts Options, vision bool) *executor {
-	x := &executor{client: c, guard: startWatchGuard(c, src, tagged), log: opts.Log.WithField(zerowrap.FieldComponent, "desktop"), highlighter: opts.Highlighter, linger: opts.Linger, handMode: opts.Hands}
+	log := opts.Log.WithField(zerowrap.FieldComponent, "desktop")
+	x := &executor{client: c, guard: startWatchGuard(c, src, tagged, log), log: log, highlighter: opts.Highlighter, linger: opts.Linger, handMode: opts.Hands}
 	if vision && opts.Capture != nil {
 		x.looker = newOutputLooker(opts.Capture)
 		if opts.Hands != "off" {

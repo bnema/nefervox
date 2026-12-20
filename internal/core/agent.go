@@ -33,15 +33,14 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	var turns, actions, shots int
 	var openTime, firstAction time.Duration
 	defer func() {
-		// Provider and adapter errors may contain task text. Log only the
-		// type, and the text at debug level.
-		var errType string
-		if err != nil {
-			errType = fmt.Sprintf("%T", err)
-		}
+		// Provider and adapter errors may contain task text. Log the type and
+		// known class, and reserve error text for debug level.
 		ev := a.Log.Info().Str("mode", mode.String()).Int("turns", turns).Int("actions", actions).Int("shots", shots).
 			Int64("open_ms", openTime.Milliseconds()).Int64("first_action_ms", firstAction.Milliseconds()).
-			Int64("total_ms", time.Since(start).Milliseconds()).Str("err", errType)
+			Int64("total_ms", time.Since(start).Milliseconds()).Str("err", domain.ErrorClass(err))
+		if class := domain.KnownErrorClass(err); class != "" {
+			ev = ev.Str("err_class", class)
+		}
 		if err != nil && a.Log.Debug().Enabled() {
 			ev = ev.Str("err_text", err.Error())
 		}

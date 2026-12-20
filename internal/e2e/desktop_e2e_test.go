@@ -500,28 +500,81 @@ func TestDesktopAgentConfirm(t *testing.T) {
 	require.Equal(t, d.a, d.state(t, ctx).FocusedID())
 }
 
-func TestDesktopPointer(t *testing.T) {
+func TestDesktopPointerFollowMouse(t *testing.T) {
 	ctx := testContext(t)
+	bin := requireTools(t)
+	// libnefer/session supplies a private config but has no config override.
+	wrapper := filepath.Join(t.TempDir(), "neferwl")
+	require.NoError(t, os.WriteFile(wrapper, []byte(`#!/bin/sh
+if [ "$1" = session ] && [ "$2" = new ]; then
+    for arg do
+        if [ "$config_next" = yes ]; then
+            printf 'focus.follow-mouse = on\n' >> "$arg" || exit 1
+            break
+        fi
+        [ "$arg" != --config ] || config_next=yes
+    done
+fi
+exec "$NEFERVOX_TEST_NEFERWL" "$@"
+`), 0700))
+	t.Setenv("NEFERVOX_TEST_NEFERWL", bin)
+	t.Setenv("NEFERWL_BIN", wrapper)
+	// The harness spawns foot inside the private session (no inherited
+	// desktop socket). Keep the compositor's spawn-mark environment intact.
 	d := newDesktop(t, ctx)
 	_, err := d.c.Do(ctx, "move-window-to-workspace 1", control.TargetWindow(d.b), control.Wait(control.Settled))
 	require.NoError(t, err)
+	require.Equal(t, d.a, d.state(t, ctx).FocusedID())
+	sub, err := unixsock.Subscribe(ctx, d.s.ID, control.WithRuntimeDir(d.s.RuntimeDir))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sub.Close()) })
+	initial, err := sub.Next(ctx)
+	require.NoError(t, err)
+	require.Equal(t, control.EventReset, initial.Kind)
+	require.Equal(t, d.a, initial.State.FocusedID())
+
 	ex := d.executors(t)
-	ex.Opts.Hands = "yolo"
-	x, err := ex.Open(ctx, true)
+	ex.Opts.Hands = "confirm"
+	chat := aimocks.NewMockChat(t)
+	confirm := portsmocks.NewMockConfirmer(t)
+	confirm.EXPECT().Confirm(mock.Anything, fmt.Sprintf(`Let the agent click and type on screen %s (focused: "foot")?`, initial.State.Output)).Return(true, nil).Once()
+	first := chat.EXPECT().Stream(mock.Anything, mock.Anything).Return(stream(
+		call("look", "look", `{}`),
+		call("left", "click", `{"x":256,"y":320}`),
+		call("right", "click", `{"x":768,"y":320}`),
+		call("scroll", "scroll", `{"x":768,"y":320,"dy":1}`),
+		ai.Done{},
+	), nil).Once()
+	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req ai.ChatRequest) (<-chan ai.Event, error) {
+		seen := map[string]bool{}
+		for _, msg := range req.Messages {
+			for _, part := range msg.Parts {
+				if result, ok := part.(ai.ToolResult); ok {
+					require.False(t, result.IsError, "%s: %v", result.CallID, result.Parts)
+					seen[result.CallID] = true
+				}
+			}
+		}
+		for _, id := range []string{"look", "left", "right", "scroll"} {
+			require.True(t, seen[id], id)
+		}
+		return stream(call("finish", "finish", `{"summary":"Clicked both windows."}`), ai.Done{}), nil
+	}).Once().NotBefore(first)
+	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Modes: map[domain.CommandMode]ports.Executors{domain.ModeDesktop: ex}, Confirm: confirm}
+	result, err := a.Submit(ctx, domain.ModeDesktop, "Click both terminals and scroll in the second")
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, x.Close()) })
-	res, err := x.Run(ctx, domain.Action{Tool: domain.ToolLook})
-	require.NoError(t, err)
-	img, err := png.DecodeConfig(bytes.NewReader(res.Image))
-	require.NoError(t, err)
-	px, py := 3*img.Width/4, img.Height/2
-	res, err = x.Run(ctx, domain.Action{Tool: domain.ToolClick, X: px, Y: py, Button: "left", Count: 1})
-	require.NoError(t, err)
-	require.Contains(t, res.Text, fmt.Sprintf("clicked at %d,%d", px, py))
-	// Immediately scroll, without any control request or observer sync between gestures.
-	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolScroll, X: px, Y: py, DY: 1})
-	require.NoError(t, err)
+	require.Equal(t, "Clicked both windows.", result.Summary)
 	require.Equal(t, d.b, d.state(t, ctx).FocusedID())
+	for {
+		ev, err := sub.Next(ctx)
+		require.NoError(t, err)
+		require.Contains(t, []control.EventKind{control.EventState, control.EventInput}, ev.Kind)
+		if ev.Kind == control.EventState && ev.Changed&control.ChangeFocus != 0 {
+			t.Logf("first compositor focus change: %d → %d (skipped %d revisions)", d.a, ev.State.FocusedID(), ev.Skipped())
+			require.Equal(t, d.b, ev.State.FocusedID())
+			break
+		}
+	}
 }
 
 func TestDesktopKeyboard(t *testing.T) {

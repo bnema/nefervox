@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"bnema.dev/libnefer/control"
+	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -33,6 +34,7 @@ type InputStream interface {
 const resumeSettle = 500 * time.Millisecond
 
 type watchGuard struct {
+	log       zerowrap.Logger
 	view      desktopView
 	src       InputStream
 	cancel    context.CancelFunc
@@ -53,9 +55,9 @@ type watchGuard struct {
 	tagged bool
 }
 
-func startWatchGuard(view desktopView, src InputStream, tagged bool) *watchGuard {
+func startWatchGuard(view desktopView, src InputStream, tagged bool, log zerowrap.Logger) *watchGuard {
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &watchGuard{view: view, src: src, tagged: tagged, cancel: cancel, done: ctx.Done(), lost: make(chan struct{})}
+	g := &watchGuard{log: log, view: view, src: src, tagged: tagged, cancel: cancel, done: ctx.Done(), lost: make(chan struct{})}
 	// Subscribe before reading the baseline so an intervening change wakes us.
 	changed := view.Changed()
 	g.focus = focusOf(view.Snapshot())
@@ -138,7 +140,7 @@ func (g *watchGuard) inputLocked(virtual bool) {
 	case g.tagged && virtual:
 	case !g.tagged && (g.inFlight && g.hand || now.Before(g.handSettleUntil)):
 	default:
-		g.tripLocked(domain.ErrUserTakeover)
+		g.tripLocked(domain.ErrUserTakeover, focusedID(g.view.Snapshot()))
 	}
 }
 
@@ -148,14 +150,16 @@ func (g *watchGuard) checkFocusLocked(current focusState) {
 	}
 	select {
 	case <-g.view.Lost():
-		g.tripLocked(sessionLoss("Wayland desktop", g.view.Err()))
+		g.tripLocked(sessionLoss("Wayland desktop", g.view.Err()), current.id)
 	default:
-		if !g.inFlight && current != g.focus {
-			if time.Now().Before(g.handSettleUntil) {
-				g.focus = current
-			} else {
-				g.tripLocked(domain.ErrFocusChanged)
-			}
+		switch {
+		case current == g.focus:
+		case g.inFlight && g.hand || time.Now().Before(g.handSettleUntil):
+			// Foreign toplevels do not expose hit-test geometry. Follow the
+			// observed focus, including bounces; tagged physical input still trips.
+			g.focus = current
+		case !g.inFlight:
+			g.tripLocked(domain.ErrFocusChanged, current.id)
 		}
 	}
 }
@@ -163,13 +167,15 @@ func (g *watchGuard) checkFocusLocked(current focusState) {
 func (g *watchGuard) trip(err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.tripLocked(err)
+	g.tripLocked(err, focusedID(g.view.Snapshot()))
 }
 
-func (g *watchGuard) tripLocked(err error) {
+func (g *watchGuard) tripLocked(err error, currentID uint64) {
 	if g.closing || g.err != nil {
 		return
 	}
+	g.log.Info().Str("reason", domain.KnownErrorClass(err)).Uint64("focus_before", g.focus.id).
+		Uint64("focus_after", currentID).Msg("desktop guard tripped")
 	g.err = err
 	close(g.lost)
 	g.cancel()
@@ -199,9 +205,6 @@ func (g *watchGuard) begin(hand bool) error {
 	}
 	if g.closing {
 		return context.Canceled
-	}
-	if hand {
-		g.focus = current
 	}
 	g.handSettleUntil = time.Time{}
 	g.armed, g.inFlight, g.hand = true, true, hand

@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -14,4 +15,21 @@ func TestCommandErrorMessageOpenAILogin(t *testing.T) {
 	err := domain.WithCommandLoginProvider(cause, "openai")
 	require.ErrorIs(t, err, cause)
 	require.Equal(t, "Provider login required: run nefervox login openai", domain.CommandErrorMessage(err))
+}
+
+func TestKnownErrorClass(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"unknown", errors.New(domain.ErrFocusChanged.Error()), ""},
+		{"focus", domain.ErrFocusChanged, "focus_changed"},
+		{"wrapped", fmt.Errorf("private: %w", domain.ErrUserTakeover), "user_takeover"},
+		{"joined", errors.Join(errors.New("private"), fmt.Errorf("wrapped: %w", domain.ErrDeclined)), "declined"},
+		{"specific before generic", errors.Join(domain.ErrActionFailed, domain.ErrStaleTarget), "stale_target"},
+	} {
+		t.Run(tt.name, func(t *testing.T) { require.Equal(t, tt.want, domain.KnownErrorClass(tt.err)) })
+	}
 }

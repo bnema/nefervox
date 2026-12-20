@@ -74,9 +74,11 @@ func TestHandTargetChanges(t *testing.T) {
 	for _, tt := range []struct {
 		name                     string
 		beforeApproval, noWindow bool
+		sameScreen               bool
 	}{
 		{name: "focus changes before approval", beforeApproval: true},
 		{name: "screen changes after approval"},
+		{name: "same screen focus changes after approval", sameScreen: true},
 		{name: "keyboard needs a focused window", noWindow: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -96,7 +98,7 @@ func TestHandTargetChanges(t *testing.T) {
 				if !tt.noWindow {
 					m.Windows[1].Activated = true
 				}
-				if !tt.beforeApproval && !tt.noWindow {
+				if !tt.beforeApproval && !tt.noWindow && !tt.sameScreen {
 					m.Windows[1].Outputs = []string{"DP-2"}
 				}
 			})
@@ -105,6 +107,12 @@ func TestHandTargetChanges(t *testing.T) {
 				x.Granted(a)
 			}
 			err := x.checkHand("DP-1", true)
+			if tt.sameScreen {
+				require.NoError(t, err)
+				_, need = x.Authorize(a)
+				require.False(t, need)
+				return
+			}
 			require.ErrorIs(t, err, domain.ErrActionFailed)
 			if tt.noWindow {
 				require.ErrorContains(t, err, "no focused window")

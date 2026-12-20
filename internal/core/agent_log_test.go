@@ -72,6 +72,7 @@ func TestAgentDebugLogsErrorText(t *testing.T) {
 			_, err := f.submit(t.Context())
 			require.ErrorIs(t, err, domain.ErrCapabilityMissing)
 			require.Contains(t, logs.String(), `"err":"*errors.errorString"`)
+			require.Contains(t, logs.String(), `"err_class":"capability_missing"`)
 			if level == "debug" {
 				require.Contains(t, logs.String(), `"err_text":"`+domain.ErrCapabilityMissing.Error()+`"`)
 			} else {

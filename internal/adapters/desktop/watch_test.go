@@ -10,6 +10,7 @@ import (
 
 	"bnema.dev/libnefer/control"
 	desktopmocks "bnema.dev/nefervox/internal/mocks/desktop"
+	"bnema.dev/zerowrap"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -82,7 +83,7 @@ func TestWatchFocus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				view, setFocus, _, _ := watchViewFrom(t)
-				g := startWatchGuard(view, nil, false)
+				g := startWatchGuard(view, nil, false, zerowrap.Logger{})
 				defer func() { require.NoError(t, g.close()) }()
 				if tt.gesture {
 					require.NoError(t, g.begin(tt.hand))
@@ -148,7 +149,7 @@ func TestWatchInput(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				view, _, _, _ := watchViewFrom(t)
 				f := newFeed()
-				g := startWatchGuard(view, streamFrom(t, f), tt.tagged)
+				g := startWatchGuard(view, streamFrom(t, f), tt.tagged, zerowrap.Logger{})
 				defer func() { require.NoError(t, g.close()) }()
 				if tt.prepare != nil {
 					tt.prepare(t, g)
@@ -195,7 +196,7 @@ func TestWatchLifecycle(t *testing.T) {
 				if !tt.nilStream {
 					src = streamFrom(t, f)
 				}
-				g := startWatchGuard(view, src, false)
+				g := startWatchGuard(view, src, false, zerowrap.Logger{})
 				defer func() { require.NoError(t, g.close()) }()
 				g.pause()
 				cause := errors.New("stream closed")
@@ -239,7 +240,7 @@ func TestWatchWaitFocus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				view, setFocus, loseView, _ := watchViewFrom(t)
-				g := startWatchGuard(view, nil, false)
+				g := startWatchGuard(view, nil, false, zerowrap.Logger{})
 				defer func() { require.NoError(t, g.close()) }()
 				require.NoError(t, g.begin(false))
 				done := make(chan error, 1)
@@ -312,7 +313,7 @@ func TestHandFocusSettleWindow(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				view, setFocus, _, _ := watchViewFrom(t)
-				g := startWatchGuard(view, nil, false)
+				g := startWatchGuard(view, nil, false, zerowrap.Logger{})
 				defer func() { require.NoError(t, g.close()) }()
 				require.NoError(t, g.begin(true))
 				g.settleHand()
@@ -416,7 +417,7 @@ func TestWatchCoalescedFocus(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				c := &wlClient{changed: make(chan struct{}), lost: make(chan struct{})}
 				c.publish(focused(1))
-				g := startWatchGuard(c, nil, false)
+				g := startWatchGuard(c, nil, false, zerowrap.Logger{})
 				defer func() { require.NoError(t, g.close()) }()
 				if tt.gesture {
 					require.NoError(t, g.begin(false))
@@ -446,7 +447,7 @@ func TestWatchCoalescedFocus(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			c := &wlClient{changed: make(chan struct{}), lost: make(chan struct{})}
 			c.publish(focused(1))
-			g := startWatchGuard(c, nil, false)
+			g := startWatchGuard(c, nil, false, zerowrap.Logger{})
 			defer func() { require.NoError(t, g.close()) }()
 			require.NoError(t, g.begin(false))
 			c.publish(focused(0))
@@ -455,5 +456,32 @@ func TestWatchCoalescedFocus(t *testing.T) {
 			g.settle(2)
 			requireWatchLoss(t, g, nil)
 		})
+	})
+}
+
+func TestHandFocusBounce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		view, setFocus, _, _ := watchViewFrom(t)
+		g := startWatchGuard(view, nil, true, zerowrap.Logger{})
+		defer func() { require.NoError(t, g.close()) }()
+		require.NoError(t, g.begin(true))
+		bounce := func() {
+			for _, id := range []uint64{2, 1, 2} {
+				setFocus(id)
+				requireWatchLoss(t, g, nil)
+				g.mu.Lock()
+				observed := g.focus.id
+				g.mu.Unlock()
+				require.Equal(t, id, observed)
+			}
+		}
+		bounce()
+		g.settleHand()
+		time.Sleep(handSettle / 2)
+		bounce()
+		time.Sleep(handSettle / 2)
+		require.NoError(t, g.check(), "final focus is the baseline")
+		setFocus(1)
+		requireWatchLoss(t, g, domain.ErrFocusChanged)
 	})
 }

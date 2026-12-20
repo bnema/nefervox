@@ -13,6 +13,41 @@ func ErrorClass(err error) string {
 	return fmt.Sprintf("%T", err)
 }
 
+// KnownErrorClass returns a stable, message-free name for a known domain error.
+// Matches in joined errors use this order, with specific stop reasons before
+// the generic action_failed wrapper. Unknown errors have no class.
+func KnownErrorClass(err error) string {
+	for _, known := range [...]struct {
+		err   error
+		class string
+	}{
+		{ErrUserTakeover, "user_takeover"},
+		{ErrDesktopLocked, "desktop_locked"},
+		{ErrFocusChanged, "focus_changed"},
+		{ErrStaleTarget, "stale_target"},
+		{ErrDeclined, "declined"},
+		{ErrSessionLost, "session_lost"},
+		{ErrActionUncertain, "action_uncertain"},
+		{ErrUnexpectedState, "unexpected_state"},
+		{ErrAgentLimit, "agent_limit"},
+		{ErrAgentStopped, "agent_stopped"},
+		{ErrModelTransient, "model_transient"},
+		{ErrDesktopUnavailable, "desktop_unavailable"},
+		{ErrCapabilityMissing, "capability_missing"},
+		{ErrCommandUnavailable, "command_unavailable"},
+		{ErrUnauthorized, "unauthorized"},
+		{ErrBadToolCall, "bad_tool_call"},
+		{ErrNoSpeech, "no_speech"},
+		{ErrCanceled, "canceled"},
+		{ErrActionFailed, "action_failed"},
+	} {
+		if errors.Is(err, known.err) {
+			return known.class
+		}
+	}
+	return ""
+}
+
 type commandLoginError struct {
 	error
 	provider string
