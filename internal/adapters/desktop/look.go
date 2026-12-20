@@ -48,7 +48,13 @@ type lookSize struct {
 // looker captures single windows and maps image areas back to logical
 // coordinates. Calls never overlap.
 type looker struct {
-	c     Capturer
+	c Capturer
+	imageEncoder
+	sizes map[uint64]lookSize
+}
+
+// imageEncoder owns the reusable frame and PNG encoding buffers.
+type imageEncoder struct {
 	frame capture.Frame
 	img   image.RGBA
 	buf   bytes.Buffer
@@ -56,7 +62,6 @@ type looker struct {
 	xs    resampleAxis
 	ys    resampleAxis
 	acc   []float32
-	sizes map[uint64]lookSize
 }
 
 // encoderBuffers keeps one PNG encoder buffer set for reuse across looks.
@@ -67,10 +72,14 @@ func (p *encoderBuffers) Put(b *png.EncoderBuffer) { p.b = b }
 
 func newLooker(c Capturer) *looker {
 	return &looker{
-		c:     c,
-		enc:   png.Encoder{CompressionLevel: png.BestSpeed, BufferPool: &encoderBuffers{}},
-		sizes: make(map[uint64]lookSize),
+		c:            c,
+		imageEncoder: newImageEncoder(),
+		sizes:        make(map[uint64]lookSize),
 	}
+}
+
+func newImageEncoder() imageEncoder {
+	return imageEncoder{enc: png.Encoder{CompressionLevel: png.BestSpeed, BufferPool: &encoderBuffers{}}}
 }
 
 // targetSize is the largest image size, never above the frame size, that fits
@@ -118,22 +127,27 @@ func (l *looker) look(ctx context.Context, id uint64) (domain.ToolResult, error)
 	if fw <= 0 || fh <= 0 {
 		return domain.ToolResult{}, fmt.Errorf("%w: empty window image", domain.ErrActionFailed)
 	}
-	w, h := targetSize(fw, fh)
+	w, h, png, err := l.encodeFrame()
+	if err != nil {
+		return domain.ToolResult{}, fmt.Errorf("%w: encode window image: %v", domain.ErrActionFailed, err)
+	}
+	l.sizes[id] = lookSize{frameW: fw, frameH: fh, imageW: w, imageH: h}
+	return domain.ToolResult{Text: fmt.Sprintf("image of window %d attached (%dx%d px)", id, w, h), Image: png}, nil
+}
+
+// encodeFrame downsizes a nonempty frame to the image and PNG byte limits.
+func (l *imageEncoder) encodeFrame() (int, int, []byte, error) {
+	w, h := targetSize(l.frame.Width, l.frame.Height)
 	for {
 		l.scaleFrame(w, h)
 		l.buf.Reset()
 		if err := l.enc.Encode(&l.buf, &l.img); err != nil {
-			return domain.ToolResult{}, fmt.Errorf("%w: encode window image: %v", domain.ErrActionFailed, err)
+			return 0, 0, nil, err
 		}
 		if l.buf.Len() <= maxImageBytes || (w == 1 && h == 1) {
-			l.sizes[id] = lookSize{frameW: fw, frameH: fh, imageW: w, imageH: h}
-			return domain.ToolResult{
-				Text:  fmt.Sprintf("image of window %d attached (%dx%d px)", id, w, h),
-				Image: bytes.Clone(l.buf.Bytes()),
-			}, nil
+			return w, h, bytes.Clone(l.buf.Bytes()), nil
 		}
-		// scaledSize(·, shrinkStep) strictly shrinks every side of at least
-		// 2 pixels and keeps 1, so the loop reaches 1x1.
+		// Each side above 1 strictly shrinks, so the loop reaches 1x1.
 		w, h = scaledSize(w, h, shrinkStep)
 	}
 }
@@ -152,6 +166,10 @@ func findToplevel(tops []capture.Toplevel, id uint64) (capture.Toplevel, bool) {
 }
 
 func captureError(ctx context.Context, err error) error {
+	return captureErrorFor(ctx, err, "window")
+}
+
+func captureErrorFor(ctx context.Context, err error, subject string) error {
 	switch {
 	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		return err
@@ -160,9 +178,9 @@ func captureError(ctx context.Context, err error) error {
 	case errors.Is(err, capture.ErrDenied):
 		return fmt.Errorf("%w: capture not allowed: add nefervox to /etc/neferwl/capture-allow", domain.ErrActionFailed)
 	case errors.Is(err, capture.ErrUnsupported):
-		return fmt.Errorf("%w: window capture is not supported by the compositor", domain.ErrActionFailed)
+		return fmt.Errorf("%w: %s capture is not supported by the compositor", domain.ErrActionFailed, subject)
 	default:
-		return fmt.Errorf("%w: window capture failed: %v", domain.ErrActionFailed, err)
+		return fmt.Errorf("%w: %s capture failed: %v", domain.ErrActionFailed, subject, err)
 	}
 }
 
@@ -199,7 +217,7 @@ type resampleSpan struct{ lo, off, n int }
 // scaleFrame writes the frame into l.img resized to w×h (at most the frame
 // size) by area averaging, which handles any ratio without aliasing.
 // The frame is little-endian argb8888 or xrgb8888 (bytes B, G, R, A).
-func (l *looker) scaleFrame(w, h int) {
+func (l *imageEncoder) scaleFrame(w, h int) {
 	n := w * h * 4
 	if cap(l.img.Pix) < n {
 		l.img.Pix = make([]byte, n)
