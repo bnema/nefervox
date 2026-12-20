@@ -21,6 +21,33 @@ func TestMatchesAppID(t *testing.T) {
 		{Entry{ID: "firefox.desktop"}, "unrelated", false},
 		{Entry{ID: "firefox.desktop"}, "", false},
 	} {
-		require.Equal(t, tc.want, tc.entry.MatchesAppID(tc.id), "app ID %q", tc.id)
+		require.Equal(t, tc.want, tc.entry.MatchesAppID(tc.id, nil), "app ID %q", tc.id)
+	}
+}
+
+func TestCatalogAliasMatching(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		entry, other Entry
+		id           string
+		want         bool
+	}{
+		{"generic segment", Entry{ID: "org.test.Editor.desktop"}, Entry{}, "EDITOR", false},
+		{"generic executable", Entry{argv: []string{"/test/python3.13"}}, Entry{}, "Python3.13", false},
+		{"shared segment", Entry{ID: "org.test.Bird.desktop"}, Entry{ID: "org.other.BIRD.desktop"}, "bird", false},
+		{"segment versus exec", Entry{ID: "org.test.Bird.desktop"}, Entry{ID: "other.desktop", argv: []string{"/test/BIRD"}}, "bird", false},
+		{"alias versus exact", Entry{ID: "org.test.Bird.desktop"}, Entry{ID: "bird.desktop"}, "bird", false},
+		{"alias versus startup class", Entry{ID: "org.test.Bird.desktop"}, Entry{ID: "other.desktop", startupWMClass: "Bird"}, "bird", false},
+		{"exact before aliases", Entry{ID: "Editor.desktop"}, Entry{ID: "org.other.Editor.desktop"}, "editor", true},
+		{"startup class before aliases", Entry{ID: "test.desktop", startupWMClass: "Editor"}, Entry{ID: "org.other.Editor.desktop"}, "editor", true},
+		{"own aliases do not collide", Entry{ID: "org.test.Bird.desktop", argv: []string{"/test/bird"}}, Entry{ID: "other.desktop"}, "bird", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog := map[string]Entry{tc.entry.ID: tc.entry}
+			if tc.other.ID != "" {
+				catalog[tc.other.ID] = tc.other
+			}
+			require.Equal(t, tc.want, tc.entry.MatchesAppID(tc.id, catalog))
+		})
 	}
 }

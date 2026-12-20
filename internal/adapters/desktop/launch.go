@@ -18,7 +18,7 @@ func (x *executor) launch(ctx context.Context, id string, before model) (domain.
 	seen, adopted := false, false
 	match := func(w winInfo) bool {
 		_, existed := before.Window(w.ID)
-		return !existed && entry.MatchesAppID(w.AppID)
+		return !existed && entry.MatchesAppID(w.AppID, x.catalog)
 	}
 	result, err := x.gesture(before, 0, focusedID, func() (model, error) {
 		if err := ctx.Err(); err != nil {

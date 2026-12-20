@@ -143,7 +143,8 @@ current focus, and `close_window` accepts the compositor's next focus only
 when it closed the focused window. `focus_workspace` accepts the focus seen
 when the workspace becomes active, because the protocols do not say which
 windows a workspace holds. `launch` accepts a newly focused window during
-its five-second wait. If no new window appears and focus hasn't changed,
+its five-second wait if the window matches the app’s catalog identity.
+Wayland app IDs are not authenticated; this match is only a heuristic. If no new window appears and focus hasn't changed,
 it reports that and suggests looking again. Focus changes within 300 ms of a hand gesture are
 accepted so a click can move focus.
 
