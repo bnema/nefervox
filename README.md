@@ -62,84 +62,60 @@ the configured agent provider with `nefervox login <name>`.
 
 ### Desktop commands
 
-Desktop mode acts on your visible NeferWL desktop (NeferWL v0.20.0 or later)
-through its control socket. It moves and focuses windows and points at things;
-it never clicks, types or moves the pointer.
+Desktop mode acts on the visible Wayland display (`$WAYLAND_DISPLAY`). It
+requires `wlr-foreign-toplevel-management` v3. Workspace switching needs
+`ext-workspace`; `look` and `highlight` need `ext-image-copy-capture` with an
+output capture source; hands need `wlr-virtual-pointer` v2 and `virtual-keyboard`.
+Desktop mode is tested on NeferWL. Hyprland, sway, niri and mangowc also expose
+Wayland protocols for these features; individual tools depend on which protocols
+and versions your compositor exposes. GNOME and KDE are not supported.
 
-Setup:
+On NeferWL, grant permissions to the binary you run:
 
-1. Set `control.desktop = on` in the NeferWL config and restart NeferWL.
-2. Allow nefervox in `/etc/neferwl/control-allow`, with the absolute path of
-   the binary you run (`command -v nefervox`; `make install` puts it in
-   `~/.local/bin`):
+```sh
+sudo neferwl permission add -- "$(readlink -f "$(command -v nefervox)")" read,capture,windows,pointer,keyboard
+```
 
-   ```text
-   /home/<user>/.local/bin/nefervox read,act
-   ```
+`read` lets the guard detect takeover and lock through the control socket;
+`capture` enables `look`; `windows` lets the agent list and focus windows;
+`pointer` and `keyboard` enable hands. Without `read`, takeover detection is
+limited to focus changes. `agent.desktop-session` selects the NeferWL session
+for the guard, not the Wayland display for actions.
 
-3. Optional, for `look`: add the same path to
-   `/etc/neferwl/capture-allow` (the file replaces NeferWL's built-in list, so
-   keep the entries you need). Without it, commands work from the window list
-   only.
+The agent receives a list of screens, workspaces and windows, including window
+IDs, app IDs and titles.
 
-Without the socket or the `read,act` rights, a Desktop command stops before
-any model call and says what is missing.
+| Tool | Vision required | Effect |
+|---|---|---|
+| `focus_window` | No | Focus a window by ID |
+| `toggle_fullscreen` | No | Toggle fullscreen on a window by ID |
+| `focus_workspace` | No | Switch the focused screen to a numbered workspace; `current` keeps its active workspace |
+| `close_window` | No | Close a window by ID after confirmation |
+| `look` | Yes | Capture the focused screen |
+| `highlight` | Yes | Draw a ring around an area in the last image, with an optional label |
+| `click` | Yes | Click at a point in the last image |
+| `scroll` | Yes | Scroll up or down at a point in the last image |
+| `type_text` | Yes | Type text into the focused window |
+| `press_key` | Yes | Press a key or chord, such as `ctrl+shift+t` |
+| `steps` | Yes | Run up to 10 predictable actions without looking between them; stop at the first failure |
+| `finish` | No | End with a one-sentence summary |
 
-The agent receives a text list of outputs, shown workspaces and windows (id,
-app ID, output, workspace, visible, focused, floating, fullscreen), never
-window titles. Its tools:
+**Confirmation.** Closing a window always asks. With `agent.hands = confirm`
+(the default), the first hand action in a window asks for approval; acting in
+another window asks again. `off` disables the hand tools, including inside
+`steps`; `yolo` skips hand approval but still asks before closing a window.
+Press the command shortcut within `agent.confirm-timeout` to approve in the
+pill, or answer `y` at the terminal with `nefervox agent --desktop`.
 
-| Tool | Effect |
-|---|---|
-| `move_window` | Move a window to workspace 1–99 or `current` (the focused one) |
-| `focus_window`, `focus_workspace` | Focus a window or a workspace |
-| `toggle_fullscreen`, `toggle_floating` | Toggle a window state |
-| `highlight` | Draw an amber click-through ring around a window, or around an area of its last `look` image; an optional label shows in a callout outside the ring, pointing at it |
-| `look` | Capture one window alone and send the image to the model |
-| `close_window` | Close a window, after you confirm |
-| `finish` | End with a one-sentence summary |
+**Guard.** The command stops if focus moves to a window the agent did not
+expect. On NeferWL with `read`, it also stops on lock or on keyboard or mouse
+input after the first gesture. Input during an agent hand gesture and for
+300 ms afterward does not count as takeover. Focus changes during that interval
+are accepted so a click can move focus. Run `nefervox cancel` to stop a command.
 
-The ring stays for `agent.highlight` after the summary, and the summary stays
-as long. `nefervox agent --desktop` prints its JSON result, then waits while a
-ring is shown; Ctrl+C ends the wait early.
-
-`look` and `highlight` need nefervox to run on the Wayland display of
-`agent.desktop-session`. When nefervox cannot confirm that (another display,
-or the session's `meta.json` is missing, unreadable or invalid), the agent
-gets no `look` and is told that highlight is unavailable; the command goes on
-without them.
-
-**Confirmation.** Before `close_window`, the pill shows "Close <app>?" with an
-amber dot. One press of the command shortcut within `agent.confirm-timeout`
-confirms; presses in the first 200 ms are ignored, so a stray press cannot
-confirm a prompt you have not read. A timeout declines, and the agent is told
-"not confirmed". After one decline, the command closes nothing else.
-`nefervox cancel` stops the whole command. `nefervox agent --desktop` asks on
-the terminal (`y` confirms) and declines when there is no terminal.
-
-**Guard.** The command stops at once, with no further gesture, and clears the
-ring when:
-
-- you use the keyboard, mouse or touchpad after its first gesture (takeover);
-- the desktop locks;
-- the focus moves to a window the agent did not focus;
-- a target window no longer exists;
-- the NeferWL session ends;
-- you run `nefervox cancel` (bind it to a key to stop any command).
-
-**Limits.** A Desktop command uses at most 6 model turns, 16 actions and 3
-`look` images, within `agent.timeout`.
-
-**Security.** Any process of your user can run `nefervox agent --desktop` and,
-through it, use the `read,act` rights granted to nefervox: listing nefervox
-extends those rights to every same-user program. Listing nefervox in
-`/etc/neferwl/capture-allow` also lets the agent read window contents through
-`look`, and so extends window reading to every same-user program as well.
-`nefervox agent --desktop` offers `look` only when both stdin and stdout are
-terminals, which keeps window images out of scripts and pipes; from those it
-works from the window list only. This check is not a security boundary: a
-same-user program can open a pseudo-terminal and pass it. Voice commands are
-not affected.
+A Desktop command allows up to 12 model turns, 40 actions and 8 `look` images
+within `agent.timeout`. The highlight ring and summary stay for
+`agent.highlight`; Ctrl+C ends the CLI's highlight wait early.
 
 ### Latency
 
@@ -208,7 +184,8 @@ openai.api-key-env = OPENAI_API_KEY
 agent.timeout = 2m            # total agent timeout (10s–10m)
 agent.highlight = 6s          # how long the desktop ring stays after the summary (1s–60s)
 agent.confirm-timeout = 15s   # wait for the command key on a confirmation (5s–2m)
-agent.desktop-session = desktop  # NeferWL session that Desktop commands control
+agent.desktop-session = desktop  # NeferWL session for the desktop guard
+agent.hands = confirm        # desktop input: off, confirm, or yolo
 # recorder = cmd,arg,...      # must write raw s16le mono 24 kHz to stdout
 log-level = info              # debug also logs transcripts, tool calls and full errors (troubleshooting only)
 ```
