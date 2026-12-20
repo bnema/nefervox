@@ -1,0 +1,250 @@
+//lint:file-ignore U1000 The standard-protocol guard is wired into desktop mode in a follow-up.
+
+package desktop
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"bnema.dev/libnefer/control"
+
+	"bnema.dev/nefervox/internal/domain"
+)
+
+const handSettle = 300 * time.Millisecond
+
+type desktopView interface {
+	Snapshot() model
+	Changed() <-chan struct{}
+	Lost() <-chan struct{}
+	Err() error
+}
+
+var _ desktopView = (*wlClient)(nil)
+
+// InputStream supplies optional NeferWL input and lifecycle notifications.
+type InputStream = StateStream
+
+type watchGuard struct {
+	view      desktopView
+	src       InputStream
+	cancel    context.CancelFunc
+	done      <-chan struct{}
+	lost      chan struct{}
+	workers   sync.WaitGroup
+	closeOnce sync.Once
+	closeErr  error
+
+	mu                            sync.Mutex
+	err                           error
+	closing                       bool
+	focus                         uint64
+	armed, inFlight, hand, paused bool
+	quiet                         time.Time
+}
+
+func startWatchGuard(view desktopView, src InputStream) *watchGuard {
+	ctx, cancel := context.WithCancel(context.Background())
+	g := &watchGuard{view: view, src: src, cancel: cancel, done: ctx.Done(), lost: make(chan struct{})}
+	// Subscribe before reading the baseline so an intervening change wakes us.
+	changed := view.Changed()
+	g.focus = focusedID(view.Snapshot())
+	g.workers.Go(func() { g.watchView(ctx, changed) })
+	if src != nil {
+		g.workers.Go(func() { g.watchInput(ctx) })
+	}
+	return g
+}
+
+func focusedID(m model) uint64 {
+	w, _ := m.Focused()
+	return w.ID
+}
+
+func (g *watchGuard) watchView(ctx context.Context, changed <-chan struct{}) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-g.view.Lost():
+			g.trip(sessionLoss("Wayland desktop", g.view.Err()))
+			return
+		case <-changed:
+			changed = g.view.Changed()
+			g.mu.Lock()
+			g.checkFocusLocked(focusedID(g.view.Snapshot()))
+			g.mu.Unlock()
+		}
+	}
+}
+
+func sessionLoss(source string, cause error) error {
+	if cause == nil {
+		return fmt.Errorf("%w: %s", domain.ErrSessionLost, source)
+	}
+	return fmt.Errorf("%w: %s: %w", domain.ErrSessionLost, source, cause)
+}
+
+func (g *watchGuard) watchInput(ctx context.Context) {
+	for ctx.Err() == nil {
+		ev, err := g.src.Next(ctx)
+		if err != nil {
+			g.trip(sessionLoss("desktop input stream", err))
+			return
+		}
+		switch ev.Kind {
+		case control.EventInput:
+			g.mu.Lock()
+			if g.armed && !g.paused && !(g.inFlight && g.hand) && !time.Now().Before(g.quiet) {
+				g.tripLocked(domain.ErrUserTakeover)
+			}
+			g.mu.Unlock()
+		case control.EventLocked:
+			g.trip(domain.ErrDesktopLocked)
+			return
+		case control.EventEnd, control.EventDisconnected:
+			g.trip(sessionLoss("desktop input stream", ev.Err))
+			return
+		}
+	}
+}
+
+func (g *watchGuard) checkFocusLocked(current uint64) {
+	if g.err != nil || g.closing {
+		return
+	}
+	select {
+	case <-g.view.Lost():
+		g.tripLocked(sessionLoss("Wayland desktop", g.view.Err()))
+	default:
+		if !g.inFlight && current != g.focus {
+			g.tripLocked(domain.ErrFocusChanged)
+		}
+	}
+}
+
+func (g *watchGuard) trip(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.tripLocked(err)
+}
+
+func (g *watchGuard) tripLocked(err error) {
+	if g.closing || g.err != nil {
+		return
+	}
+	g.err = err
+	close(g.lost)
+	g.cancel()
+}
+
+func (g *watchGuard) Lost() <-chan struct{} { return g.lost }
+func (g *watchGuard) LossErr() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.err
+}
+
+func (g *watchGuard) check() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checkFocusLocked(focusedID(g.view.Snapshot()))
+	return g.err
+}
+
+func (g *watchGuard) begin(hand bool) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checkFocusLocked(focusedID(g.view.Snapshot()))
+	if g.err != nil {
+		return g.err
+	}
+	if g.closing {
+		return context.Canceled
+	}
+	g.armed, g.inFlight, g.hand = true, true, hand
+	return nil
+}
+
+func (g *watchGuard) settle(focus uint64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.inFlight, g.focus = false, focus
+	g.checkFocusLocked(focusedID(g.view.Snapshot()))
+}
+
+func (g *watchGuard) settleHand() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.inFlight = false
+	g.focus = focusedID(g.view.Snapshot())
+	g.extendQuietLocked(handSettle)
+}
+
+func (g *watchGuard) waitFocus(ctx context.Context, id uint64, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	timedOut := false
+	for {
+		changed := g.view.Changed()
+		g.mu.Lock()
+		current := focusedID(g.view.Snapshot())
+		g.checkFocusLocked(current)
+		err, closing := g.err, g.closing
+		g.mu.Unlock()
+		switch {
+		case err != nil:
+			return err
+		case closing:
+			return context.Canceled
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case current == id:
+			return nil
+		case timedOut:
+			return fmt.Errorf("%w: waiting for focus on window %d: %w", domain.ErrActionUncertain, id, context.DeadlineExceeded)
+		}
+		select {
+		case <-changed:
+		case <-g.done:
+		case <-ctx.Done():
+		case <-timer.C:
+			timedOut = true
+		}
+	}
+}
+
+func (g *watchGuard) pause() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.paused = true
+}
+
+func (g *watchGuard) resume() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.paused = false
+	g.extendQuietLocked(resumeSettle)
+}
+
+func (g *watchGuard) extendQuietLocked(d time.Duration) {
+	if until := time.Now().Add(d); until.After(g.quiet) {
+		g.quiet = until
+	}
+}
+
+func (g *watchGuard) close() error {
+	g.closeOnce.Do(func() {
+		g.mu.Lock()
+		g.closing = true
+		g.mu.Unlock()
+		g.cancel()
+		if g.src != nil {
+			g.closeErr = g.src.Close()
+		}
+		g.workers.Wait()
+	})
+	return g.closeErr
+}

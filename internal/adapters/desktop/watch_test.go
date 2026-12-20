@@ -1,0 +1,236 @@
+package desktop
+
+import (
+	"errors"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"bnema.dev/libnefer/control"
+	"github.com/stretchr/testify/require"
+
+	"bnema.dev/nefervox/internal/domain"
+)
+
+func watchViewFrom(t *testing.T) (desktopView, func(uint64), func(), error) {
+	t.Helper()
+	view := newViewDouble(t)
+	var mu sync.Mutex
+	focus := uint64(1)
+	changed, lost := make(chan struct{}), make(chan struct{})
+	cause := errors.New("Wayland disconnected")
+	view.EXPECT().Changed().RunAndReturn(func() <-chan struct{} {
+		mu.Lock()
+		defer mu.Unlock()
+		return changed
+	})
+	view.EXPECT().Snapshot().RunAndReturn(func() model {
+		mu.Lock()
+		defer mu.Unlock()
+		return model{Windows: []winInfo{{ID: focus, Activated: true}}}
+	})
+	view.EXPECT().Lost().Return(lost)
+	view.EXPECT().Err().Return(cause).Maybe()
+	return view, func(id uint64) {
+		mu.Lock()
+		defer mu.Unlock()
+		focus = id
+		close(changed)
+		changed = make(chan struct{})
+	}, func() { close(lost) }, cause
+}
+
+func requireWatchLoss(t *testing.T, g *watchGuard, want error) {
+	t.Helper()
+	synctest.Wait()
+	if want == nil {
+		require.NoError(t, g.LossErr())
+		select {
+		case <-g.Lost():
+			t.Fatal("guard tripped")
+		default:
+		}
+	} else {
+		select {
+		case <-g.Lost():
+		default:
+			t.Fatal("guard did not trip")
+		}
+		require.ErrorIs(t, g.LossErr(), want)
+		require.ErrorIs(t, g.check(), want)
+		require.ErrorIs(t, g.begin(false), want)
+	}
+}
+
+func TestWatchFocus(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		gesture bool
+		hand    bool
+		settle  uint64
+		want    error
+	}{
+		{name: "unexpected change", want: domain.ErrFocusChanged},
+		{name: "window gesture", gesture: true, settle: 2},
+		{name: "wrong focus at settle", gesture: true, settle: 3, want: domain.ErrFocusChanged},
+		{name: "hand gesture", gesture: true, hand: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				view, setFocus, _, _ := watchViewFrom(t)
+				g := startWatchGuard(view, nil)
+				defer func() { require.NoError(t, g.close()) }()
+				if tt.gesture {
+					require.NoError(t, g.begin(tt.hand))
+				}
+				setFocus(2)
+				if tt.gesture {
+					requireWatchLoss(t, g, nil)
+					if tt.hand {
+						g.settleHand()
+					} else {
+						g.settle(tt.settle)
+					}
+				}
+				requireWatchLoss(t, g, tt.want)
+				if tt.want == nil {
+					setFocus(1)
+					requireWatchLoss(t, g, domain.ErrFocusChanged)
+				}
+			})
+		})
+	}
+}
+
+func TestWatchInput(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		prepare func(*testing.T, *watchGuard)
+		quiet   time.Duration
+		trips   bool
+	}{
+		{name: "before first gesture"},
+		{name: "window gesture", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)) }, trips: true},
+		{name: "paused", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)); g.pause() }},
+		{name: "resume quiet", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)); g.pause(); g.resume() }, quiet: 500 * time.Millisecond},
+		{name: "hand quiet", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)); g.settleHand() }, quiet: 300 * time.Millisecond},
+		{name: "hand in flight", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				view, _, _, _ := watchViewFrom(t)
+				f := newFeed()
+				g := startWatchGuard(view, streamFrom(t, f))
+				defer func() { require.NoError(t, g.close()) }()
+				if tt.prepare != nil {
+					tt.prepare(t, g)
+				}
+				if tt.quiet != 0 {
+					<-time.After(tt.quiet - time.Millisecond)
+				}
+				f.events <- control.Event{Kind: control.EventInput}
+				if tt.trips {
+					requireWatchLoss(t, g, domain.ErrUserTakeover)
+					return
+				}
+				requireWatchLoss(t, g, nil)
+				if tt.quiet != 0 {
+					<-time.After(time.Millisecond)
+					f.events <- control.Event{Kind: control.EventInput}
+					requireWatchLoss(t, g, domain.ErrUserTakeover)
+				}
+			})
+		})
+	}
+}
+
+func TestWatchLifecycle(t *testing.T) {
+	for _, tt := range []struct {
+		name                           string
+		kind                           control.EventKind
+		readError, viewLost, nilStream bool
+		want                           error
+	}{
+		{name: "locked while paused", kind: control.EventLocked, want: domain.ErrDesktopLocked},
+		{name: "end", kind: control.EventEnd, want: domain.ErrSessionLost},
+		{name: "disconnected", kind: control.EventDisconnected, want: domain.ErrSessionLost},
+		{name: "read error", readError: true, want: domain.ErrSessionLost},
+		{name: "view lost", viewLost: true, nilStream: true, want: domain.ErrSessionLost},
+		{name: "close with stream"},
+		{name: "close without stream", nilStream: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				view, _, loseView, viewCause := watchViewFrom(t)
+				f := newFeed()
+				var src InputStream
+				if !tt.nilStream {
+					src = streamFrom(t, f)
+				}
+				g := startWatchGuard(view, src)
+				defer func() { require.NoError(t, g.close()) }()
+				g.pause()
+				cause := errors.New("stream closed")
+				if !tt.nilStream {
+					// These describe a different state source; neither can change focus.
+					f.events <- stateEvent(control.EventState, 2, 99)
+					f.events <- stateEvent(control.EventReset, 3, 99)
+					requireWatchLoss(t, g, nil)
+				}
+				switch {
+				case tt.viewLost:
+					cause = viewCause
+					loseView()
+				case tt.readError:
+					f.errs <- cause
+				case tt.want != nil:
+					f.events <- control.Event{Kind: tt.kind, Err: cause}
+				default:
+					require.NoError(t, g.close())
+				}
+				requireWatchLoss(t, g, tt.want)
+				if tt.want == domain.ErrSessionLost {
+					require.ErrorIs(t, g.LossErr(), cause)
+				}
+			})
+		})
+	}
+}
+
+func TestWatchWaitFocus(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		update bool
+		trip   bool
+		want   error
+	}{
+		{name: "success", update: true},
+		{name: "timeout", want: domain.ErrActionUncertain},
+		{name: "trip", trip: true, want: domain.ErrSessionLost},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				view, setFocus, loseView, _ := watchViewFrom(t)
+				g := startWatchGuard(view, nil)
+				defer func() { require.NoError(t, g.close()) }()
+				require.NoError(t, g.begin(false))
+				done := make(chan error, 1)
+				go func() { done <- g.waitFocus(t.Context(), 2, time.Second) }()
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Fatal("waitFocus returned before focus changed")
+				default:
+				}
+				if tt.update {
+					setFocus(2)
+				}
+				if tt.trip {
+					loseView()
+				}
+				require.ErrorIs(t, <-done, tt.want)
+			})
+		})
+	}
+}

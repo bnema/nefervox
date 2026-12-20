@@ -40,6 +40,13 @@ packages:
     interfaces:
       Capturer:
       StateStream:
+      desktopView:
+        config:
+          dir: internal/adapters/desktop
+          pkgname: desktop
+          filename: watch_mock_test.go
+          # fakes-check scans all _test.go type names, including generated ones.
+          structname: viewDouble
   bnema.dev/nefervox/internal/adapters/highlight:
     config:
       dir: internal/mocks/highlight
