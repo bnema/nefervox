@@ -301,13 +301,14 @@ func TestExecutorLaunchBrief(t *testing.T) {
 	for _, mode := range []string{"off", "confirm", "yolo"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(root, "never-started"), nil, 0700))
 			dir := filepath.Join(root, "applications")
 			require.NoError(t, os.Mkdir(dir, 0700))
 			for _, row := range []struct{ id, name string }{{"z.desktop", "Alpha"}, {"a.desktop", "Zulu"}} {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, row.id), []byte("[Desktop Entry]\nType=Application\nName="+row.name+"\nExec=never-started\n"), 0600))
 			}
 			c, _ := executorClient(t)
-			x := newExecutor(c, nil, false, Options{Hands: mode, Apps: apps.Options{DataDirs: []string{root}}}, false)
+			x := newExecutor(c, nil, false, Options{Hands: mode, Apps: apps.Options{DataDirs: []string{root}, Path: root}}, false)
 			t.Cleanup(func() { require.NoError(t, x.Close()) })
 			if mode == "off" {
 				require.NotContains(t, x.Brief(), "Apps you can launch:")

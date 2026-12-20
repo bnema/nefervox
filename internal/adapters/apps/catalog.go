@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,7 +21,7 @@ type Options struct {
 	DataDirs       []string // in precedence order, without the applications suffix
 	Locale         string
 	Desktop        string // colon-separated XDG_CURRENT_DESKTOP
-	Path           string // PATH used for TryExec
+	Path           string // PATH used for Exec and TryExec
 	AllowTerminals bool
 	Log            zerowrap.Logger
 }
@@ -120,10 +121,16 @@ func readEntry(path, id string, opts Options, locales, desktops []string) (Entry
 		(keys["OnlyShowIn"] != "" && !matchesDesktop(keys["OnlyShowIn"], desktops)) || matchesDesktop(keys["NotShowIn"], desktops) {
 		return Entry{}, false
 	}
-	if try := unescape(keys["TryExec"]); try != "" && !executable(try, opts.Path) {
-		return Entry{}, false
+	if try := unescape(keys["TryExec"]); try != "" {
+		if _, err := resolveExecutable(try, opts.Path); err != nil {
+			return Entry{}, false
+		}
 	}
 	argv, err := parseExec(keys["Exec"])
+	if err != nil {
+		return Entry{}, false
+	}
+	argv[0], err = resolveExecutable(argv[0], opts.Path)
 	if err != nil {
 		return Entry{}, false
 	}
@@ -169,23 +176,24 @@ var unescaper = strings.NewReplacer(`\s`, " ", `\n`, "\n", `\t`, "\t", `\r`, "\r
 
 func unescape(value string) string { return unescaper.Replace(value) }
 
-func executable(program, path string) bool {
-	check := func(file string) bool {
-		info, err := os.Stat(file)
-		return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0
-	}
+// LookPath on an absolute candidate checks executability without consulting
+// the process PATH or accepting a candidate relative to the working directory.
+func resolveExecutable(program, path string) (string, error) {
 	if filepath.IsAbs(program) {
-		return check(program)
+		return exec.LookPath(program)
 	}
-	if strings.ContainsRune(program, '/') {
-		return false
+	if program == "" || strings.ContainsRune(program, '/') {
+		return "", exec.ErrNotFound
 	}
 	for _, dir := range filepath.SplitList(path) {
-		if filepath.IsAbs(dir) && check(filepath.Join(dir, program)) {
-			return true
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if resolved, err := exec.LookPath(strings.TrimRight(dir, "/") + "/" + program); err == nil {
+			return resolved, nil
 		}
 	}
-	return false
+	return "", exec.ErrNotFound
 }
 
 func localeKeys(locale string) []string {

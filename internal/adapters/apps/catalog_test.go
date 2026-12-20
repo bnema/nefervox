@@ -33,12 +33,16 @@ func TestScan(t *testing.T) {
 		{name: "locale fallback", upper: entry + "Name[fr]=Langue\nName[fr@variant]=Variante\n", want: []Entry{{ID: "test.desktop", Name: "Variante"}}},
 		{name: "sanitize", upper: entry + "Name[fr]=A\\n\x01\u202e" + strings.Repeat("é", 65) + "\n", want: []Entry{{ID: "test.desktop", Name: "A" + strings.Repeat("é", 59)}}},
 		{name: "subdir id", filename: "vendor/test.desktop", upper: entry, want: []Entry{{ID: "vendor-test.desktop", Name: "Base"}}},
+		{name: "relative Exec", upper: strings.Replace(entry, "Exec=never-started", "Exec=./never-started", 1)},
+		{name: "missing Exec program", upper: strings.Replace(entry, "Exec=never-started", "Exec=missing", 1)},
+		{name: "nonexecutable Exec program", upper: strings.Replace(entry, "Exec=never-started", "Exec=nonexecutable", 1)},
 		{name: "invalid Exec", upper: strings.Replace(entry, "Exec=never-started", "Exec=never-started %z", 1)},
 		{name: "DBus only", upper: strings.Replace(entry, "Exec=never-started", "DBusActivatable=true", 1)},
 		{name: "not application", upper: strings.Replace(entry, "Type=Application", "Type=Link", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upper, lower, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "never-started"), nil, 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "available"), nil, 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "nonexecutable"), nil, 0600))
 			filename := tc.filename
@@ -55,7 +59,33 @@ func TestScan(t *testing.T) {
 			}
 			got := Scan(Options{DataDirs: []string{upper, lower}, Locale: "fr_CA.UTF-8@variant", Desktop: "First:Second", Path: bin, AllowTerminals: tc.terminals})
 			for i := range got {
+				require.Equal(t, filepath.Join(bin, "never-started"), got[i].argv[0])
 				got[i] = Entry{ID: got[i].ID, Name: got[i].Name}
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestResolveExecutable(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	for _, dir := range []string{first, second} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "program"), nil, 0700))
+	}
+	t.Setenv("PATH", second)
+	for _, tc := range []struct{ name, program, path, want string }{
+		{"absolute", filepath.Join(first, "program"), "", filepath.Join(first, "program")},
+		{"bare", "program", ":relative:" + first + ":" + second, filepath.Join(first, "program")},
+		{"relative slash", "./program", first, ""},
+		{"relative PATH only", "program", ":.:relative", ""},
+		{"no fallback to process PATH", "program", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveExecutable(tc.program, tc.path)
+			if tc.want == "" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
 			}
 			require.Equal(t, tc.want, got)
 		})
