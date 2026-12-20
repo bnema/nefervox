@@ -42,8 +42,8 @@ func TestMessageStackFade(t *testing.T) {
 	}{
 		{"info", bubbleMessage{text: "Info"}, 8 * time.Second},
 		{"confirm", bubbleMessage{text: "Confirm?", kind: bubbleConfirm}, 8 * time.Second},
-		{"short error", bubbleMessage{text: "Error", kind: bubbleError}, 8 * time.Second},
-		{"long error", bubbleMessage{text: strings.Repeat("é", 500), kind: bubbleError}, 15 * time.Second},
+		{"short error", bubbleMessage{text: "Error", kind: bubbleError}, 4 * time.Second},
+		{"long error", bubbleMessage{text: strings.Repeat("é", 500), full: strings.Repeat("é", 500), kind: bubbleError}, 15 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

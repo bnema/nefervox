@@ -47,13 +47,6 @@ type Session struct {
 	// Timeout is the minimum transcription time (see TranscriptionTimeout); it
 	// also bounds the wait for a streamed final after Stop.
 	Timeout time.Duration
-	// ErrorLinger overrides the default reading time when positive.
-	ErrorLinger time.Duration
-	// SuccessLinger keeps a command summary visible; zero uses three seconds.
-	SuccessLinger time.Duration
-	// DesktopLinger replaces SuccessLinger for desktop commands, so the
-	// summary stays as long as the highlight; zero uses SuccessLinger.
-	DesktopLinger time.Duration
 	// SpeechProvider identifies the configured login for speech failures.
 	SpeechProvider string
 	// TrailingSpace appends a space so the next dictation does not stick
@@ -129,18 +122,17 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		start = time.Now()
 	}
 	defer func() {
-		if err != nil && !errors.Is(err, domain.ErrCanceled) && !errors.Is(err, context.Canceled) {
+		canceled := errors.Is(err, domain.ErrCanceled) || errors.Is(err, context.Canceled)
+		if err != nil && !canceled {
 			msg := err.Error()
 			if s.Kind == KindCommand {
 				err = domain.WithCommandLoginProvider(err, s.SpeechProvider)
 				msg = domain.CommandErrorMessage(err)
 			}
 			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
-			d := s.ErrorLinger
-			if d <= 0 {
-				d = ErrorDisplayDuration(msg)
-			}
-			linger(ctx, d, cmds)
+		}
+		if !canceled {
+			WaitOverlayDrain(ctx, s.Overlay, cmds)
 		}
 		err = errors.Join(err, s.Overlay.Close())
 	}()
@@ -509,18 +501,8 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 		}
 		s.stats.StopToFinal = time.Since(decided)
 		stopWatch()
-		<-watchDone // Hand key presses back to linger before showing the summary.
+		<-watchDone // Hand key presses back to drain before showing the summary.
 		s.Overlay.Show(domain.View{Phase: domain.PhaseDone, Message: res.Summary})
-		if res.Summary != "" {
-			d := s.SuccessLinger
-			if mode == domain.ModeDesktop && s.DesktopLinger != 0 {
-				d = s.DesktopLinger
-			}
-			if d == 0 {
-				d = 3 * time.Second
-			}
-			linger(ctx, d, cmds)
-		}
 		return nil
 	}
 	if err := s.Sink.Insert(pctx, text); err != nil {
@@ -648,17 +630,19 @@ func ErrorDisplayDuration(message string) time.Duration {
 	return time.Duration(min(375, max(100, utf8.RuneCountInString(message)))) * (time.Second / 25)
 }
 
-// linger keeps a result or error on screen for d, or until the next command.
-func linger(ctx context.Context, d time.Duration, cmds <-chan domain.Press) {
-	if d <= 0 {
+// WaitOverlayDrain lets the overlay finish presenting messages, bounded even
+// when hover prevents expiry. A new press or canceled context dismisses it.
+func WaitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan domain.Press) {
+	if ctx.Err() != nil {
 		return
 	}
-	t := time.NewTimer(d)
-	defer t.Stop()
+	timer := time.NewTimer(60 * time.Second)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 	case <-cmds:
-	case <-t.C:
+	case <-overlay.Drain():
+	case <-timer.C:
 	}
 }
 

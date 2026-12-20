@@ -41,6 +41,7 @@ func newFixture(t *testing.T) *fixture {
 	f.rec.EXPECT().Done().Return(f.done).Maybe()
 	f.overlay.EXPECT().Show(mock.Anything).Run(func(v domain.View) { f.phases = append(f.phases, v.Phase) })
 	f.overlay.EXPECT().Close().Return(nil)
+	f.overlay.EXPECT().Drain().Return(closedDrain()).Maybe()
 	f.s = &Session{Recorder: recorder, Transcriber: f.stt, Sink: f.sink, Fallback: f.fb, Overlay: f.overlay, Timeout: time.Second}
 	return f
 }
@@ -147,44 +148,46 @@ func TestCancelStopsTyping(t *testing.T) {
 	})
 }
 
+func closedDrain() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}
+
 func TestErrorDisplayDuration(t *testing.T) {
 	for _, tc := range []struct {
+		n    int
+		want time.Duration
+	}{{10, 4 * time.Second}, {200, 8 * time.Second}, {1000, 15 * time.Second}} {
+		assert.Equal(t, tc.want, ErrorDisplayDuration(strings.Repeat("é", tc.n)))
+	}
+}
+
+func TestWaitOverlayDrain(t *testing.T) {
+	for _, tc := range []struct {
 		name  string
-		runes int
+		press domain.Command
 		want  time.Duration
 	}{
-		{"minimum", 10, 4 * time.Second},
-		{"scales with runes", 192, 8 * time.Second}, // Includes the "record: " prefix.,
-		{"maximum", 1000, 15 * time.Second},
+		{"drained", 0, 9 * time.Second}, {"cap", 0, 60 * time.Second},
+		{"next dictation", domain.CommandToggle, time.Second}, {"cancel", domain.CommandCancel, time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				f := newFixture(t)
-				captureErr := errors.New(strings.Repeat("é", tc.runes))
-				f.rec.EXPECT().Stop().Return(domain.Audio{}, captureErr)
+				o := portsmocks.NewMockOverlay(t)
+				drained := make(chan struct{})
+				cmds := make(chan domain.Press, 1)
+				o.EXPECT().Drain().Return(drained).Once()
 				start := time.Now()
-				require.ErrorIs(t, f.s.Run(context.Background(), toggled()), captureErr)
-				assert.Equal(t, domain.PhaseError, f.phases[len(f.phases)-1])
+				if tc.name == "drained" {
+					go func() { time.Sleep(tc.want); close(drained) }()
+				}
+				if tc.press != 0 {
+					go func() { time.Sleep(tc.want); cmds <- domain.Press{Cmd: tc.press} }()
+				}
+				WaitOverlayDrain(t.Context(), o, cmds)
 				assert.Equal(t, tc.want, time.Since(start))
 			})
 		})
 	}
-}
-
-func TestCommandEndsErrorLinger(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		cmds := toggled()
-		f.rec.EXPECT().Stop().Return(f.audio(), nil)
-		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("", nil)
-		f.s.ErrorLinger = time.Hour
-		start := time.Now()
-		go func() {
-			synctest.Wait() // Run is lingering on the error
-			cmds <- domain.Press{Cmd: domain.CommandToggle}
-		}()
-
-		require.ErrorIs(t, f.s.Run(context.Background(), cmds), domain.ErrNoSpeech)
-		assert.Less(t, time.Since(start), time.Hour)
-	})
 }

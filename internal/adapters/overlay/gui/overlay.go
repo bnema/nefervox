@@ -54,6 +54,7 @@ type Options struct {
 // Overlay implements ports.Overlay. Show never blocks.
 type Overlay struct {
 	views  chan domain.View
+	drain  chan struct{}
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
@@ -66,10 +67,10 @@ var _ ports.Overlay = (*Overlay)(nil)
 // goroutine. Failures are reported by Err; dictation goes on without it.
 func Start(opts Options) *Overlay {
 	ctx, cancel := context.WithCancel(context.Background())
-	o := &Overlay{views: make(chan domain.View, 8), cancel: cancel, done: make(chan struct{})}
+	o := &Overlay{views: make(chan domain.View, 8), cancel: cancel, drain: make(chan struct{}, 1), done: make(chan struct{})}
 	go func() {
 		defer close(o.done)
-		o.err = run(ctx, opts, o.views)
+		o.err = run(ctx, opts, o.views, o.drain)
 	}()
 	return o
 }
@@ -87,6 +88,15 @@ func (o *Overlay) Show(v domain.View) {
 			}
 		}
 	}
+}
+
+// Drain asks the owner to finish queued views and exit after the stack clears.
+func (o *Overlay) Drain() <-chan struct{} {
+	select {
+	case o.drain <- struct{}{}:
+	default:
+	}
+	return o.done
 }
 
 // Close hides the overlay and waits for it to go away. A broken overlay
@@ -425,7 +435,7 @@ func (b *bubble) draw() {
 	}
 }
 
-func run(ctx context.Context, opts Options, views <-chan domain.View) (err error) {
+func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-chan struct{}) (err error) {
 	conn, err := neferclient.Connect(ctx, opts.Display)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -464,6 +474,17 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 	router.Add(s)
 	b.host, b.w = &connHost{conn: conn, router: router, m: m, log: opts.Log}, w
 
+	show := func(v domain.View) {
+		now := time.Now()
+		m.set(v, now)
+		s.Invalidate()
+		b.sync(s.Renderer(), now)
+		if b.s != nil {
+			b.s.Invalidate()
+		}
+	}
+	draining := false
+
 	frame := time.NewTimer(time.Hour)
 	frame.Stop()
 	defer frame.Stop()
@@ -489,11 +510,19 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 				return fmt.Errorf("overlay: dispatch: %w", err)
 			}
 		case v := <-views:
-			m.set(v, time.Now())
-			s.Invalidate()
-			b.sync(s.Renderer(), time.Now())
-			if b.s != nil {
-				b.s.Invalidate()
+			show(v)
+		case <-drain:
+			draining = true
+			drain = nil
+			// Show calls before Drain may still be queued.
+		pending:
+			for {
+				select {
+				case v := <-views:
+					show(v)
+				default:
+					break pending
+				}
 			}
 		case now := <-frameC:
 			for i := range m.stack.entries {
@@ -516,7 +545,7 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 		case <-b.timer():
 		}
 		frame.Stop()
-		if w.closed {
+		if w.closed || (draining && b.s == nil) {
 			return nil
 		}
 		if err := s.Draw(); err != nil {
@@ -529,5 +558,8 @@ func run(ctx context.Context, opts Options, views <-chan domain.View) (err error
 			}
 		}
 		b.draw()
+		if draining && b.s == nil {
+			return nil
+		}
 	}
 }

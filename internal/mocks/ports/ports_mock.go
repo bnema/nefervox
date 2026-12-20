@@ -1044,6 +1044,52 @@ func (_c *MockOverlay_Close_Call) RunAndReturn(run func() error) *MockOverlay_Cl
 	return _c
 }
 
+// Drain provides a mock function for the type MockOverlay
+func (_mock *MockOverlay) Drain() <-chan struct{} {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Drain")
+	}
+
+	var r0 <-chan struct{}
+	if returnFunc, ok := ret.Get(0).(func() <-chan struct{}); ok {
+		r0 = returnFunc()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(<-chan struct{})
+		}
+	}
+	return r0
+}
+
+// MockOverlay_Drain_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Drain'
+type MockOverlay_Drain_Call struct {
+	*mock.Call
+}
+
+// Drain is a helper method to define mock.On call
+func (_e *MockOverlay_Expecter) Drain() *MockOverlay_Drain_Call {
+	return &MockOverlay_Drain_Call{Call: _e.mock.On("Drain")}
+}
+
+func (_c *MockOverlay_Drain_Call) Run(run func()) *MockOverlay_Drain_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockOverlay_Drain_Call) Return(valCh <-chan struct{}) *MockOverlay_Drain_Call {
+	_c.Call.Return(valCh)
+	return _c
+}
+
+func (_c *MockOverlay_Drain_Call) RunAndReturn(run func() <-chan struct{}) *MockOverlay_Drain_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Show provides a mock function for the type MockOverlay
 func (_mock *MockOverlay) Show(v domain.View) {
 	_mock.Called(v)

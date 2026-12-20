@@ -91,6 +91,9 @@ func TestCommandFailureLogPrivacy(t *testing.T) {
 					}
 				})
 				overlay.EXPECT().Close().Return(nil).Once()
+				drained := make(chan struct{})
+				close(drained)
+				overlay.EXPECT().Drain().Return(drained).Once()
 				start := time.Now()
 				cmds := make(chan domain.Press, 1)
 				cmds <- domain.Press{Cmd: domain.CommandPress, At: start.Add(time.Second)}
@@ -194,6 +197,9 @@ func TestDictationFailureLogPrivacy(t *testing.T) {
 			stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("", failure).Once()
 			overlay.EXPECT().Show(mock.Anything)
 			overlay.EXPECT().Close().Return(nil).Once()
+			drained := make(chan struct{})
+			close(drained)
+			overlay.EXPECT().Drain().Return(drained).Once()
 			cmds := make(chan domain.Press, 1)
 			cmds <- domain.Press{Cmd: domain.CommandToggle}
 			s := &core.Session{Recorder: recorder, Transcriber: stt, Overlay: overlay, Log: log, Timeout: time.Second}

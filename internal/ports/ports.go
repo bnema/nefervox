@@ -73,6 +73,9 @@ type LiveText interface {
 // Overlay shows the dictation state on screen.
 type Overlay interface {
 	Show(v domain.View)
+	// Drain begins shutdown after all queued views and visible messages expire.
+	// The returned channel closes when drained or when the overlay exits.
+	Drain() <-chan struct{}
 	// Close hides the overlay and frees it.
 	Close() error
 }

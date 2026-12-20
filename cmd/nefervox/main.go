@@ -295,11 +295,7 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 			msg = domain.CommandErrorMessage(err)
 		}
 		overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
-		select {
-		case <-ctx.Done():
-		case <-srv.Commands():
-		case <-time.After(core.ErrorDisplayDuration(msg)):
-		}
+		core.WaitOverlayDrain(ctx, overlay, srv.Commands())
 		return err
 	}
 	var sink, fallback ports.TextSink = typer(cfg), clipboard.Sink{}
@@ -334,7 +330,7 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 		s.Kind, s.Mode, s.Window, s.Start = core.KindCommand, mode, cfg.CommandWindow(), start
 		s.SpeechProvider = cfg.Provider
 		// A desktop summary stays as long as its highlight.
-		s.DesktopLinger, s.ConfirmTimeout = cfg.Agent.Highlight, cfg.Agent.ConfirmTimeout
+		s.ConfirmTimeout = cfg.Agent.ConfirmTimeout
 		s.Command = agentCommand{sink: agent(cfg, log, agentOptions{Confirm: s}), provider: cfg.AgentProvider()}
 		return runSession(ctx, log, cfg, s, srv.Commands(), "command")
 	}

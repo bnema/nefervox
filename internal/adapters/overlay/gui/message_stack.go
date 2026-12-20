@@ -60,7 +60,7 @@ func (s *messageStack) add(message bubbleMessage, now time.Time) {
 	s.expire(now)
 	hold := stackHold
 	if message.kind == bubbleError {
-		hold = max(hold, core.ErrorDisplayDuration(message.text))
+		hold = core.ErrorDisplayDuration(message.full)
 	}
 	s.nextID++
 	entry := stackEntry{message: message, id: s.nextID, fadeAt: s.fadeClock(now).Add(hold), slideAt: now}

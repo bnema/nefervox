@@ -52,6 +52,7 @@ func newCmdFixture(t *testing.T) *cmdFixture {
 	f.rec.EXPECT().Done().Return(f.done).Maybe()
 	f.overlay.EXPECT().Show(mock.Anything).Run(func(v domain.View) { f.views = append(f.views, v) })
 	f.overlay.EXPECT().Close().Return(nil)
+	f.overlay.EXPECT().Drain().Return(closedDrain()).Maybe()
 	f.s = &Session{
 		Recorder: recorder, Transcriber: f.stt, Overlay: f.overlay, Timeout: time.Second,
 		Sink: portsmocks.NewMockTextSink(t), Fallback: portsmocks.NewMockTextSink(t),
@@ -381,55 +382,9 @@ func TestCommandShowsWorkingThenSummary(t *testing.T) {
 	})
 }
 
-func TestCommandSummaryLinger(t *testing.T) {
-	for _, tc := range []struct {
-		dismiss string
-		mode    domain.CommandMode
-		want    time.Duration
-	}{
-		// DesktopLinger is set in every case: only desktop commands use it.
-		{"timer", domain.ModeHeadless, 3 * time.Second},
-		{"timer", domain.ModeDesktop, 6 * time.Second},
-		{"press", domain.ModeHeadless, 0},
-		{"press", domain.ModeDesktop, 0},
-		{"cancel", domain.ModeHeadless, 0},
-		{"cancel", domain.ModeDesktop, 0},
-	} {
-		t.Run(tc.dismiss+"/"+tc.mode.String(), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				f := newCmdFixture(t)
-				f.s.Mode, f.s.DesktopLinger = tc.mode, 6*time.Second
-				f.modes.EXPECT().Save(tc.mode).Return(nil).Once()
-				f.rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
-				f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
-				f.command.EXPECT().Submit(mock.Anything, tc.mode, "note").Return(domain.CommandResult{Summary: "done"}, nil).Once()
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				cmds := presses(at(domain.CommandPress, 700))
-				done := make(chan error, 1)
-				start := time.Now()
-				go func() { done <- f.s.Run(ctx, cmds) }()
-				synctest.Wait()
-				require.NotEmpty(t, f.views)
-				require.Equal(t, domain.PhaseDone, f.views[len(f.views)-1].Phase)
-				f.overlay.AssertNotCalled(t, "Close")
-				switch tc.dismiss {
-				case "press":
-					cmds <- at(domain.CommandPress, 800)
-				case "cancel":
-					cancel()
-				}
-				require.NoError(t, <-done)
-				require.Equal(t, tc.want, time.Since(start))
-			})
-		})
-	}
-}
-
-func TestDictationDoesNotUseSuccessLinger(t *testing.T) {
+func TestDictationReturnsWhenOverlayAlreadyDrained(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
-		f.s.SuccessLinger = 3 * time.Second
 		f.rec.EXPECT().Stop().Return(f.audio(), nil).Once()
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
 		f.sink.EXPECT().Insert(mock.Anything, "note").Return(nil).Once()
