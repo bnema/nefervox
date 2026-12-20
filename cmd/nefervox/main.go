@@ -278,13 +278,12 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	overlay := gui.Start(gui.Options{Top: cfg.Position == "top", Log: log})
-	defer func() {
-		_ = overlay.Close() // no-op once closed; Err waits for it
+	newOverlay := func() *gui.Overlay { return gui.Start(gui.Options{Top: cfg.Position == "top", Log: log}) }
+	logOverlay := func(overlay *gui.Overlay) {
 		if oerr := overlay.Err(); oerr != nil {
 			logError(log, log.Warn(), oerr).Msg("overlay")
 		}
-	}()
+	}
 	// Fail early on a bad provider or a missing login, before the
 	// microphone opens. The compositor started us: show why on screen.
 	tr, err := transcriber(cfg, log)
@@ -294,15 +293,54 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 			err = domain.WithCommandLoginProvider(err, cfg.Provider)
 			msg = domain.CommandErrorMessage(err)
 		}
+		overlay := newOverlay()
 		overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
-		core.WaitOverlayDrain(ctx, overlay, srv.Commands())
+		core.WaitOverlayDrain(ctx, overlay, srv.Commands(), time.Time{})
+		_ = overlay.Close()
+		logOverlay(overlay)
 		return err
 	}
+	return runSessionLoop(ctx, log, cfg, srv.Commands(), kind, start, func(kind core.Kind, start time.Time) *core.Session {
+		return newVoiceSession(cfg, log, kind, start, agent, tr, newOverlay())
+	}, func(s *core.Session) { logOverlay(s.Overlay.(*gui.Overlay)) })
+}
+
+func runSessionLoop(ctx context.Context, log zerowrap.Logger, cfg *config.Config, cmds <-chan domain.Press, kind core.Kind, start time.Time, build func(core.Kind, time.Time) *core.Session, finished func(*core.Session)) error {
+	var err error
+	for ctx.Err() == nil {
+		s := build(kind, start)
+		what := "dictation"
+		if kind == core.KindCommand {
+			what = "command"
+		}
+		err = runSession(ctx, log, cfg, s, cmds, what)
+		if finished != nil {
+			finished(s)
+		}
+		next := s.NextPress()
+		if next == nil {
+			break
+		}
+		switch next.Cmd {
+		case domain.CommandPress:
+			kind = core.KindCommand
+		case domain.CommandToggle:
+			kind = core.KindDictation
+		default:
+			return err
+		}
+		start = next.At
+	}
+	return err
+}
+
+func newVoiceSession(cfg *config.Config, log zerowrap.Logger, kind core.Kind, start time.Time, agent agentFactory, tr ports.Transcriber, overlay ports.Overlay) *core.Session {
 	var sink, fallback ports.TextSink = typer(cfg), clipboard.Sink{}
 	if cfg.Output == "clipboard" {
 		sink, fallback = clipboard.Sink{}, nil
 	}
 	s := &core.Session{
+		Start:         start,
 		Recorder:      recorder.PWRecord{Command: cfg.Recorder, MaxDuration: cfg.MaxDuration},
 		Transcriber:   tr,
 		Sink:          sink,
@@ -327,12 +365,12 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 			s.Modes = modes
 		}
 		s.Sink, s.Fallback = nil, nil
-		s.Kind, s.Mode, s.Window, s.Start = core.KindCommand, mode, cfg.CommandWindow(), start
+		s.Kind, s.Mode, s.Window = core.KindCommand, mode, cfg.CommandWindow()
 		s.SpeechProvider = cfg.Provider
 		s.DesktopHighlight = cfg.Agent.Highlight
 		s.ConfirmTimeout = cfg.Agent.ConfirmTimeout
 		s.Command = agentCommand{sink: agent(cfg, log, agentOptions{Confirm: s}), provider: cfg.AgentProvider()}
-		return runSession(ctx, log, cfg, s, srv.Commands(), "command")
+		return s
 	}
 	s.Streamer, _ = tr.(ports.StreamTranscriber)
 	if cfg.Live && cfg.Output == "type" && s.Streamer != nil {
@@ -340,7 +378,7 @@ func toggle(log zerowrap.Logger, cfg *config.Config, paths control.Paths, kind c
 		s.Live, s.TypeDelay = live, live.Delay
 		s.Focus = focus.Watcher{}
 	}
-	return runSession(ctx, log, cfg, s, srv.Commands(), "dictation")
+	return s
 }
 
 // agentCommand identifies which login to refresh for an agent failure.

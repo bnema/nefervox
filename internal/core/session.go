@@ -77,6 +77,7 @@ type Session struct {
 	Start time.Time
 
 	stats        Stats
+	nextPress    *domain.Press
 	confirmation atomic.Pointer[confirmation]
 }
 
@@ -113,12 +114,16 @@ type Stats struct {
 // Stats returns the stats of the last Run. It is valid once Run has returned.
 func (s *Session) Stats() Stats { return s.stats }
 
+// NextPress returns the press received while draining the last Run, if any.
+func (s *Session) NextPress() *domain.Press { return s.nextPress }
+
 // Run records until the stop command (a toggle for a dictation, the finish
 // press for a command) or the recorder ends, transcribes, then delivers the
 // text: typed for a dictation, submitted to Command for a command. A cancel
 // command or ctx ends it early. The overlay is closed on return.
 func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error) {
 	s.stats = Stats{}
+	s.nextPress = nil
 	start := s.Start
 	if start.IsZero() {
 		start = time.Now()
@@ -135,7 +140,7 @@ func (s *Session) Run(ctx context.Context, cmds <-chan domain.Press) (err error)
 			s.Overlay.Show(domain.View{Phase: domain.PhaseError, Message: msg})
 		}
 		if !canceled {
-			waitOverlayDrain(ctx, s.Overlay, cmds, highlightUntil)
+			s.nextPress, _ = waitOverlayDrain(ctx, s.Overlay, cmds, highlightUntil)
 		}
 		err = errors.Join(err, s.Overlay.Close())
 	}()
@@ -656,17 +661,25 @@ func ErrorDisplayDuration(message string) time.Duration {
 
 // WaitOverlayDrain lets the overlay finish presenting messages, bounded even
 // when hover prevents expiry. A new press or canceled context dismisses it.
-func WaitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan domain.Press) {
-	waitOverlayDrain(ctx, overlay, cmds, time.Time{})
+func WaitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan domain.Press, highlightUntil time.Time) *domain.Press {
+	next, canceled := waitOverlayDrain(ctx, overlay, cmds, highlightUntil)
+	if canceled {
+		_ = overlay.Close()
+	}
+	return next
 }
 
-func waitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan domain.Press, highlightUntil time.Time) {
+// Session.Run owns Close and joins its error, including on a drain cancel.
+func waitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan domain.Press, highlightUntil time.Time) (*domain.Press, bool) {
 	if ctx.Err() != nil {
-		return
+		return nil, false
 	}
-	timer := time.NewTimer(60 * time.Second)
+	const normalCap, reportCap = 60 * time.Second, 30 * time.Minute
+	started := time.Now()
+	timer := time.NewTimer(normalCap)
 	defer timer.Stop()
 	drain, capC := overlay.Drain(), timer.C
+	extended := false
 	var highlight <-chan time.Time
 	if remaining := time.Until(highlightUntil); remaining > 0 {
 		hold := time.NewTimer(remaining)
@@ -676,17 +689,35 @@ func waitOverlayDrain(ctx context.Context, overlay ports.Overlay, cmds <-chan do
 	for capC != nil || highlight != nil {
 		select {
 		case <-ctx.Done():
-			return
-		case <-cmds:
-			return
+			return nil, false
+		case press, ok := <-cmds:
+			if !ok {
+				cmds = nil
+				continue
+			}
+			switch press.Cmd {
+			case domain.CommandCancel:
+				return nil, true
+			case domain.CommandPress, domain.CommandToggle:
+				if ctx.Err() == nil {
+					return &press, false
+				}
+				return nil, false
+			}
 		case <-drain:
 			drain, capC = nil, nil
 		case <-capC:
-			drain, capC = nil, nil
+			if !extended && overlay.Reporting() {
+				extended = true
+				timer.Reset(time.Until(started.Add(reportCap)))
+			} else {
+				drain, capC = nil, nil
+			}
 		case <-highlight:
 			highlight = nil
 		}
 	}
+	return nil, false
 }
 
 // eofReader records consumption of the entire capture, not merely a request

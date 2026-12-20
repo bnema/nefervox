@@ -165,12 +165,17 @@ func TestErrorDisplayDuration(t *testing.T) {
 
 func TestWaitOverlayDrain(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		press domain.Command
-		want  time.Duration
+		name   string
+		press  domain.Command
+		report bool
+		want   time.Duration
 	}{
-		{"drained", 0, 9 * time.Second}, {"cap", 0, 60 * time.Second},
-		{"next dictation", domain.CommandToggle, time.Second}, {"cancel", domain.CommandCancel, time.Second},
+		{"drained", 0, false, 9 * time.Second},
+		{"cap", 0, false, 60 * time.Second},
+		{"report cap", 0, true, 30 * time.Minute},
+		{"report next command", domain.CommandPress, true, 61 * time.Second},
+		{"next dictation", domain.CommandToggle, false, time.Second},
+		{"report cancel", domain.CommandCancel, true, time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -182,10 +187,22 @@ func TestWaitOverlayDrain(t *testing.T) {
 				if tc.name == "drained" {
 					go func() { time.Sleep(tc.want); close(drained) }()
 				}
-				if tc.press != 0 {
-					go func() { time.Sleep(tc.want); cmds <- domain.Press{Cmd: tc.press} }()
+				if tc.want >= time.Minute {
+					o.EXPECT().Reporting().Return(tc.report).Once()
 				}
-				WaitOverlayDrain(t.Context(), o, cmds)
+				press := domain.Press{Cmd: tc.press, At: start.Add(tc.want)}
+				if tc.press != 0 {
+					go func() { time.Sleep(tc.want); cmds <- press }()
+				}
+				if tc.press == domain.CommandCancel {
+					o.EXPECT().Close().Return(nil).Once()
+				}
+				next := WaitOverlayDrain(t.Context(), o, cmds, time.Time{})
+				if tc.press == domain.CommandPress || tc.press == domain.CommandToggle {
+					assert.Equal(t, &press, next)
+				} else {
+					assert.Nil(t, next)
+				}
 				assert.Equal(t, tc.want, time.Since(start))
 			})
 		})
@@ -214,7 +231,10 @@ func TestDesktopHighlightAndDrain(t *testing.T) {
 				if tc.cancel > 0 {
 					time.AfterFunc(tc.cancel, func() { cmds <- domain.Press{Cmd: domain.CommandCancel} })
 				}
-				waitOverlayDrain(t.Context(), o, cmds, start.Add(tc.highlight))
+				if tc.cancel > 0 {
+					o.EXPECT().Close().Return(nil).Once()
+				}
+				WaitOverlayDrain(t.Context(), o, cmds, start.Add(tc.highlight))
 				assert.Equal(t, tc.want, time.Since(start))
 			})
 		})

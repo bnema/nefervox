@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/mock"
@@ -222,6 +223,82 @@ func TestDictationFailureLogPrivacy(t *testing.T) {
 				require.Contains(t, logs.String(), `err_text="transcribe: unauthorized: `+marker)
 				require.Contains(t, logs.String(), "err_text=\"open "+missing)
 			}
+		})
+	}
+}
+
+func TestVoiceSessionLoop(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		press domain.Command
+		kind  core.Kind
+	}{
+		{"command", domain.CommandPress, core.KindCommand},
+		{"dictation", domain.CommandToggle, core.KindDictation},
+		{"cancel", domain.CommandCancel, core.KindCommand},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				next := domain.Press{Cmd: tc.press, At: start.Add(2 * time.Second)}
+				cmds := make(chan domain.Press, 1)
+				var sessions int
+				build := func(kind core.Kind, at time.Time) *core.Session {
+					sessions++
+					first := sessions == 1
+					if first {
+						require.Equal(t, core.KindCommand, kind)
+						require.Equal(t, start, at)
+					} else {
+						require.Equal(t, 2, sessions)
+						require.Equal(t, tc.kind, kind)
+						require.Equal(t, next.At, at)
+					}
+					o := portsmocks.NewMockOverlay(t)
+					o.EXPECT().Show(mock.Anything)
+					o.EXPECT().Close().Return(nil).Once()
+					drained := make(chan struct{})
+					if first {
+						o.EXPECT().Drain().Run(func() { cmds <- next }).Return(drained).Once()
+					} else {
+						close(drained)
+						o.EXPECT().Drain().Return(drained).Once()
+					}
+					rec := portsmocks.NewMockRecording(t)
+					recorder := portsmocks.NewMockRecorder(t)
+					recorder.EXPECT().Start(mock.Anything).Return(rec, nil).Once()
+					rec.EXPECT().Done().Return(nil)
+					rec.EXPECT().Stop().Return(domain.Audio{Data: []byte("RIFF")}, nil).Once()
+					stt := portsmocks.NewMockTranscriber(t)
+					stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
+					s := &core.Session{Kind: kind, Start: at, Recorder: recorder, Transcriber: stt, Overlay: o}
+					stop := domain.CommandToggle
+					if kind == core.KindCommand {
+						stop = domain.CommandPress
+						sink := portsmocks.NewMockCommandSink(t)
+						sink.EXPECT().Submit(mock.Anything, domain.ModeDesktop, "note").Return(domain.CommandResult{Summary: "Done", Report: true}, nil).Once()
+						s.Command = sink
+					} else {
+						sink := portsmocks.NewMockTextSink(t)
+						sink.EXPECT().Insert(mock.Anything, "note").Return(nil).Once()
+						s.Sink = sink
+					}
+					cmds <- domain.Press{Cmd: stop, At: at.Add(time.Second)}
+					return s
+				}
+				require.NoError(t, runSessionLoop(t.Context(), zerowrap.Logger{}, &config.Config{}, cmds, core.KindCommand, start, build, func(s *core.Session) {
+					if sessions == 1 && tc.press != domain.CommandCancel {
+						require.Equal(t, &next, s.NextPress())
+					} else {
+						require.Nil(t, s.NextPress())
+					}
+				}))
+				if tc.press == domain.CommandCancel {
+					require.Equal(t, 1, sessions)
+				} else {
+					require.Equal(t, 2, sessions)
+				}
+			})
 		})
 	}
 }
