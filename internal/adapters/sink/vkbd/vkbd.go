@@ -250,11 +250,22 @@ func UploadKeymap(ctx context.Context, conn *neferclient.Conn, kb *virtualkeyboa
 	} else if n != len(data) {
 		return fmt.Errorf("write keymap: short write (%d of %d bytes)", n, len(data))
 	}
-	_, _ = unix.FcntlInt(uintptr(fd), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK|unix.F_SEAL_GROW|unix.F_SEAL_WRITE|unix.F_SEAL_SEAL)
+	if err := sealKeymap(fd); err != nil {
+		return err
+	}
 	if err := kb.Keymap(keymapFormatXkbV1, fd, uint32(len(data))); err != nil {
 		return fmt.Errorf("send keymap: %w", err)
 	}
 	return canceledRoundtrip(ctx, conn.Roundtrip, conn.Display().Close)
+}
+
+// sealKeymap makes the keymap immutable: the compositor maps it read-only
+// and must not see it change.
+func sealKeymap(fd int) error {
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK|unix.F_SEAL_GROW|unix.F_SEAL_WRITE|unix.F_SEAL_SEAL); err != nil {
+		return fmt.Errorf("seal keymap: %w", err)
+	}
+	return nil
 }
 
 // normalizeText is the transcript normalization shared by one-shot and live typing.
