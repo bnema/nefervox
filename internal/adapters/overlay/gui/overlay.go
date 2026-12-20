@@ -41,9 +41,11 @@ const (
 	tailH = 8
 )
 
-// Options places the overlay.
+// Options configures the overlay.
 type Options struct {
 	Top bool // top edge instead of bottom
+	// Display selects the Wayland socket; empty uses the normal Wayland environment.
+	Display string
 	// Log receives bubble failures, which never stop the pill; the zero
 	// Logger discards.
 	Log zerowrap.Logger
@@ -424,7 +426,7 @@ func (b *bubble) draw() {
 }
 
 func run(ctx context.Context, opts Options, views <-chan domain.View) (err error) {
-	conn, err := neferclient.Connect(ctx, "")
+	conn, err := neferclient.Connect(ctx, opts.Display)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil

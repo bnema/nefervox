@@ -3,11 +3,12 @@
 package e2e
 
 import (
+	"context"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
+	"bnema.dev/libnefer/session"
 	"bnema.dev/zerowrap"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -16,18 +17,22 @@ import (
 	"bnema.dev/nefervox/internal/domain"
 )
 
-// TestBubbleVisual is an opt-in fixture for an explicitly selected headless
-// session. Run the test binary with a clean environment and identical
-// WAYLAND_DISPLAY and NVX_BUBBLE_DISPLAY values from session new's JSON.
+// TestBubbleVisual renders only on a private headless compositor owned by
+// this test. The logged control socket can be used to capture the fixture.
 func TestBubbleVisual(t *testing.T) {
-	display := os.Getenv("NVX_BUBBLE_DISPLAY")
-	if display == "" {
-		t.Skip("requires an explicit headless display")
+	bin, err := session.ResolveBin()
+	if err != nil {
+		t.Skipf("neferwl unavailable: %v", err)
 	}
-	require.Equal(t, display, os.Getenv("WAYLAND_DISPLAY"))
-	require.Equal(t, filepath.Base(display), display)
-	require.Empty(t, os.Getenv("DISPLAY"))
-	o := gui.Start(gui.Options{Log: zerowrap.Logger{Logger: zerolog.New(os.Stderr)}})
+	isolate(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	s, err := session.Start(ctx, session.Options{Bin: bin, Size: "1024x640", TTL: 120 * time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	display := waylandSocket(t, s.RuntimeDir)
+	t.Logf("headless fixture: session=%s control=%s display=%s", s.ID, s.Control, display)
+	o := gui.Start(gui.Options{Display: display, Log: zerowrap.Logger{Logger: zerolog.New(os.Stderr)}})
 	defer func() { require.NoError(t, o.Close()); require.NoError(t, o.Err()) }()
 	o.Show(domain.View{Phase: domain.PhaseDone, Message: "Your draft is ready to review."})
 	o.Show(domain.View{Phase: domain.PhaseError, Message: "Could not save the draft. Check that the destination folder allows writes, then try again."})
