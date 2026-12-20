@@ -223,7 +223,6 @@ func desktopSpecs(vision bool) []ToolSpec {
 
 func parseDesktopAction(c ToolCall) (Action, error) {
 	a := Action{Tool: ToolName(c.Name)}
-	var needWindow, needWorkspace bool
 	switch a.Tool {
 	case ToolSteps:
 		return parseSteps(c.Args)
@@ -231,13 +230,6 @@ func parseDesktopAction(c ToolCall) (Action, error) {
 		a.Limit = 10
 	case ToolClick:
 		a.Button, a.Count = "left", 1
-	case ToolHighlight, ToolLook, ToolScroll, ToolTypeText, ToolPressKey, ToolLaunch, ToolFinish, ToolZoom, ToolAskUser, ToolReadSession:
-	case ToolFocusWorkspace:
-		needWorkspace = true
-	case ToolFocusWindow, ToolToggleFullscreen, ToolCloseWindow:
-		needWindow = true
-	default:
-		return Action{}, ErrBadToolCall
 	}
 
 	d := json.NewDecoder(bytes.NewReader(c.Args))
@@ -245,9 +237,8 @@ func parseDesktopAction(c ToolCall) (Action, error) {
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
 		return Action{}, ErrBadToolCall
 	}
-	var area Rect
-	var areaFields int
 	seen := make(map[string]bool)
+	var area Rect
 	for d.More() {
 		tok, err := d.Token()
 		field, ok := tok.(string)
@@ -256,165 +247,157 @@ func parseDesktopAction(c ToolCall) (Action, error) {
 		}
 		seen[field] = true
 		value, err := d.Token()
-		if err != nil {
-			return Action{}, ErrBadToolCall
-		}
-		num, _ := value.(json.Number)
-		switch field {
-		case "app":
-			a.App, _ = value.(string)
-			if a.Tool != ToolLaunch || strings.TrimSpace(a.App) == "" {
-				return Action{}, ErrBadToolCall
-			}
-		case "window":
-			a.Window, err = strconv.ParseUint(string(num), 10, 64)
-			if !needWindow || err != nil || a.Window == 0 {
-				return Action{}, ErrBadToolCall
-			}
-		case "workspace":
-			if !needWorkspace {
-				return Action{}, ErrBadToolCall
-			}
-			if value == "current" {
-				a.Workspace = -1
-			} else {
-				a.Workspace, err = strconv.Atoi(string(num))
-				if err != nil || a.Workspace < 1 || a.Workspace > 99 {
-					return Action{}, ErrBadToolCall
-				}
-			}
-		case "label":
-			a.Label, _ = value.(string)
-			if a.Tool != ToolHighlight || !validLabel(a.Label) {
-				return Action{}, ErrBadToolCall
-			}
-
-		case "button":
-			a.Button, _ = value.(string)
-			if a.Tool != ToolClick || (a.Button != "left" && a.Button != "right" && a.Button != "middle") {
-				return Action{}, ErrBadToolCall
-			}
-		case "count":
-			a.Count, err = strconv.Atoi(string(num))
-			if a.Tool != ToolClick || err != nil || (a.Count != 1 && a.Count != 2) {
-				return Action{}, ErrBadToolCall
-			}
-		case "dy":
-			a.DY, err = strconv.Atoi(string(num))
-			if a.Tool != ToolScroll || err != nil || a.DY == 0 || a.DY < -20 || a.DY > 20 {
-				return Action{}, ErrBadToolCall
-			}
-		case "text":
-			a.Text, _ = value.(string)
-			if a.Tool != ToolTypeText || !validActionText(a.Text, 4096, true) {
-				return Action{}, ErrBadToolCall
-			}
-		case "summary":
-			a.Summary, _ = value.(string)
-			if a.Tool != ToolFinish || !validActionText(a.Summary, MaxReportRunes, true) {
-				return Action{}, ErrBadToolCall
-			}
-		case "title":
-			a.Title, _ = value.(string)
-			if a.Tool != ToolFinish || !validActionText(a.Title, 60, false) || strings.ContainsAny(a.Title, "\u2028\u2029") {
-				return Action{}, ErrBadToolCall
-			}
-		case "question":
-			a.Question, _ = value.(string)
-			if a.Tool != ToolAskUser || !validActionText(a.Question, 300, true) {
-				return Action{}, ErrBadToolCall
-			}
-		case "limit":
-			a.Limit, err = strconv.Atoi(string(num))
-			if a.Tool != ToolRecentSessions || err != nil || a.Limit < 1 || a.Limit > 20 {
-				return Action{}, ErrBadToolCall
-			}
-		case "id":
-			var ok bool
-			a.SessionID, ok = value.(string)
-			if a.Tool != ToolReadSession || !ok {
-				return Action{}, ErrBadToolCall
-			}
-		case "keys":
-			raw, _ := value.(string)
-			a.Keys = normalizeDesktopKeys(raw)
-			if a.Tool != ToolPressKey || a.Keys == "" {
-				return Action{}, ErrBadToolCall
-			}
-		case "x", "y", "w", "h":
-			n, err := strconv.Atoi(string(num))
-			if err != nil || n < 0 || n > maxAreaCoord {
-				return Action{}, ErrBadToolCall
-			}
-			if (a.Tool == ToolClick || a.Tool == ToolScroll) && (field == "x" || field == "y") {
-				if field == "x" {
-					a.X = n
-				} else {
-					a.Y = n
-				}
-				continue
-			}
-			if (a.Tool != ToolHighlight && a.Tool != ToolZoom) || (n == 0 && (field == "w" || field == "h")) {
-				return Action{}, ErrBadToolCall
-			}
-			areaFields++
-			switch field {
-			case "x":
-				area.X = n
-			case "y":
-				area.Y = n
-			case "w":
-				area.W = n
-			case "h":
-				area.H = n
-			}
-		default:
+		if err != nil || !parseDesktopField(&a, &area, field, value) {
 			return Action{}, ErrBadToolCall
 		}
 	}
 	if tok, err := d.Token(); err != nil || tok != json.Delim('}') {
 		return Action{}, ErrBadToolCall
 	}
-	if _, err := d.Token(); err != io.EOF {
+	if _, err := d.Token(); err != io.EOF || !hasDesktopFields(a.Tool, seen) {
 		return Action{}, ErrBadToolCall
 	}
-	if (needWindow && a.Window == 0) || (needWorkspace && a.Workspace == 0) || ((a.Tool == ToolHighlight || a.Tool == ToolZoom) && areaFields != 4) {
-		return Action{}, ErrBadToolCall
-	}
-	switch a.Tool {
-	case ToolFinish:
-		if !seen["summary"] || !seen["title"] {
-			return Action{}, ErrBadToolCall
-		}
-	case ToolAskUser:
-		if !seen["question"] {
-			return Action{}, ErrBadToolCall
-		}
-	case ToolReadSession:
-		if !seen["id"] {
-			return Action{}, ErrBadToolCall
-		}
-	case ToolLaunch:
-		if !seen["app"] {
-			return Action{}, ErrBadToolCall
-		}
-	case ToolClick, ToolScroll:
-		if !seen["x"] || !seen["y"] || (a.Tool == ToolScroll && !seen["dy"]) {
-			return Action{}, ErrBadToolCall
-		}
-	case ToolTypeText:
-		if !seen["text"] {
-			return Action{}, ErrBadToolCall
-		}
-	case ToolPressKey:
-		if !seen["keys"] {
-			return Action{}, ErrBadToolCall
-		}
-	}
-	if areaFields == 4 {
+	if a.Tool == ToolHighlight || a.Tool == ToolZoom {
 		a.Area = &area
 	}
 	return a, nil
+}
+
+func parseDesktopField(a *Action, area *Rect, field string, value json.Token) bool {
+	text, isString := value.(string)
+	num, _ := value.(json.Number)
+	switch a.Tool {
+	case ToolLaunch:
+		a.App = text
+		return field == "app" && strings.TrimSpace(text) != ""
+	case ToolFocusWindow, ToolToggleFullscreen, ToolCloseWindow:
+		n, err := strconv.ParseUint(string(num), 10, 64)
+		a.Window = n
+		return field == "window" && err == nil && n > 0
+	case ToolFocusWorkspace:
+		if field != "workspace" {
+			return false
+		}
+		if text == "current" {
+			a.Workspace = -1
+			return true
+		}
+		n, err := strconv.Atoi(string(num))
+		a.Workspace = n
+		return err == nil && n >= 1 && n <= 99
+	case ToolHighlight, ToolZoom:
+		if field == "label" {
+			a.Label = text
+			return a.Tool == ToolHighlight && validLabel(text)
+		}
+		return parseDesktopRectField(area, field, num)
+	case ToolClick, ToolScroll:
+		return parseDesktopPointerField(a, field, text, num)
+	case ToolTypeText:
+		a.Text = text
+		return field == "text" && validActionText(text, 4096, true)
+	case ToolPressKey:
+		a.Keys = normalizeDesktopKeys(text)
+		return field == "keys" && a.Keys != ""
+	case ToolFinish:
+		switch field {
+		case "summary":
+			a.Summary = text
+			return validActionText(text, MaxReportRunes, true)
+		case "title":
+			a.Title = text
+			return validActionText(text, 60, false) && !strings.ContainsAny(text, "\u2028\u2029")
+		}
+	case ToolAskUser:
+		a.Question = text
+		return field == "question" && validActionText(text, 300, true)
+	case ToolRecentSessions:
+		n, err := strconv.Atoi(string(num))
+		a.Limit = n
+		return field == "limit" && err == nil && n >= 1 && n <= 20
+	case ToolReadSession:
+		a.SessionID = text
+		return field == "id" && isString
+	}
+	return false
+}
+
+func parseDesktopRectField(area *Rect, field string, num json.Number) bool {
+	n, err := strconv.Atoi(string(num))
+	if err != nil || n < 0 || n > maxAreaCoord {
+		return false
+	}
+	switch field {
+	case "x":
+		area.X = n
+	case "y":
+		area.Y = n
+	case "w":
+		area.W = n
+		return n > 0
+	case "h":
+		area.H = n
+		return n > 0
+	default:
+		return false
+	}
+	return true
+}
+
+func parseDesktopPointerField(a *Action, field, text string, num json.Number) bool {
+	if field == "button" {
+		a.Button = text
+		return a.Tool == ToolClick && (text == "left" || text == "right" || text == "middle")
+	}
+	n, err := strconv.Atoi(string(num))
+	if err != nil {
+		return false
+	}
+	switch field {
+	case "x":
+		a.X = n
+		return n >= 0 && n <= maxAreaCoord
+	case "y":
+		a.Y = n
+		return n >= 0 && n <= maxAreaCoord
+	case "count":
+		a.Count = n
+		return a.Tool == ToolClick && (n == 1 || n == 2)
+	case "dy":
+		a.DY = n
+		return a.Tool == ToolScroll && n != 0 && n >= -20 && n <= 20
+	}
+	return false
+}
+
+func hasDesktopFields(tool ToolName, seen map[string]bool) bool {
+	switch tool {
+	case ToolLaunch:
+		return seen["app"]
+	case ToolFocusWindow, ToolToggleFullscreen, ToolCloseWindow:
+		return seen["window"]
+	case ToolFocusWorkspace:
+		return seen["workspace"]
+	case ToolHighlight, ToolZoom:
+		return seen["x"] && seen["y"] && seen["w"] && seen["h"]
+	case ToolClick:
+		return seen["x"] && seen["y"]
+	case ToolScroll:
+		return seen["x"] && seen["y"] && seen["dy"]
+	case ToolTypeText:
+		return seen["text"]
+	case ToolPressKey:
+		return seen["keys"]
+	case ToolFinish:
+		return seen["summary"] && seen["title"]
+	case ToolAskUser:
+		return seen["question"]
+	case ToolReadSession:
+		return seen["id"]
+	case ToolLook, ToolRecentSessions:
+		return true
+	}
+	return false
 }
 
 // normalizeDesktopKeys returns an empty string for invalid chords.
