@@ -15,6 +15,7 @@ import (
 	"bnema.dev/libnefer/control/controltest"
 	"bnema.dev/neferclient"
 	"bnema.dev/neferclient/capture"
+	"bnema.dev/zerowrap"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -234,4 +235,59 @@ func TestNeferWLTagsVirtualInput(t *testing.T) {
 		_, err := o.tagsVirtualInput(t.Context())
 		require.Error(t, err)
 	})
+}
+
+// Open needs the server's hello to pick the takeover rule once it follows
+// the input stream: a failed hello fails Open and releases everything.
+func TestAttachReadsNeferWLCapabilities(t *testing.T) {
+	const stream = "# connect\n{\"id\":1,\"ok\":true}\n{\"event\":\"state\",\"rev\":1,\"reset\":true,\"state\":{\"output\":\"DP-1\"}}\n# hold\n"
+	for _, tt := range []struct {
+		name   string
+		hello  func(control.Request) control.Reply
+		tagged bool
+		fail   bool
+	}{
+		{name: "tagging advertised", tagged: true, hello: func(control.Request) control.Reply {
+			return control.Reply{OK: true, V: 1, Events: []string{"state", "input", "input-virtual"}}
+		}},
+		{name: "older server", hello: func(control.Request) control.Reply {
+			return control.Reply{OK: true, V: 1}
+		}},
+		{name: "hello refused", fail: true, hello: func(control.Request) control.Reply {
+			return control.Reply{ErrorCode: "forbidden"}
+		}},
+		{name: "incompatible hello", fail: true, hello: func(control.Request) control.Reply {
+			return control.Reply{OK: true, V: 99}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			script := filepath.Join(t.TempDir(), "stream.jsonl")
+			require.NoError(t, os.WriteFile(script, []byte(stream), 0o600))
+			srv := controltest.NewServer(t, "nvx-attach")
+			srv.ReplayStream(script)
+			srv.Handle(control.OpHello, tt.hello)
+			var c desktopClient
+			if tt.fail {
+				// No executor is built: only the shutdown is expected.
+				bare := newDesktopClientDouble(t)
+				bare.EXPECT().Shutdown().Return(nil).Once()
+				c = bare
+			} else {
+				c, _ = executorClient(t)
+			}
+			e := Executors{Opts: Options{NeferWL: NeferWLOptions{SessionID: "nvx-attach", RuntimeDir: srv.RuntimeDir()}}}
+			x, err := e.attach(t.Context(), c, zerowrap.Logger{}, false)
+			if tt.fail {
+				require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
+				require.ErrorContains(t, err, "cannot read NeferWL control capabilities")
+				require.Nil(t, x)
+				return
+			}
+			require.NoError(t, err)
+			ex := x.(*executor)
+			require.Equal(t, tt.tagged, ex.guard.tagged)
+			require.NotNil(t, ex.guard.src)
+			require.NoError(t, x.Close())
+		})
+	}
 }

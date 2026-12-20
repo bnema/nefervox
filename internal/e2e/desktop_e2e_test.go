@@ -396,6 +396,14 @@ func TestDesktopTakeover(t *testing.T) {
 	ev, err := nextInput(inputs)
 	require.NoError(t, err)
 	require.True(t, ev.Virtual, "NeferWL advertises tagging but reported a virtual pointer as plain input")
+	// Barrier, best effort: the observer has the pointer's event, so the
+	// executor's own stream has it at about the same time. One more executor
+	// round, a focus on the window that already has it, must find the guard
+	// untripped. Without a production hook nothing proves the guard has read
+	// that line yet; the unit tests check that virtual input never trips.
+	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolFocusWindow, Window: a})
+	require.NoError(t, err, "a virtual pointer stopped the agent")
+	require.NoError(t, x.LossErr())
 	ime := newInputMethod(t, ctx, d.display)
 	require.NoError(t, ime.commit("z"))
 	ev, err = nextInput(inputs)

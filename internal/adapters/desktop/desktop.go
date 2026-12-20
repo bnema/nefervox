@@ -92,25 +92,37 @@ func (e Executors) Open(ctx context.Context, vision bool) (ports.Executor, error
 		}
 		return nil, err
 	}
+	return e.attach(ctx, c, log, vision)
+}
+
+// attach follows the NeferWL input stream, if any, and builds the executor
+// on the connected client. On failure it shuts the client down.
+func (e Executors) attach(ctx context.Context, c desktopClient, log zerowrap.Logger, vision bool) (ports.Executor, error) {
 	src, err := e.Opts.NeferWL.subscribe(ctx)
 	if err != nil {
 		log.Warn().Err(err).Msg("takeover detection is limited to focus changes")
 	}
-	tagged := false
-	if src != nil {
-		if tagged, err = e.Opts.NeferWL.tagsVirtualInput(ctx); err != nil {
-			log.Warn().Err(err).Msg("read NeferWL hello: input during agent gestures is not detected")
+	fail := func(err error) (ports.Executor, error) {
+		if src != nil {
+			err = errors.Join(err, src.Close())
 		}
+		return nil, errors.Join(err, c.Shutdown())
 	}
 	if ctx.Err() != nil {
-		if src != nil {
-			_ = src.Close()
-		}
-		return nil, errors.Join(ctx.Err(), c.Shutdown())
+		return fail(ctx.Err())
 	}
+	tagged := false
 	if src != nil {
+		// Guessing would either miss the user's input during our gestures
+		// or stop on our own: without the hello, refuse to start.
+		if tagged, err = e.Opts.NeferWL.tagsVirtualInput(ctx); err != nil {
+			if ctx.Err() != nil {
+				return fail(ctx.Err())
+			}
+			return fail(fmt.Errorf("%w: cannot read NeferWL control capabilities: %w", domain.ErrDesktopUnavailable, err))
+		}
 		if err := awaitInputReady(ctx, src); err != nil {
-			return nil, errors.Join(err, src.Close(), c.Shutdown())
+			return fail(err)
 		}
 	}
 	return newExecutor(c, src, tagged, e.Opts, vision), nil
@@ -156,6 +168,8 @@ func (o NeferWLOptions) id() string {
 // else. Older servers do not advertise it: their plain input events include
 // the agent's own virtual keyboard and pointer.
 func (o NeferWLOptions) tagsVirtualInput(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, inputReadyTimeout)
+	defer cancel()
 	c, err := unixsock.Dial(ctx, o.id(), control.WithRuntimeDir(o.RuntimeDir))
 	if err != nil {
 		return false, err
