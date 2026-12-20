@@ -312,6 +312,20 @@ func (s *Store) Remove(id string) error {
 	return os.Remove(path)
 }
 
+// RemoveAll deletes regular session files, including logs with no valid events.
+func (s *Store) RemoveAll() error {
+	ids, err := s.ids()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.Remove(id); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) Prune(now time.Time, retention time.Duration) (int, error) {
 	ids, err := s.ids()
 	if err != nil {

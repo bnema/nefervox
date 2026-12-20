@@ -16,6 +16,8 @@
 //	nefervox login [P]      log in to provider P (default: the configured one)
 //	nefervox logout P       forget provider P's credentials
 //	nefervox providers      list providers and their login state
+//	nefervox sessions [show ID|rm ID|rm --all [--yes]]
+//	                       list, show, or delete saved command sessions
 //	nefervox version        print the version
 package main
 
@@ -236,10 +238,12 @@ func dispatch(logp *zerowrap.Logger, args []string, agent agentFactory) error {
 			return err
 		}
 		return fileStore().Delete(args[1])
+	case "sessions":
+		return runSessions(log, cfg.Agent.SessionRetention, args[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "providers":
 		return listProviders(cfg)
 	case "-h", "--help", "help":
-		fmt.Println("usage: nefervox [toggle|command|agent [--desktop] TEXT|cancel|login [PROVIDER]|logout PROVIDER|providers|transcribe FILE.wav|type TEXT|version]")
+		fmt.Println("usage: nefervox [toggle|command|agent [--desktop] TEXT|cancel|login [PROVIDER]|logout PROVIDER|providers|sessions [show ID|rm ID|rm --all [--yes]]|transcribe FILE.wav|type TEXT|version]")
 		return nil
 	}
 	return fmt.Errorf("unknown command %q", cmd)
