@@ -21,6 +21,10 @@ const (
 	ToolSteps            ToolName = "steps"
 	ToolClick            ToolName = "click"
 	ToolScroll           ToolName = "scroll"
+	ToolZoom             ToolName = "zoom"
+	ToolAskUser          ToolName = "ask_user"
+	ToolRecentSessions   ToolName = "recent_sessions"
+	ToolReadSession      ToolName = "read_session"
 )
 
 var (
@@ -89,16 +93,18 @@ func desktopSystem(hands HandMode) func(vision bool) string {
 }
 
 const (
-	launchSchema      = `{"type":"object","properties":{"app":{"type":"string","minLength":1}},"required":["app"],"additionalProperties":false}`
-	windowProperty    = `"window":{"type":"integer","minimum":1}`
-	workspaceProperty = `"workspace":{"anyOf":[{"type":"integer","minimum":1,"maximum":99},{"const":"current"}]}`
-	windowSchema      = `{"type":"object","properties":{` + windowProperty + `},"required":["window"],"additionalProperties":false}`
-	workspaceSchema   = `{"type":"object","properties":{` + workspaceProperty + `},"required":["workspace"],"additionalProperties":false}`
-	highlightSchema   = `{"type":"object","properties":{"x":{"type":"integer","minimum":0,"maximum":65535},"y":{"type":"integer","minimum":0,"maximum":65535},"w":{"type":"integer","minimum":1,"maximum":65535},"h":{"type":"integer","minimum":1,"maximum":65535},"label":{"type":"string","minLength":1,"maxLength":40}},"required":["x","y","w","h"],"additionalProperties":false}`
-	pointProperties   = `"x":{"type":"integer","minimum":0,"maximum":65535},"y":{"type":"integer","minimum":0,"maximum":65535}`
-	clickSchema       = `{"type":"object","properties":{` + pointProperties + `,"button":{"enum":["left","right","middle"],"default":"left"},"count":{"enum":[1,2],"default":1}},"required":["x","y"],"additionalProperties":false}`
-	scrollSchema      = `{"type":"object","properties":{` + pointProperties + `,"dy":{"type":"integer","minimum":-20,"maximum":20,"not":{"const":0}}},"required":["x","y","dy"],"additionalProperties":false}`
-	keysSchema        = `{"type":"object","properties":{"keys":{"type":"string","minLength":1,"maxLength":40}},"required":["keys"],"additionalProperties":false}`
+	launchSchema       = `{"type":"object","properties":{"app":{"type":"string","minLength":1}},"required":["app"],"additionalProperties":false}`
+	windowProperty     = `"window":{"type":"integer","minimum":1}`
+	workspaceProperty  = `"workspace":{"anyOf":[{"type":"integer","minimum":1,"maximum":99},{"const":"current"}]}`
+	windowSchema       = `{"type":"object","properties":{` + windowProperty + `},"required":["window"],"additionalProperties":false}`
+	workspaceSchema    = `{"type":"object","properties":{` + workspaceProperty + `},"required":["workspace"],"additionalProperties":false}`
+	areaSizeProperties = `"w":{"type":"integer","minimum":1,"maximum":65535},"h":{"type":"integer","minimum":1,"maximum":65535}`
+	zoomSchema         = `{"type":"object","properties":{` + pointProperties + `,` + areaSizeProperties + `},"required":["x","y","w","h"],"additionalProperties":false}`
+	highlightSchema    = `{"type":"object","properties":{` + pointProperties + `,` + areaSizeProperties + `,"label":{"type":"string","minLength":1,"maxLength":40}},"required":["x","y","w","h"],"additionalProperties":false}`
+	pointProperties    = `"x":{"type":"integer","minimum":0,"maximum":65535},"y":{"type":"integer","minimum":0,"maximum":65535}`
+	clickSchema        = `{"type":"object","properties":{` + pointProperties + `,"button":{"enum":["left","right","middle"],"default":"left"},"count":{"enum":[1,2],"default":1}},"required":["x","y"],"additionalProperties":false}`
+	scrollSchema       = `{"type":"object","properties":{` + pointProperties + `,"dy":{"type":"integer","minimum":-20,"maximum":20,"not":{"const":0}}},"required":["x","y","dy"],"additionalProperties":false}`
+	keysSchema         = `{"type":"object","properties":{"keys":{"type":"string","minLength":1,"maxLength":40}},"required":["keys"],"additionalProperties":false}`
 )
 
 const (
@@ -115,7 +121,7 @@ var textDesktopTools = [...]ToolSpec{
 	{ToolToggleFullscreen, "Toggle fullscreen for a window.", []byte(windowSchema)},
 	{ToolFocusWorkspace, "Focus a workspace.", []byte(workspaceSchema)},
 	{ToolCloseWindow, "Close a window after user confirmation.", []byte(windowSchema)},
-	agentTools[4], // finish
+	{ToolFinish, "End the task with a summary and short title for the user.", []byte(`{"type":"object","properties":{"summary":{"type":"string","minLength":1,"maxLength":` + strconv.Itoa(MaxReportRunes) + `},"title":{"type":"string","minLength":1,"maxLength":60,"pattern":"^[^\\r\\n\\t\\u2028\\u2029]+$"}},"required":["summary","title"],"additionalProperties":false}`)},
 	{ToolLaunch, "Open an installed application by its catalog id.", []byte(launchSchema)},
 }
 
@@ -129,6 +135,14 @@ var visionDesktopTools = [...]ToolSpec{
 	{ToolPressKey, "Press a key or chord, e.g. ctrl+shift+t. Modifiers: ctrl, shift, alt, super.", []byte(keysSchema)},
 	{ToolSteps, "Run up to 10 actions in order without looking between them; stops at the first failure. Use when the outcome of each step is predictable.", stepsSchema(windowSteps + handSteps)},
 }
+
+// offered in P2/P5: these specs are not yet included in desktopSpecs.
+var (
+	zoomSpec           = ToolSpec{ToolZoom, "Zoom into a rectangle in pixels from the latest look.", []byte(zoomSchema)}
+	askUserSpec        = ToolSpec{ToolAskUser, "Ask the user a yes-or-no question.", []byte(`{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":300}},"required":["question"],"additionalProperties":false}`)}
+	recentSessionsSpec = ToolSpec{ToolRecentSessions, "List recent saved sessions.", []byte(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":20,"default":10}},"additionalProperties":false}`)}
+	readSessionSpec    = ToolSpec{ToolReadSession, "Read a recently listed session by ID.", []byte(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`)}
+)
 
 // IsHand reports whether a desktop tool sends pointer or keyboard input.
 func IsHand(t ToolName) bool {
@@ -213,11 +227,11 @@ func parseDesktopAction(c ToolCall) (Action, error) {
 	switch a.Tool {
 	case ToolSteps:
 		return parseSteps(c.Args)
-	case ToolFinish:
-		return ParseAction(c)
+	case ToolRecentSessions:
+		a.Limit = 10
 	case ToolClick:
 		a.Button, a.Count = "left", 1
-	case ToolHighlight, ToolLook, ToolScroll, ToolTypeText, ToolPressKey, ToolLaunch:
+	case ToolHighlight, ToolLook, ToolScroll, ToolTypeText, ToolPressKey, ToolLaunch, ToolFinish, ToolZoom, ToolAskUser, ToolReadSession:
 	case ToolFocusWorkspace:
 		needWorkspace = true
 	case ToolFocusWindow, ToolToggleFullscreen, ToolCloseWindow:
@@ -295,6 +309,32 @@ func parseDesktopAction(c ToolCall) (Action, error) {
 			if a.Tool != ToolTypeText || !validActionText(a.Text, 4096, true) {
 				return Action{}, ErrBadToolCall
 			}
+		case "summary":
+			a.Summary, _ = value.(string)
+			if a.Tool != ToolFinish || !validActionText(a.Summary, MaxReportRunes, true) {
+				return Action{}, ErrBadToolCall
+			}
+		case "title":
+			a.Title, _ = value.(string)
+			if a.Tool != ToolFinish || !validActionText(a.Title, 60, false) || strings.ContainsAny(a.Title, "\u2028\u2029") {
+				return Action{}, ErrBadToolCall
+			}
+		case "question":
+			a.Question, _ = value.(string)
+			if a.Tool != ToolAskUser || !validActionText(a.Question, 300, true) {
+				return Action{}, ErrBadToolCall
+			}
+		case "limit":
+			a.Limit, err = strconv.Atoi(string(num))
+			if a.Tool != ToolRecentSessions || err != nil || a.Limit < 1 || a.Limit > 20 {
+				return Action{}, ErrBadToolCall
+			}
+		case "id":
+			var ok bool
+			a.SessionID, ok = value.(string)
+			if a.Tool != ToolReadSession || !ok {
+				return Action{}, ErrBadToolCall
+			}
 		case "keys":
 			raw, _ := value.(string)
 			a.Keys = normalizeDesktopKeys(raw)
@@ -314,7 +354,7 @@ func parseDesktopAction(c ToolCall) (Action, error) {
 				}
 				continue
 			}
-			if a.Tool != ToolHighlight || (n == 0 && (field == "w" || field == "h")) {
+			if (a.Tool != ToolHighlight && a.Tool != ToolZoom) || (n == 0 && (field == "w" || field == "h")) {
 				return Action{}, ErrBadToolCall
 			}
 			areaFields++
@@ -338,10 +378,22 @@ func parseDesktopAction(c ToolCall) (Action, error) {
 	if _, err := d.Token(); err != io.EOF {
 		return Action{}, ErrBadToolCall
 	}
-	if (needWindow && a.Window == 0) || (needWorkspace && a.Workspace == 0) || (a.Tool == ToolHighlight && areaFields != 4) {
+	if (needWindow && a.Window == 0) || (needWorkspace && a.Workspace == 0) || ((a.Tool == ToolHighlight || a.Tool == ToolZoom) && areaFields != 4) {
 		return Action{}, ErrBadToolCall
 	}
 	switch a.Tool {
+	case ToolFinish:
+		if !seen["summary"] || !seen["title"] {
+			return Action{}, ErrBadToolCall
+		}
+	case ToolAskUser:
+		if !seen["question"] {
+			return Action{}, ErrBadToolCall
+		}
+	case ToolReadSession:
+		if !seen["id"] {
+			return Action{}, ErrBadToolCall
+		}
 	case ToolLaunch:
 		if !seen["app"] {
 			return Action{}, ErrBadToolCall

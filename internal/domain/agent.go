@@ -35,6 +35,9 @@ type ToolSpec struct {
 // bubble shows in full.
 const MaxSummaryRunes = 280
 
+// MaxReportRunes bounds a desktop finish summary.
+const MaxReportRunes = 4000
+
 const emptyToolSchema = `{"type":"object","properties":{},"additionalProperties":false}`
 
 var agentTools = func() [5]ToolSpec {
@@ -69,17 +72,19 @@ type ToolCall struct {
 type Rect struct{ X, Y, W, H int }
 
 type Action struct {
-	App                       string // desktop application catalog ID
-	Tool                      ToolName
-	Text, Key, Summary, Label string
-	Window                    uint64
-	Workspace                 int // -1 means current.
-	Area                      *Rect
-	X, Y                      int // Image pixels for desktop pointer actions.
-	Button                    string
-	Count, DY                 int
-	Keys                      string // Desktop key chord; Key is the editor key.
-	Steps                     []Action
+	App                              string // desktop application catalog ID
+	Tool                             ToolName
+	Text, Key, Summary, Label, Title string
+	Question, SessionID              string
+	Limit                            int
+	Window                           uint64
+	Workspace                        int // -1 means current.
+	Area                             *Rect
+	X, Y                             int // Image pixels for desktop pointer actions.
+	Button                           string
+	Count, DY                        int
+	Keys                             string // Desktop key chord; Key is the editor key.
+	Steps                            []Action
 }
 
 // ToolSet defines the tools and policy for one agent mode.
@@ -175,9 +180,18 @@ func validActionText(s string, maxRunes int, multiline bool) bool {
 	return true
 }
 
+type ImageRole uint8
+
+const (
+	ImageNone ImageRole = iota
+	ImageLook
+	ImageZoom
+)
+
 type ToolResult struct {
 	CallID, Text string
 	Image        []byte
+	ImageRole    ImageRole
 	IsError      bool
 }
 
@@ -186,7 +200,10 @@ type Observation struct {
 	Windows       int
 }
 
-type CommandResult struct{ Summary, Artifact string }
+type CommandResult struct {
+	Summary, Artifact, Title string
+	Report                   bool
+}
 
 type AgentLimits struct {
 	MaxTurns, MaxActions, MaxShots, MaxToolErrors, ModelRetries int

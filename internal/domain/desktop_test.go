@@ -23,7 +23,7 @@ func TestDesktopTools(t *testing.T) {
 		{`{"label":"Téléchargements","x":0,"y":0,"w":1,"h":1}`, domain.Action{Tool: domain.ToolHighlight, Label: "Téléchargements", Area: &domain.Rect{W: 1, H: 1}}},
 		{`{}`, domain.Action{Tool: domain.ToolLook}},
 		{`{"window":1}`, domain.Action{Tool: domain.ToolCloseWindow, Window: 1}},
-		{`{"summary":"Done."}`, domain.Action{Tool: domain.ToolFinish, Summary: "Done."}},
+		{`{"summary":"Done.","title":"Completed"}`, domain.Action{Tool: domain.ToolFinish, Summary: "Done.", Title: "Completed"}},
 	}
 	var names, textNames []domain.ToolName
 	for _, tc := range cases {

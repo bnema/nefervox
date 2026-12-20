@@ -485,7 +485,7 @@ func TestDesktopAgentConfirm(t *testing.T) {
 			for _, part := range msg.Parts {
 				if text, ok := part.(ai.Text); ok && strings.Contains(text.Text, "Desktop state.") {
 					_, id := briefWindows(t, text.Text)
-					return stream(call("close", "close_window", fmt.Sprintf(`{"window":%d}`, id)), call("finish", "finish", `{"summary":"Closed the other terminal."}`), ai.Done{}), nil
+					return stream(call("close", "close_window", fmt.Sprintf(`{"window":%d}`, id)), call("finish", "finish", `{"summary":"Closed the other terminal.","title":"Terminal closed"}`), ai.Done{}), nil
 				}
 			}
 		}
@@ -573,7 +573,7 @@ exec "$NEFERVOX_TEST_NEFERWL" "$@"
 		for _, id := range []string{"look", "left", "right", "scroll"} {
 			require.True(t, seen[id], id)
 		}
-		return stream(call("finish", "finish", `{"summary":"Clicked both windows."}`), ai.Done{}), nil
+		return stream(call("finish", "finish", `{"summary":"Clicked both windows.","title":"Windows clicked"}`), ai.Done{}), nil
 	}).Once().NotBefore(first)
 	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Modes: map[domain.CommandMode]ports.Executors{domain.ModeDesktop: ex}, Confirm: confirm}
 	result, err := a.Submit(ctx, domain.ModeDesktop, "Click both terminals and scroll in the second")
@@ -680,7 +680,7 @@ func TestDesktopAgentHands(t *testing.T) {
 		for _, id := range []string{"click", "type1", "focus", "type2"} {
 			require.True(t, seen[id], id)
 		}
-		return stream(call("done", "finish", `{"summary":"Typed in both windows."}`), ai.Done{}), nil
+		return stream(call("done", "finish", `{"summary":"Typed in both windows.","title":"Text entered"}`), ai.Done{}), nil
 	}).Once().NotBefore(chat.ExpectedCalls[0])
 	a := &core.Agent{Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"}, Modes: map[domain.CommandMode]ports.Executors{domain.ModeDesktop: ex}, Confirm: confirm}
 	result, err := a.Submit(ctx, domain.ModeDesktop, "Click and type in this terminal, then type in the other one")
@@ -715,7 +715,7 @@ func TestDesktopAgentSteps(t *testing.T) {
 				if res, ok := part.(ai.ToolResult); ok && res.CallID == "chain" {
 					require.False(t, res.IsError, "%v", res.Parts)
 					require.Contains(t, res.Parts[0].(ai.Text).Text, "4 ok: pressed return")
-					return stream(call("done", "finish", `{"summary":"Changed the title."}`), ai.Done{}), nil
+					return stream(call("done", "finish", `{"summary":"Changed the title.","title":"Title changed"}`), ai.Done{}), nil
 				}
 			}
 		}

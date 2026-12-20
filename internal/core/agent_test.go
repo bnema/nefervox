@@ -536,13 +536,13 @@ func TestAgentConfirmation(t *testing.T) {
 					want.Text, want.IsError = domain.ErrDeclined.Error(), true
 				}
 				require.Equal(t, want, got)
-				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done","title":"Completed"}`)}).IsError)
 				return 2, nil
 			})
 			f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
 			got, err := f.submit(t.Context())
 			require.NoError(t, err)
-			require.Equal(t, "done", got.Summary)
+			require.Equal(t, domain.CommandResult{Summary: "done", Title: "Completed", Report: true}, got)
 		})
 	}
 }
@@ -566,7 +566,7 @@ func TestAgentDeclineStandsForTheCommand(t *testing.T) {
 		got = act(domain.ToolCall{ID: "b", Name: "close_window", Args: []byte(`{"window":43}`)})
 		require.Equal(t, domain.ToolResult{CallID: "b", Text: errDeclinedEarlier.Error(), IsError: true}, got)
 		require.Contains(t, got.Text, "earlier action in this command was declined")
-		require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+		require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done","title":"Completed"}`)}).IsError)
 		return 3, nil
 	})
 	f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
@@ -655,7 +655,7 @@ func TestAgentExecutorWithholdsVision(t *testing.T) {
 			// No Authorize or Run expectation for the call: the mocks fail if it runs.
 			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
 				require.Equal(t, domain.ToolResult{CallID: "call", Text: domain.ErrBadToolCall.Error(), IsError: true}, act(call))
-				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done","title":"Completed"}`)}).IsError)
 				return 2, nil
 			})
 			f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
@@ -695,7 +695,7 @@ func TestAgentDeclineInBatchedTurnReachesFinish(t *testing.T) {
 		return batch, nil
 	})
 	f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
-		require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"not confirmed"}`)}).IsError)
+		require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"not confirmed","title":"Not confirmed"}`)}).IsError)
 		return 1, nil
 	})
 	f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
@@ -775,7 +775,7 @@ func TestAgentHandAuthorization(t *testing.T) {
 					require.Equal(t, domain.ToolResult{CallID: "later", Text: errDeclinedEarlier.Error(), IsError: true}, got)
 					calls++
 				}
-				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done","title":"Completed"}`)}).IsError)
 				return calls, nil
 			})
 			f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
@@ -844,7 +844,7 @@ func TestAgentSteps(t *testing.T) {
 				case expected != nil:
 					require.Equal(t, "not executed", act(domain.ToolCall{Name: "steps", Args: []byte(args)}).Text)
 				default:
-					require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+					require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done","title":"Completed"}`)}).IsError)
 				}
 				return 2, nil
 			})
@@ -888,7 +888,7 @@ func TestAgentLaunchCatalog(t *testing.T) {
 					require.True(t, result.IsError)
 					require.Equal(t, domain.ErrBadToolCall.Error(), result.Text)
 				}
-				act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)})
+				act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done","title":"Completed"}`)})
 				return 2, nil
 			})
 			_, err := f.submit(context.Background())

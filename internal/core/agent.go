@@ -139,7 +139,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 	conv := a.Planner.Begin(domain.PlanRequest{Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools})
 	var finished bool
 	declinedTurn := -1 // the turn in which the user declined, -1 if none
-	var summary string
+	var summary, title string
 	retries, toolErrors := 0, 0
 	for turn := 0; turn < limits.MaxTurns && !finished; {
 		if err := runError(); err != nil {
@@ -185,7 +185,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				}
 			}
 			if action.Tool == domain.ToolFinish {
-				summary, finished = action.Summary, true
+				summary, title, finished = action.Summary, action.Title, true
 				res.Text = "ok"
 				return res
 			}
@@ -339,7 +339,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		return domain.CommandResult{}, err
 	}
 	a.Log.Debug().Str("summary", summary).Str("artifact", artifact).Msg("agent summary")
-	return domain.CommandResult{Summary: summary, Artifact: artifact}, nil
+	return domain.CommandResult{Summary: summary, Artifact: artifact, Title: title, Report: mode == domain.ModeDesktop}, nil
 }
 
 // debugResultRunes caps the tool result text in debug logs.
