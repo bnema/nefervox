@@ -127,7 +127,7 @@ the prompt is open, the approval is not kept and the next action asks again.
 Before each injection, the agent checks that the approved screen still has
 focus; keyboard actions also need a focused window. Moving focus to another
 screen asks again. In `confirm`, each launch asks `Let the agent open
-<Name>?` separately, even if a screen was already approved. `off` disables
+<Name> (<id>)?` separately, even if a screen was already approved. `off` disables
 launch and hand tools, including hand tools inside `steps`;
 `yolo` skips launch and hand approval but still asks before closing a window: the model
 can then click and type anywhere on the focused screen without asking, so text

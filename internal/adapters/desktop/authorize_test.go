@@ -269,7 +269,7 @@ func TestLaunchConsent(t *testing.T) {
 				prompt, need := x.Authorize(launch)
 				require.Equal(t, tc.ask, need)
 				if need {
-					require.Equal(t, "Let the agent open Text Editor?", prompt)
+					require.Equal(t, "Let the agent open Text Editor (editor.desktop)?", prompt)
 				} else {
 					require.Empty(t, prompt)
 				}

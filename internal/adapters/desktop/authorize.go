@@ -35,7 +35,7 @@ func (x *executor) Authorize(a domain.Action) (string, bool) {
 			return "", false
 		}
 		x.launchGrant.id = a.App
-		return fmt.Sprintf("Let the agent open %s?", entry.Name), true
+		return fmt.Sprintf("Let the agent open %s (%s)?", entry.Name, a.App), true
 	}
 	if !domain.IsHand(a.Tool) || x.handMode == "off" || x.handMode == "yolo" {
 		return "", false
