@@ -25,7 +25,7 @@ func (x *executor) launch(ctx context.Context, id string, before model) (domain.
 			return model{}, err
 		}
 		if err := x.guard.restrictGestureFocus(func(m model) bool {
-			if focusOf(m) == focusOf(before) {
+			if current := focusOf(m); current.id == 0 || current == focusOf(before) {
 				return true
 			}
 			w, ok := m.Focused()
@@ -47,7 +47,7 @@ func (x *executor) launch(ctx context.Context, id string, before model) (domain.
 			for _, w := range m.Windows {
 				seen = seen || match(w)
 			}
-			if focusOf(m) == focusOf(before) {
+			if current := focusOf(m); current.id == 0 || current == focusOf(before) {
 				return false, nil
 			}
 			if w, ok := m.Focused(); ok && match(w) {

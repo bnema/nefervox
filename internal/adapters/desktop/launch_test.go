@@ -19,6 +19,7 @@ func TestRunLaunch(t *testing.T) {
 		wantErr error
 	}{
 		{"new focus", 2 * time.Second, nil},
+		{"split focus events", 2 * time.Second, nil},
 		{"no window", launchTimeout, nil},
 		{"new window without focus", launchTimeout, nil},
 		{"old window focused", time.Second, domain.ErrFocusChanged},
@@ -60,8 +61,12 @@ func TestRunLaunch(t *testing.T) {
 							default:
 								update(func(m *model) {
 									m.Windows = append(m.Windows, winInfo{ID: 3, AppID: "editor", Outputs: []string{"DP-1"}})
+									if tc.name == "split focus events" {
+										m.Windows[0].Activated = false
+									}
 								})
-								if tc.name == "new focus" {
+								if tc.name == "new focus" || tc.name == "split focus events" {
+									synctest.Wait()
 									time.Sleep(time.Second)
 									update(func(m *model) { m.Windows[0].Activated = false; m.Windows[2].Activated = true })
 								}
@@ -81,7 +86,7 @@ func TestRunLaunch(t *testing.T) {
 				require.ErrorIs(t, err, tc.wantErr)
 				require.Equal(t, tc.elapsed, time.Since(start))
 				switch tc.name {
-				case "new focus":
+				case "new focus", "split focus events":
 					require.Contains(t, got.Text, "launched Editor")
 					require.NoError(t, x.guard.check())
 					update(func(m *model) { m.Windows[2].Activated = false; m.Windows[0].Activated = true })
