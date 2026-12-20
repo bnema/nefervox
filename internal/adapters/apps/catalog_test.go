@@ -104,3 +104,34 @@ func TestScanExecMetadata(t *testing.T) {
 	require.Len(t, entries, 1)
 	require.Equal(t, []string{program, "--icon", "app icon", "Nom Traduit", path}, entries[0].argv)
 }
+
+func TestScanCommandCapable(t *testing.T) {
+	for _, tc := range []struct {
+		exec    string
+		blocked bool
+	}{
+		{"foot", true}, {"/usr/bin/bash", true}, {"python3.14", true}, {"lua5.4", true},
+		{"env A=b node", true}, {"env A=b env C=d fish", true}, {"env -- footclient", true},
+		{"flatpak run --arch=x86_64 org.gnome.Ptyxis", true}, {"env A=b flatpak run org.kde.Konsole", true},
+		{"flatpak run --command=sh org.example.Editor", true},
+		{"editor", false}, {"env A=b editor", false}, {"flatpak run org.example.Editor", false},
+	} {
+		t.Run(tc.exec, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "applications")
+			require.NoError(t, os.Mkdir(dir, 0700))
+			words := strings.Fields(tc.exec)
+			// Give absolute fixture commands a temporary replacement path too.
+			program := filepath.Join(root, filepath.Base(words[0]))
+			require.NoError(t, os.WriteFile(program, nil, 0700))
+			if filepath.IsAbs(words[0]) {
+				words[0] = program
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "test.desktop"), []byte("[Desktop Entry]\nType=Application\nName=App\nExec="+strings.Join(words, " ")+"\n"), 0600))
+			opts := Options{DataDirs: []string{root}, Path: root}
+			require.Equal(t, !tc.blocked, len(Scan(opts)) == 1)
+			opts.AllowTerminals = true
+			require.Len(t, Scan(opts), 1)
+		})
+	}
+}

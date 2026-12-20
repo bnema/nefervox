@@ -73,7 +73,7 @@ exec "$TEST_LAUNCH_FOOT" --app-id=nefervox-launch-test
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "test-foot.desktop"), []byte(entry), 0600))
 	ex := desktop.Executors{Opts: desktop.Options{
 		Hands: "yolo", Display: display, NeferWL: desktop.NeferWLOptions{SessionID: s.ID, RuntimeDir: s.RuntimeDir},
-		Apps: apps.Options{DataDirs: []string{dataHome, dataDirs}},
+		Apps: apps.Options{DataDirs: []string{dataHome, dataDirs}, AllowTerminals: true},
 	}}
 	x, err := ex.Open(ctx, false)
 	require.NoError(t, err)

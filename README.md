@@ -111,11 +111,13 @@ URL. The catalog reads `applications/` under `$XDG_DATA_HOME` and then
 masks lower-priority copies. It only includes application entries with a
 valid `Exec`. It excludes `Hidden`, `NoDisplay`, and `Terminal` entries,
 entries with an unavailable `TryExec`, and entries excluded by
-`OnlyShowIn` or `NotShowIn` for the current desktop. Terminal emulators are
-excluded by default: combining terminal launch and keyboard input can let
-untrusted screen text steer the agent into running commands. Setting
-`agent.launch-terminals = on` permits entries categorized as
-`TerminalEmulator` that pass the other filters. The app IDs and localized
+`OnlyShowIn` or `NotShowIn` for the current desktop. By default, the catalog also filters
+entries categorized as `TerminalEmulator` and known terminals, shells, and
+interpreters identified from `Exec`, including common `env` and `flatpak run`
+wrappers. This filter is best-effort, not a sandbox. Setting
+`agent.launch-terminals = on` bypasses these filters: with keyboard access,
+the agent can run commands, including commands suggested by untrusted screen
+text. The app IDs and localized
 names in the catalog are sent to the model provider as part of the command
 brief; launch accepts only an advertised ID, not arbitrary arguments.
 
@@ -236,7 +238,7 @@ agent.highlight = 6s          # how long the desktop ring stays after the summar
 agent.confirm-timeout = 15s   # wait for the command key on a confirmation (5s–2m)
 agent.desktop-session = desktop  # NeferWL session for the desktop guard
 agent.hands = confirm        # desktop input and launch: off, confirm, or yolo
-agent.launch-terminals = off # exclude apps categorized as TerminalEmulator
+agent.launch-terminals = off # filter known terminals, shells, and interpreters
 # recorder = cmd,arg,...      # must write raw s16le mono 24 kHz to stdout
 log-level = info              # debug also logs transcripts, tool calls and full errors (troubleshooting only)
 ```

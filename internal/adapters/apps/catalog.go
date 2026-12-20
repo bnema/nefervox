@@ -156,6 +156,9 @@ func readEntry(path, id string, opts Options, locales, desktops []string) (Entry
 	if err != nil {
 		return Entry{}, false
 	}
+	if !opts.AllowTerminals && commandCapable(argv) {
+		return Entry{}, false
+	}
 	argv[0], err = resolveExecutable(argv[0], opts.Path)
 	if err != nil {
 		return Entry{}, false
