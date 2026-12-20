@@ -241,6 +241,7 @@ type executor struct {
 	hands          *hands
 	handMode       string
 	authMu         sync.Mutex
+	launchGrant    launchGrant     // protected by authMu
 	prompted       handTarget      // protected by authMu
 	grantedScreens map[string]bool // protected by authMu
 	brief          string

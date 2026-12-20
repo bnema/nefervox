@@ -4,6 +4,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"bnema.dev/nefervox/internal/adapters/apps"
 	"bnema.dev/nefervox/internal/domain"
 	"github.com/stretchr/testify/require"
 )
@@ -243,6 +244,64 @@ func TestKeyboardTargetPinning(t *testing.T) {
 					requireWatchLoss(t, x.guard, domain.ErrFocusChanged)
 				}
 			})
+		})
+	}
+}
+
+func TestLaunchConsent(t *testing.T) {
+	const id = "editor.desktop"
+	launch := domain.Action{Tool: domain.ToolLaunch, App: id}
+	other := domain.Action{Tool: domain.ToolLaunch, App: "other.desktop"}
+	hand := domain.Action{Tool: domain.ToolClick}
+	for _, tc := range []struct {
+		mode         string
+		ask, allowed bool
+	}{
+		{"confirm", true, true}, {"", true, true}, {"yolo", false, true}, {"off", false, false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			c, _ := executorClient(t)
+			x := newExecutor(c, nil, false, Options{Hands: tc.mode}, false)
+			t.Cleanup(func() { require.NoError(t, x.Close()) })
+			x.catalog = map[string]apps.Entry{id: {ID: id, Name: "Text Editor"}, other.App: {ID: other.App, Name: "Other"}}
+			x.looker = &outputLooker{previous: lastLook{output: "DP-1"}}
+			ask := func() {
+				prompt, need := x.Authorize(launch)
+				require.Equal(t, tc.ask, need)
+				if need {
+					require.Equal(t, "Let the agent open Text Editor?", prompt)
+				} else {
+					require.Empty(t, prompt)
+				}
+			}
+			if tc.ask {
+				_, need := x.Authorize(hand)
+				require.True(t, need)
+				x.Granted(hand)
+				ask()
+				x.Granted(other)
+				require.ErrorIs(t, x.takeLaunchGrant(id), domain.ErrActionFailed)
+				ask()
+				x.Granted(launch)
+				require.ErrorIs(t, x.takeLaunchGrant(other.App), domain.ErrActionFailed)
+				require.ErrorIs(t, x.takeLaunchGrant(id), domain.ErrActionFailed)
+			}
+			for range 2 {
+				ask()
+				if tc.ask {
+					x.Granted(launch)
+				}
+				if tc.allowed {
+					require.NoError(t, x.takeLaunchGrant(id))
+				} else {
+					require.ErrorIs(t, x.takeLaunchGrant(id), domain.ErrActionFailed)
+				}
+				if tc.ask {
+					require.ErrorIs(t, x.takeLaunchGrant(id), domain.ErrActionFailed)
+				}
+			}
+			_, need := x.Authorize(hand)
+			require.False(t, need)
 		})
 	}
 }

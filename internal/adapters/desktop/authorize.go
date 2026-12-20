@@ -6,6 +6,11 @@ import (
 	"bnema.dev/nefervox/internal/domain"
 )
 
+type launchGrant struct {
+	id       string
+	approved bool
+}
+
 type handTarget struct {
 	output string
 	window uint64
@@ -21,6 +26,17 @@ func (x *executor) target(m model) handTarget {
 }
 
 func (x *executor) Authorize(a domain.Action) (string, bool) {
+	if a.Tool == domain.ToolLaunch {
+		x.authMu.Lock()
+		defer x.authMu.Unlock()
+		x.launchGrant = launchGrant{}
+		entry, ok := x.catalog[a.App]
+		if !ok || x.handMode == "off" || x.handMode == "yolo" {
+			return "", false
+		}
+		x.launchGrant.id = a.App
+		return fmt.Sprintf("Let the agent open %s?", entry.Name), true
+	}
 	if !domain.IsHand(a.Tool) || x.handMode == "off" || x.handMode == "yolo" {
 		return "", false
 	}
@@ -42,6 +58,14 @@ func (x *executor) Authorize(a domain.Action) (string, bool) {
 }
 
 func (x *executor) Granted(a domain.Action) {
+	if a.Tool == domain.ToolLaunch {
+		x.authMu.Lock()
+		defer x.authMu.Unlock()
+		if x.launchGrant.id != "" && x.launchGrant.id == a.App {
+			x.launchGrant.approved = true
+		}
+		return
+	}
 	if !domain.IsHand(a.Tool) || x.handMode == "off" || x.handMode == "yolo" {
 		return
 	}
@@ -77,6 +101,21 @@ func (x *executor) checkHand(output string, keyboard bool) error {
 	}
 	if keyboard && target.window == 0 {
 		return fmt.Errorf("%w: no focused window", domain.ErrActionFailed)
+	}
+	return nil
+}
+
+// takeLaunchGrant consumes approval even if the launch subsequently fails.
+func (x *executor) takeLaunchGrant(id string) error {
+	x.authMu.Lock()
+	defer x.authMu.Unlock()
+	grant := x.launchGrant
+	x.launchGrant = launchGrant{}
+	if x.handMode == "off" || !x.HasApp(id) {
+		return fmt.Errorf("%w: app is not in the launch catalog", domain.ErrActionFailed)
+	}
+	if x.handMode != "yolo" && !(grant.approved && grant.id == id) {
+		return fmt.Errorf("%w: launch is not confirmed", domain.ErrActionFailed)
 	}
 	return nil
 }

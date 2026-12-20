@@ -12,6 +12,11 @@ import (
 const actionTimeout = 2 * time.Second
 
 func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult, error) {
+	if a.Tool == domain.ToolLaunch {
+		if err := x.takeLaunchGrant(a.App); err != nil {
+			return domain.ToolResult{}, err
+		}
+	}
 	if err := x.guard.check(); err != nil {
 		return domain.ToolResult{}, err
 	}
