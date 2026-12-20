@@ -64,15 +64,13 @@ func (l *stackLayout) view(f *nefergui.Frame, m *model, now time.Time, scale flo
 		j := int(slot)
 		offset := offsets[j] + (slot-float64(j))*(offsets[j+1]-offsets[j])
 		x := math.Floor((w - float64(box.w)) / 2)
-		y := math.Round(offset)
+		p := min(1, max(0, float64(now.Sub(e.enteredAt))/float64(bubbleIn)))
+		progress := 1 - (1-p)*(1-p)
+		y := math.Round(offset - bubbleSlide*(1-progress))
 		if !m.top {
 			y = h - y - float64(box.h)
 		}
-		alpha := m.stack.opacity(e, now)
-		if i == 0 {
-			p := min(1, max(0, float64(now.Sub(e.slideAt))/float64(bubbleIn)))
-			alpha *= 1 - (1-p)*(1-p)
-		}
+		alpha := m.stack.opacity(e, now) * progress
 		if alpha <= 0 {
 			continue
 		}

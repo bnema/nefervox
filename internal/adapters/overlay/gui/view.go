@@ -30,9 +30,7 @@ type model struct {
 	stack   messageStack
 	layout  stackLayout
 	top     bool // the overlay sits at the top edge: the bubble goes below the pill
-	// bubbleAt is when the bubble surface could first draw; zero until then.
-	// Its slide and fade run from there.
-	bubbleAt time.Time
+
 }
 
 func newModel(top bool) *model { return &model{top: top} }
@@ -68,14 +66,8 @@ func (m *model) animate(now time.Time) bool {
 	case domain.PhaseTranscribing, domain.PhaseWorking:
 		return true
 	}
-	// Done is still: only the bubble moves, see bubbleFading.
+	// Other pill phases are still.
 	return false
-}
-
-// bubbleFading reports whether the bubble's slide, once started, still
-// moves. One frame past the end settles it in its final place.
-func (m *model) bubbleFading(now time.Time) bool {
-	return m.message.text != "" && !m.bubbleAt.IsZero() && now.Sub(m.bubbleAt) < bubbleIn+tick
 }
 
 type bubbleKind int
@@ -153,13 +145,6 @@ const (
 	cssBubble = "box-sizing:border-box;max-width:%dpx;padding:12px 16px;border-radius:14px;" +
 		"background-color:#000000;opacity:%.2f"
 	cssMessage = "color:#ffffff;font-size:15px;line-height:1.4;opacity:%.2f"
-	// The tail is a CSS border triangle pointing at the pill.
-	cssTail = "width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;" +
-		"border-%s:8px solid #000000;opacity:%.2f"
-	cssBubbleRoot = "display:flex;flex-direction:column;align-items:center;padding:%.1fpx 0 %.1fpx 0"
-	// cssBubbleFill keeps the bubble against the pill side when the surface
-	// is taller than the bubble (a size estimated without Measure).
-	cssBubbleFill = ";box-sizing:border-box;width:100%%;height:100%%;justify-content:%s"
 )
 
 const (
@@ -225,45 +210,6 @@ func phaseLabel(phase domain.Phase) string {
 		return "Working"
 	}
 	return ""
-}
-
-// bubbleView draws the message bubble with its tail toward the pill. fill
-// stretches the root over the surface; Measure takes the view without it, so
-// the surface shrink-wraps the bubble.
-func bubbleView(f *nefergui.Frame, m *model, now time.Time, fill bool) {
-	p := 1.0
-	if !m.bubbleAt.IsZero() {
-		p = min(1, max(0, float64(now.Sub(m.bubbleAt))/float64(bubbleIn)))
-	} else if fill {
-		p = 0 // not drawn yet: start hidden
-	}
-	e := 1 - (1-p)*(1-p) // ease out
-	// The bubble starts against the pill and rises away from it.
-	near, far := bubbleSlide*e, bubbleSlide*(1-e)
-	pt, pb, side, justify := far, near, "top", "flex-end"
-	if m.top {
-		pt, pb, side, justify = near, far, "bottom", "flex-start"
-	}
-	css := fmt.Sprintf(cssBubbleRoot, pt, pb)
-	if fill {
-		css += fmt.Sprintf(cssBubbleFill, justify)
-	}
-	root := f.Root(nefergui.Inline(css))
-	tail := func() {
-		root.Box(nefergui.Key("tail"), nefergui.Inline(fmt.Sprintf(cssTail, side, e)))
-	}
-	if m.top {
-		tail()
-	}
-	box := fmt.Sprintf(cssBubble, bubbleMaxW, e)
-	if color := m.message.kind.borderColor(); color != "" {
-		box += fmt.Sprintf(";border:%dpx solid %s", bubbleBorder, color)
-	}
-	root.Column(nefergui.Key("bubble"), nefergui.Inline(box)).
-		Text(m.message.text, nefergui.Key("message"), nefergui.Inline(fmt.Sprintf(cssMessage, e)))
-	if !m.top {
-		tail()
-	}
 }
 
 // bubbleText is the normalized message: spaces are collapsed

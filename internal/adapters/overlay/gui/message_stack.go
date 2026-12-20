@@ -33,6 +33,7 @@ type stackEntry struct {
 	from        float64
 	target      int
 	slideAt     time.Time
+	enteredAt   time.Time
 	copiedUntil time.Time
 }
 
@@ -66,7 +67,7 @@ func (s *messageStack) add(message bubbleMessage, now time.Time) {
 		hold = core.ErrorDisplayDuration(message.full)
 	}
 	s.nextID++
-	entry := stackEntry{message: message, id: s.nextID, fadeAt: s.fadeClock(now).Add(hold), slideAt: now}
+	entry := stackEntry{message: message, id: s.nextID, fadeAt: s.fadeClock(now).Add(hold), slideAt: now, enteredAt: now}
 	if message.kind == bubbleConfirm {
 		s.resolve(now)
 		entry.fadeAt = time.Time{}

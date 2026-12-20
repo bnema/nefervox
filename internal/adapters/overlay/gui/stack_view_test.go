@@ -64,3 +64,34 @@ func TestCardShrinkWrap(t *testing.T) {
 		})
 	}
 }
+
+func TestStackEntrance(t *testing.T) {
+	for _, top := range []bool{false, true} {
+		r := testRenderer(t)
+		now := time.Now()
+		m := newModel(top)
+		m.stack.add(bubbleMessage{text: "New message"}, now)
+		box, err := measureCard(r, m.stack.entries[0].message)
+		require.NoError(t, err)
+		m.layout = stackLayout{boxes: map[uint64]bubbleBox{1: box}, icons: make(iconCache)}
+		r.Resize(int(box.w), int(box.h)+2*stackGap, 1)
+		rectAt := func(elapsed time.Duration) nefergui.Rect {
+			r.Invalidate()
+			var out nefergui.Output
+			_, err := r.Render(&out, m, func(f *nefergui.Frame, m *model) { m.layout.view(f, m, now.Add(elapsed), 1) })
+			require.NoError(t, err)
+			require.Len(t, out.InputRects, 1)
+			return out.InputRects[0]
+		}
+		early, middle, end := rectAt(bubbleIn/10), rectAt(bubbleIn/2), rectAt(bubbleIn)
+		if top {
+			assert.Less(t, early.Y, middle.Y)
+			assert.Less(t, middle.Y, end.Y)
+		} else {
+			assert.Greater(t, early.Y, middle.Y)
+			assert.Greater(t, middle.Y, end.Y)
+		}
+		assert.Equal(t, int32(stackGap), end.Y)
+		assert.Equal(t, box.h, end.Height)
+	}
+}

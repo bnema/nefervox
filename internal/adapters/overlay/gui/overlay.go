@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"time"
@@ -37,8 +36,6 @@ const (
 	// pill: the margin, then the shadow room and the pill centered in the
 	// surface.
 	pillEdge = margin + (surfaceH+pillH)/2
-	// tailH is the height of the bubble's tail, from cssTail.
-	tailH = 8
 )
 
 // Options configures the overlay.
@@ -146,29 +143,16 @@ func bubbleLayer(top bool, w, h int32) neferclient.LayerConfig {
 	return cfg
 }
 
-// bubbleSize is the logical size of the bubble surface for m's message:
-// measured by r, or estimated generously when r is not built yet (the
-// bubble then sits against the pill side of the surface).
-func bubbleSize(r *nefergui.Renderer, m *model) (w, h int32, err error) {
-	if r == nil {
-		lines := 0
-		for line := range strings.Lines(m.message.text) {
-			// A 560px line holds about 35 columns of 15px text at the
-			// widest; a wide rune takes two. One more line absorbs the
-			// wrap at word boundaries.
-			lines += columns(line)/35 + 2
-		}
-		border := 0
-		if m.message.kind.borderColor() != "" {
-			border = 2 * bubbleBorder
-		}
-		return bubbleMaxW, int32(2*12 + border + lines*21 + bubbleSlide + tailH), nil
+// estimateCard reserves room until the pill renderer can measure the card.
+func estimateCard(msg bubbleMessage) bubbleBox {
+	lines := 0
+	for line := range strings.Lines(msg.text) {
+		lines += columns(line)/32 + 2
 	}
-	fw, fh, err := r.Measure(m, func(f *nefergui.Frame, m *model) { bubbleView(f, m, time.Time{}, false) }, bubbleMaxW)
-	if err != nil {
-		return 0, 0, fmt.Errorf("measure bubble: %w", err)
+	if msg.kind == bubbleError {
+		lines++
 	}
-	return int32(math.Ceil(fw)), int32(math.Ceil(fh)), nil
+	return bubbleBox{bubbleMaxW, int32(24 + 2*bubbleBorder + 21*lines)}
 }
 
 // columns counts s in text columns: CJK, Hangul, fullwidth forms and emoji
@@ -316,8 +300,7 @@ func (b *bubble) sync(measure *nefergui.Renderer, now time.Time) {
 		box, ok := b.m.layout.boxes[e.id]
 		if !ok {
 			if measure == nil {
-				bw, bh, _ := bubbleSize(nil, &model{message: e.message})
-				box = bubbleBox{bw, bh - bubbleSlide - tailH + 20}
+				box = estimateCard(e.message)
 			} else {
 				var err error
 				box, err = measureCard(measure, e.message)

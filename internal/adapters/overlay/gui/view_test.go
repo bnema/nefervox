@@ -86,19 +86,3 @@ func TestLongErrorMessage(t *testing.T) {
 		})
 	}
 }
-
-// The bubble fades in once it could draw, then stops asking for frames;
-// the pill never animates on Done.
-func TestBubbleFading(t *testing.T) {
-	now := time.Now()
-	m := newModel(false)
-	m.set(domain.View{Phase: domain.PhaseDone, Message: "Done"}, now)
-	assert.False(t, m.animate(now), "the pill is still")
-	assert.False(t, m.bubbleFading(now), "not before the bubble can draw")
-	m.bubbleAt = now
-	assert.True(t, m.bubbleFading(now.Add(bubbleIn/2)))
-	assert.False(t, m.animate(now.Add(bubbleIn/2)), "the pill is still")
-	assert.False(t, m.bubbleFading(now.Add(bubbleIn+2*tick)))
-	m.set(domain.View{Phase: domain.PhaseDone}, now)
-	assert.False(t, m.bubbleFading(now), "no summary, no bubble")
-}
