@@ -1,8 +1,10 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 
 	"bnema.dev/wlturbo/wl"
 	"github.com/stretchr/testify/mock"
@@ -50,6 +52,64 @@ func TestSendPointer(t *testing.T) {
 			var now uint32
 			err := sendPointer(p, func() uint32 { now++; return now }, lastLook{imageW: 800, imageH: 600}, a)
 			require.ErrorIs(t, err, tt.fail)
+		})
+	}
+}
+
+func TestInterruptible(t *testing.T) {
+	writeErr := errors.New("write on closed connection")
+	for _, tt := range []struct {
+		name   string
+		cancel bool
+		opErr  error
+		dead   bool
+	}{
+		{name: "completes"},
+		{name: "fails without cancel", opErr: writeErr},
+		{name: "blocked write ends on cancel", cancel: true, dead: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				disconnected := make(chan struct{})
+				disconnects := 0
+				disconnect := func() error { disconnects++; close(disconnected); return nil }
+				op := func() error {
+					if !tt.cancel {
+						return tt.opErr
+					}
+					// A write blocked on a full socket returns only once the
+					// connection is closed.
+					<-disconnected
+					return writeErr
+				}
+				if tt.cancel {
+					go func() {
+						synctest.Wait()
+						cancel()
+					}()
+				}
+				dead, err := interruptible(ctx, disconnect, op)
+				require.Equal(t, tt.dead, dead)
+				switch {
+				case tt.dead:
+					require.ErrorIs(t, err, context.Canceled)
+					require.ErrorIs(t, err, writeErr)
+					require.Equal(t, 1, disconnects)
+				case tt.opErr != nil:
+					require.ErrorIs(t, err, tt.opErr)
+					require.Zero(t, disconnects)
+				default:
+					require.NoError(t, err)
+				}
+				// A later cancel must not disconnect a connection that is reused.
+				cancel()
+				synctest.Wait()
+				if !tt.dead {
+					require.Zero(t, disconnects)
+				}
+			})
 		})
 	}
 }

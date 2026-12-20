@@ -53,10 +53,18 @@ func (h *hands) pointer(ctx context.Context, look lastLook, a domain.Action, val
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := h.openPointer(ctx); err != nil {
+	if err := h.open(ctx); err != nil {
 		return err
 	}
-	if err := h.sync(ctx); err != nil {
+	return h.run(ctx, func() error { return h.sendPointer(ctx, look, a, validate) })
+}
+
+// sendPointer runs under run: every write and roundtrip can be interrupted.
+func (h *hands) sendPointer(ctx context.Context, look lastLook, a domain.Action, validate func() error) error {
+	if err := h.bindPointer(); err != nil {
+		return err
+	}
+	if err := h.sync(); err != nil {
 		return errors.Join(err, h.reset())
 	}
 	out, ok := findWaylandOutput(h.conn.Outputs(), look.output)
@@ -91,10 +99,42 @@ func (h *hands) pointer(ctx context.Context, look lastLook, a domain.Action, val
 	if err := sendPointer(p.device, stamp, look, a); err != nil {
 		return errors.Join(err, h.reset())
 	}
-	if err := h.sync(ctx); err != nil {
+	if err := h.sync(); err != nil {
 		return errors.Join(err, h.reset())
 	}
 	return nil
+}
+
+// run performs op on the open connection. Ending ctx disconnects it so a
+// blocked write or roundtrip returns; a dead connection is dropped so the
+// next action reconnects. Disconnecting also destroys the virtual devices,
+// which makes the compositor release any key or button they held.
+func (h *hands) run(ctx context.Context, op func() error) error {
+	conn := h.conn
+	dead, err := interruptible(ctx, conn.Display().Close, op)
+	if h.conn == conn && (dead || conn.Display().Closed()) {
+		err = errors.Join(err, h.reset())
+	}
+	return err
+}
+
+// interruptible runs op, which writes to one Wayland connection. If ctx ends
+// first, disconnect is called so op cannot stay blocked, and the connection
+// is reported dead once that call has finished. disconnect must be safe to
+// call concurrently with op.
+func interruptible(ctx context.Context, disconnect func() error, op func() error) (dead bool, err error) {
+	cut := make(chan struct{})
+	var cutErr error
+	stop := context.AfterFunc(ctx, func() {
+		cutErr = disconnect()
+		close(cut)
+	})
+	err = op()
+	if stop() {
+		return false, err
+	}
+	<-cut
+	return true, errors.Join(ctx.Err(), err, cutErr)
 }
 
 func (h *hands) open(ctx context.Context) error {
@@ -116,17 +156,13 @@ func (h *hands) open(ctx context.Context) error {
 	return nil
 }
 
-func (h *hands) openPointer(ctx context.Context) error {
-	if err := h.open(ctx); err != nil {
-		return err
-	}
+func (h *hands) bindPointer() error {
 	if h.manager != nil {
 		return nil
 	}
 	var err error
-	conn := h.conn
 	var version uint32
-	h.manager, version, err = conn.Bind(wlrvirtualpointer.VirtualPointerManagerInterface, 2, wlrvirtualpointer.NewVirtualPointerManager)
+	h.manager, version, err = h.conn.Bind(wlrvirtualpointer.VirtualPointerManagerInterface, 2, wlrvirtualpointer.NewVirtualPointerManager)
 	if err != nil {
 		return errors.Join(fmt.Errorf("bind virtual pointer: %w", err), h.reset())
 	}
@@ -137,22 +173,11 @@ func (h *hands) openPointer(ctx context.Context) error {
 	return nil
 }
 
-func (h *hands) sync(ctx context.Context) error {
-	return syncHandsConn(ctx, h.conn, func() error { return h.conn.Dispatch(nil) })
-}
-
-func syncHandsConn(ctx context.Context, conn *neferclient.Conn, dispatch func() error) error {
-	canceled := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { _ = conn.Display().Close(); close(canceled) })
-	err := conn.Roundtrip()
-	if !stop() {
-		<-canceled
-		return errors.Join(ctx.Err(), err)
-	}
-	if err != nil {
+func (h *hands) sync() error {
+	if err := h.conn.Roundtrip(); err != nil {
 		return err
 	}
-	return dispatch()
+	return h.conn.Dispatch(nil)
 }
 
 func (h *hands) close() error {
@@ -222,6 +247,13 @@ func (h *hands) keyAction(ctx context.Context, a domain.Action, validate func() 
 	if err := h.open(ctx); err != nil {
 		return err
 	}
+	return h.run(ctx, func() error { return h.sendKeys(ctx, a, validate) })
+}
+
+// sendKeys runs under run. A cancel during typing disconnects: the release
+// of a held key then fails, but the compositor releases the keys of the
+// destroyed keyboard.
+func (h *hands) sendKeys(ctx context.Context, a domain.Action, validate func() error) error {
 	if h.keyboard == nil {
 		manager, _, err := h.conn.Bind(virtualkeyboard.VirtualKeyboardManagerInterface, 1, virtualkeyboard.NewVirtualKeyboardManager)
 		if err != nil {
@@ -241,7 +273,7 @@ func (h *hands) keyAction(ctx context.Context, a domain.Action, validate func() 
 		err = h.keys.typeText(ctx, k, stamp, a.Text)
 	}
 	if err == nil {
-		err = h.sync(ctx)
+		err = h.sync()
 	}
 	if err != nil {
 		return errors.Join(err, h.reset())

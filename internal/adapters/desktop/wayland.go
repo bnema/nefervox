@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"time"
 
 	ext "bnema.dev/go-wayland-bindings/client/extworkspace"
 	"bnema.dev/go-wayland-bindings/client/wayland"
@@ -283,7 +284,13 @@ func (c *wlClient) run(ctx context.Context, display string, log zerowrap.Logger,
 			case ctx.Err() != nil:
 				r.reply <- ctx.Err()
 			default:
-				r.reply <- r.apply(s)
+				// A request blocked on a full socket ends with its context:
+				// the connection is then closed and the desktop is lost.
+				dead, applyErr := interruptible(r.ctx, conn.Display().Close, func() error { return r.apply(s) })
+				r.reply <- applyErr
+				if dead {
+					err = applyErr
+				}
 			}
 		}
 		if err != nil {
@@ -299,15 +306,25 @@ func (s *wlSession) close() error {
 	// remaining proxies; finished managers have already been destroyed.
 	var err error
 	if !s.conn.Display().Closed() {
-		if s.toplevels != nil && !s.toplevelFinished {
-			err = errors.Join(err, s.toplevels.Stop())
-		}
-		if s.workspaces != nil && !s.workspaceFinished {
-			err = errors.Join(err, s.workspaces.Stop())
-		}
+		// The compositor may have stopped reading: bound the final requests.
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		_, err = interruptible(ctx, s.conn.Display().Close, func() error {
+			var err error
+			if s.toplevels != nil && !s.toplevelFinished {
+				err = errors.Join(err, s.toplevels.Stop())
+			}
+			if s.workspaces != nil && !s.workspaceFinished {
+				err = errors.Join(err, s.workspaces.Stop())
+			}
+			return err
+		})
+		cancel()
 	}
 	return errors.Join(err, s.conn.Close())
 }
+
+// shutdownTimeout bounds the requests sent while closing a connection.
+const shutdownTimeout = time.Second
 
 func (s *wlSession) bind() error {
 	var err error
