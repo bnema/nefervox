@@ -49,10 +49,11 @@ const (
 
 // View is one overlay state. Level is polled while recording.
 type View struct {
-	Phase   Phase
-	Message string
-	Level   func() float64
-	Started time.Time
+	Phase    Phase
+	Message  string
+	Question bool // PhaseConfirm is an agent question, not an action approval.
+	Level    func() float64
+	Started  time.Time
 	// Mode is the command mode shown on the pill. ModeNone shows no label.
 	Mode CommandMode
 }

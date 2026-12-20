@@ -34,6 +34,7 @@ var (
 	ErrStaleTarget              = errors.New("stopped: the target window changed")
 	ErrKeyboardTargetUnverified = errors.New("focus moved since your last look; look again")
 	ErrFocusChanged             = errors.New("stopped: focus changed unexpectedly")
+	ErrQuestionTimedOut         = errors.New("agent question timed out")
 	ErrDeclined                 = errors.New("not confirmed")
 )
 
@@ -121,6 +122,8 @@ func stepsSchema(tools string) []byte {
 	return []byte(`{"type":"object","properties":{"actions":{"type":"array","minItems":1,"maxItems":10,"items":{"type":"object","properties":{"tool":{"type":"string","enum":[` + tools + `]},"args":{"type":"object"}},"required":["tool","args"],"additionalProperties":false}}},"required":["actions"],"additionalProperties":false}`)
 }
 
+var askUserSpec = ToolSpec{ToolAskUser, "Ask the user a yes-or-no question.", []byte(`{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":300,` + multilinePattern + `}},"required":["question"],"additionalProperties":false}`)}
+
 var textDesktopTools = [...]ToolSpec{
 	{ToolFocusWindow, "Focus a window.", []byte(windowSchema)},
 	{ToolToggleFullscreen, "Toggle fullscreen for a window.", []byte(windowSchema)},
@@ -128,10 +131,11 @@ var textDesktopTools = [...]ToolSpec{
 	{ToolCloseWindow, "Close a window after user confirmation.", []byte(windowSchema)},
 	{ToolFinish, "End the task with a summary and short title for the user.", []byte(`{"type":"object","properties":{"summary":{"type":"string","minLength":1,"maxLength":` + strconv.Itoa(MaxReportRunes) + `,` + multilinePattern + `},"title":{"type":"string","minLength":1,"maxLength":60,` + singleLinePattern + `}},"required":["summary","title"],"additionalProperties":false}`)},
 	{ToolLaunch, "Open an installed application by its catalog id.", []byte(launchSchema)},
+	askUserSpec,
 }
 
 var visionDesktopTools = [...]ToolSpec{
-	textDesktopTools[0], textDesktopTools[1], textDesktopTools[2], textDesktopTools[3], textDesktopTools[4], textDesktopTools[5],
+	textDesktopTools[0], textDesktopTools[1], textDesktopTools[2], textDesktopTools[3], textDesktopTools[4], textDesktopTools[5], textDesktopTools[6],
 	{ToolLook, "Return an image of the focused screen. Coordinates for highlight are pixels of this image.", []byte(emptyToolSchema)},
 	{ToolZoom, "Zoom into a rectangle in pixels from the latest look.", []byte(zoomSchema)},
 	{ToolHighlight, "Highlight an area using x, y, w and h in pixels from the last look, with an optional label.", []byte(highlightSchema)},
@@ -144,7 +148,6 @@ var visionDesktopTools = [...]ToolSpec{
 
 // offered in P2/P5: these specs are not yet included in desktopSpecs.
 var (
-	askUserSpec        = ToolSpec{ToolAskUser, "Ask the user a yes-or-no question.", []byte(`{"type":"object","properties":{"question":{"type":"string","minLength":1,"maxLength":300,` + multilinePattern + `}},"required":["question"],"additionalProperties":false}`)}
 	recentSessionsSpec = ToolSpec{ToolRecentSessions, "List recent saved sessions.", []byte(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":20,"default":10}},"additionalProperties":false}`)}
 	readSessionSpec    = ToolSpec{ToolReadSession, "Read a recently listed session by ID.", []byte(`{"type":"object","properties":{"id":{"type":"string",` + singleLinePattern + `}},"required":["id"],"additionalProperties":false}`)}
 )

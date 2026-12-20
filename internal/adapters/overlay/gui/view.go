@@ -80,9 +80,20 @@ const (
 )
 
 type bubbleMessage struct {
-	full string
-	text string
-	kind bubbleKind
+	full     string
+	text     string
+	kind     bubbleKind
+	question bool
+}
+
+func (msg bubbleMessage) title() string {
+	if msg.kind == bubbleError {
+		return "Error"
+	}
+	if msg.question {
+		return "Agent question"
+	}
+	return ""
 }
 
 func messageFor(v domain.View) bubbleMessage {
@@ -103,6 +114,7 @@ func messageFor(v domain.View) bubbleMessage {
 		}
 	case domain.PhaseConfirm:
 		msg.kind = bubbleConfirm
+		msg.question = v.Question
 	}
 	return msg
 }

@@ -20,12 +20,14 @@ func TestSessionConfirm(t *testing.T) {
 		pressAt          time.Duration // After the prompt appears.
 		timeout, elapsed time.Duration
 		want             bool
+		question         bool
 	}{
-		{"press after grace", domain.CommandPress, 250 * time.Millisecond, time.Second, 0, true},
-		{"press inside grace", domain.CommandPress, 100 * time.Millisecond, time.Second, time.Second, false},
-		{"stale press and default timeout", 0, 0, 0, 15 * time.Second, false},
-		{"configured timeout", 0, 0, 2 * time.Second, 2 * time.Second, false},
-		{"cancel", domain.CommandCancel, 0, time.Second, 0, false},
+		{"press after grace", domain.CommandPress, 250 * time.Millisecond, time.Second, 0, true, false},
+		{"press inside grace", domain.CommandPress, 100 * time.Millisecond, time.Second, time.Second, false, false},
+		{"stale press and default timeout", 0, 0, 0, 15 * time.Second, false, false},
+		{"configured timeout", 0, 0, 2 * time.Second, 2 * time.Second, false, false},
+		{"cancel", domain.CommandCancel, 0, time.Second, 0, false, false},
+		{"question timeout", 0, 0, 2 * time.Second, 30 * time.Second, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -44,8 +46,11 @@ func TestSessionConfirm(t *testing.T) {
 					close(entered)
 					<-prompt
 					start := time.Now()
-					confirmed, confirmErr = f.s.Confirm(ctx, domain.ConfirmRequest{Prompt: message})
+					confirmed, confirmErr = f.s.Confirm(ctx, domain.ConfirmRequest{Prompt: message, Question: tc.question})
 					elapsed = time.Since(start)
+					if tc.question && confirmErr == domain.ErrQuestionTimedOut {
+						return domain.CommandResult{}, nil
+					}
 					return domain.CommandResult{}, confirmErr
 				}).Once()
 				done := make(chan error, 1)
@@ -58,7 +63,7 @@ func TestSessionConfirm(t *testing.T) {
 				synctest.Wait()
 				close(prompt)
 				synctest.Wait()
-				require.Equal(t, domain.View{Phase: domain.PhaseConfirm, Message: message}, f.views[len(f.views)-1])
+				require.Equal(t, domain.View{Phase: domain.PhaseConfirm, Message: message, Question: tc.question}, f.views[len(f.views)-1])
 				// A delayed delivery of a pre-prompt press must also be ignored.
 				cmds <- stale
 				synctest.Wait()
@@ -73,7 +78,11 @@ func TestSessionConfirm(t *testing.T) {
 					require.ErrorIs(t, err, domain.ErrCanceled)
 					require.Equal(t, domain.View{Phase: domain.PhaseWorking, Message: "Canceled"}, f.views[len(f.views)-1])
 				} else {
-					require.NoError(t, confirmErr)
+					if tc.question {
+						require.ErrorIs(t, confirmErr, domain.ErrQuestionTimedOut)
+					} else {
+						require.NoError(t, confirmErr)
+					}
 					require.NoError(t, err)
 					message := "Timed out"
 					if tc.want {

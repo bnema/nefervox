@@ -945,3 +945,65 @@ func TestAgentModeTimeouts(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentAskUser(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		hands          domain.HandMode
+		yes, laterHand bool
+		err            error
+		text           string
+	}{
+		{"yes", domain.HandsConfirm, true, false, nil, "user answered yes"},
+		{"no then hands confirm", domain.HandsConfirm, false, true, nil, "user answered no"},
+		{"timeout", domain.HandsConfirm, false, false, domain.ErrQuestionTimedOut, "no answer (timed out): treat as no"},
+		{"cancel", domain.HandsConfirm, false, false, context.Canceled, ""},
+		{"yolo", domain.HandsYolo, true, false, nil, "user answered yes"},
+		{"hands off", domain.HandsOff, false, false, nil, "user answered no"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAgentFixture(t)
+			f.mode, f.set = domain.ModeDesktop, domain.DesktopToolsFor(tc.hands)
+			f.a.Modes[f.mode] = f.workspaces
+			f.ready()
+			c := portsmocks.NewMockConfirmer(t)
+			f.a.Confirm = c
+			paused := f.ws.EXPECT().Pause().Return().Once()
+			asked := c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Proceed now?", Question: true}).Return(tc.yes, tc.err).Once().NotBefore(paused)
+			resumed := f.ws.EXPECT().Resume().Return().Once().NotBefore(asked)
+			if tc.laterHand {
+				action := domain.Action{Tool: domain.ToolTypeText, Text: "hello"}
+				auth := f.ws.EXPECT().Authorize(action).Return("Approve typing?", true).Once().NotBefore(resumed)
+				paused := f.ws.EXPECT().Pause().Return().Once().NotBefore(auth)
+				approved := c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Approve typing?"}).Return(true, nil).Once().NotBefore(paused)
+				resumed := f.ws.EXPECT().Resume().Return().Once().NotBefore(approved)
+				granted := f.ws.EXPECT().Granted(action).Return().Once().NotBefore(resumed)
+				f.ws.EXPECT().Run(mock.Anything, action).Return(domain.ToolResult{Text: "typed"}, nil).Once().NotBefore(granted)
+			}
+			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+				got := act(domain.ToolCall{ID: "question", Name: "ask_user", Args: []byte(`{"question":" Proceed\n  now? "}`)})
+				if tc.err == context.Canceled {
+					require.True(t, got.IsError)
+					return 1, nil
+				}
+				require.Equal(t, domain.ToolResult{CallID: "question", Text: tc.text}, got)
+				calls := 2
+				if tc.laterHand {
+					require.Equal(t, "typed", act(domain.ToolCall{Name: "type_text", Args: []byte(`{"text":"hello"}`)}).Text)
+					calls++
+				}
+				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done","title":"Completed"}`)}).IsError)
+				return calls, nil
+			})
+			if tc.err != context.Canceled {
+				f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+			}
+			_, err := f.submit(t.Context())
+			if tc.err == context.Canceled {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

@@ -565,7 +565,7 @@ func (s *Session) Confirm(ctx context.Context, req domain.ConfirmRequest) (appro
 	default:
 	}
 	started := time.Now()
-	s.Overlay.Show(domain.View{Phase: domain.PhaseConfirm, Message: req.Prompt})
+	s.Overlay.Show(domain.View{Phase: domain.PhaseConfirm, Message: req.Prompt, Question: req.Question})
 	timedOut := false
 	defer func() {
 		message := "Declined"
@@ -580,7 +580,9 @@ func (s *Session) Confirm(ctx context.Context, req domain.ConfirmRequest) (appro
 		s.Overlay.Show(domain.View{Phase: domain.PhaseWorking, Message: message})
 	}()
 	d := s.ConfirmTimeout
-	if d == 0 {
+	if req.Question {
+		d = 30 * time.Second
+	} else if d == 0 {
 		d = 15 * time.Second
 	}
 	deadline := started.Add(d)
@@ -594,6 +596,9 @@ func (s *Session) Confirm(ctx context.Context, req domain.ConfirmRequest) (appro
 			return false, active.ctx.Err()
 		case <-timer.C:
 			timedOut = true
+			if req.Question {
+				return false, domain.ErrQuestionTimedOut
+			}
 			return false, nil
 		case at := <-active.press:
 			if err := ctx.Err(); err != nil {

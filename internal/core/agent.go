@@ -193,6 +193,12 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			if actions >= limits.MaxActions || takesShot && shots >= limits.MaxShots {
 				return abort(domain.ErrAgentLimit)
 			}
+			ask := func(req domain.ConfirmRequest) (bool, error) {
+				// The answer is user input, not a takeover.
+				ws.Pause()
+				defer ws.Resume()
+				return a.Confirm.Confirm(turnCtx, req)
+			}
 			confirm := func(prompt func() string) (domain.ToolResult, bool) {
 				// One refusal stands for the whole command: never ask again.
 				// Calls batched in the declining turn were planned before the
@@ -208,12 +214,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				if a.Confirm == nil {
 					return fail(domain.ErrDeclined.Error()), false
 				}
-				text := prompt()
-				// The confirming key press is user input: the guard must not
-				// take it for a takeover.
-				ws.Pause()
-				ok, err := a.Confirm.Confirm(turnCtx, domain.ConfirmRequest{Prompt: text})
-				ws.Resume()
+				ok, err := ask(domain.ConfirmRequest{Prompt: prompt()})
 				if ctxErr := runError(); ctxErr != nil {
 					return abort(ctxErr), false
 				}
@@ -231,6 +232,26 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 					firstAction = time.Since(start)
 				}
 				actions++
+			}
+			if action.Tool == domain.ToolAskUser {
+				count()
+				res.Text = "user answered no"
+				if a.Confirm != nil {
+					yes, err := ask(domain.ConfirmRequest{Prompt: domain.SanitizeLine(action.Question, 300), Question: true})
+					if ctxErr := runError(); ctxErr != nil {
+						return abort(ctxErr)
+					}
+					switch {
+					case errors.Is(err, domain.ErrQuestionTimedOut):
+						res.Text = "no answer (timed out): treat as no"
+					case err != nil:
+						return abort(err)
+					case yes:
+						res.Text = "user answered yes"
+					}
+				}
+				toolErrors = 0
+				return res
 			}
 			execute := func(action domain.Action, countAction bool) domain.ToolResult {
 				if err := runError(); err != nil {

@@ -86,3 +86,10 @@ func TestLongErrorMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestQuestionBubble(t *testing.T) {
+	msg := messageFor(domain.View{Phase: domain.PhaseConfirm, Message: "Proceed?", Question: true})
+	if msg.kind != bubbleConfirm || msg.title() != "Agent question" || msg.text != "Proceed?" {
+		t.Fatalf("unexpected question bubble: %+v, title %q", msg, msg.title())
+	}
+}

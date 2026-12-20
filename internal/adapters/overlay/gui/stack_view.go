@@ -32,8 +32,8 @@ func cardCSS(kind bubbleKind, alpha float64) string {
 func cardContents(col nefergui.Node, msg bubbleMessage, alpha float64) nefergui.Node {
 	row := col.Row(nefergui.Inline("align-items:flex-start;gap:8px"))
 	text := row.Column(nefergui.Inline("min-width:0;flex-grow:1;flex-shrink:1"))
-	if msg.kind == bubbleError {
-		text.Text("Error", nefergui.Inline(fmt.Sprintf("color:#ff5252;font-size:12px;font-weight:700;line-height:1.4;opacity:%.2f", alpha)))
+	if title := msg.title(); title != "" {
+		text.Text(title, nefergui.Inline(fmt.Sprintf("color:%s;font-size:12px;font-weight:700;line-height:1.4;opacity:%.2f", msg.kind.borderColor(), alpha)))
 	}
 	text.Text(msg.text, nefergui.Inline(fmt.Sprintf(cssMessage, alpha)))
 	return row
