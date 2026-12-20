@@ -20,6 +20,9 @@ import (
 // TestBubbleVisual renders only on a private headless compositor owned by
 // this test. The logged control socket can be used to capture the fixture.
 func TestBubbleVisual(t *testing.T) {
+	if os.Getenv("NEFERVOX_E2E_VISUAL") != "1" {
+		t.Skip("set NEFERVOX_E2E_VISUAL=1 to run the private headless visual fixture")
+	}
 	bin, err := session.ResolveBin()
 	if err != nil {
 		t.Skipf("neferwl unavailable: %v", err)
