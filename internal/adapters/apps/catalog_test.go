@@ -91,3 +91,16 @@ func TestResolveExecutable(t *testing.T) {
 		})
 	}
 }
+
+func TestScanExecMetadata(t *testing.T) {
+	root := t.TempDir()
+	program := filepath.Join(root, "never-started")
+	require.NoError(t, os.WriteFile(program, nil, 0700))
+	dir := filepath.Join(root, "applications")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	path := filepath.Join(dir, "test app.desktop")
+	require.NoError(t, os.WriteFile(path, []byte("[Desktop Entry]\nType=Application\nName=Base\nName[fr]=Nom\\sTraduit\nIcon=app\\sicon\nExec=never-started %i %c %k\n"), 0600))
+	entries := Scan(Options{DataDirs: []string{root}, Locale: "fr_FR", Path: root})
+	require.Len(t, entries, 1)
+	require.Equal(t, []string{program, "--icon", "app icon", "Nom Traduit", path}, entries[0].argv)
+}

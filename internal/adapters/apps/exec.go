@@ -7,11 +7,13 @@ import (
 	"unicode/utf8"
 )
 
+type execMetadata struct{ icon, name, path string }
+
 var errInvalidExec = errors.New("invalid desktop Exec")
 
 // parseExec applies desktop-entry string escapes first, then tokenizes the
 // command line. Nothing is evaluated by a shell.
-func parseExec(raw string) ([]string, error) {
+func parseExec(raw string, meta execMetadata) ([]string, error) {
 	s := unescape(raw)
 	if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
 		return nil, errInvalidExec
@@ -55,6 +57,21 @@ func parseExec(raw string) ([]string, error) {
 			}
 			s = rest
 			continue
+		}
+		if !quoted {
+			switch arg {
+			case "%i":
+				if meta.icon != "" {
+					argv = append(argv, "--icon", meta.icon)
+				}
+				continue
+			case "%c":
+				argv = append(argv, meta.name)
+				continue
+			case "%k":
+				argv = append(argv, meta.path)
+				continue
+			}
 		}
 		value, dropped, err := expandExec(arg, quoted, &fileCodes)
 		if err != nil {
@@ -124,8 +141,8 @@ func expandExec(arg string, quoted bool, fileCodes *int) (string, bool, error) {
 		switch {
 		case code == '%':
 			b.WriteByte('%')
-		case !quoted && strings.ContainsRune("fFuUickdDnNvm", rune(code)):
-			if strings.ContainsRune("FUi", rune(code)) && len(arg) != 2 {
+		case !quoted && strings.ContainsRune("fFuUdDnNvm", rune(code)):
+			if strings.ContainsRune("FU", rune(code)) && len(arg) != 2 {
 				return "", false, errInvalidExec
 			}
 			if strings.ContainsRune("fFuU", rune(code)) {

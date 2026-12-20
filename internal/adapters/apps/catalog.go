@@ -126,14 +126,6 @@ func readEntry(path, id string, opts Options, locales, desktops []string) (Entry
 			return Entry{}, false
 		}
 	}
-	argv, err := parseExec(keys["Exec"])
-	if err != nil {
-		return Entry{}, false
-	}
-	argv[0], err = resolveExecutable(argv[0], opts.Path)
-	if err != nil {
-		return Entry{}, false
-	}
 	name := keys["Name"]
 	for _, key := range locales {
 		if localized := keys[key]; localized != "" {
@@ -141,9 +133,10 @@ func readEntry(path, id string, opts Options, locales, desktops []string) (Entry
 			break
 		}
 	}
+	name = unescape(name)
 	var clean strings.Builder
 	count := 0
-	for _, r := range unescape(name) {
+	for _, r := range name {
 		if unsafeText(r) {
 			continue
 		}
@@ -154,6 +147,17 @@ func readEntry(path, id string, opts Options, locales, desktops []string) (Entry
 		}
 	}
 	if clean.Len() == 0 {
+		return Entry{}, false
+	}
+	if strings.ContainsRune(name, 0) || strings.ContainsRune(keys["Icon"], 0) {
+		return Entry{}, false
+	}
+	argv, err := parseExec(keys["Exec"], execMetadata{icon: unescape(keys["Icon"]), name: name, path: path})
+	if err != nil {
+		return Entry{}, false
+	}
+	argv[0], err = resolveExecutable(argv[0], opts.Path)
+	if err != nil {
 		return Entry{}, false
 	}
 	return Entry{ID: id, Name: clean.String(), startupWMClass: keys["StartupWMClass"], argv: argv, cwd: unescape(keys["Path"])}, true

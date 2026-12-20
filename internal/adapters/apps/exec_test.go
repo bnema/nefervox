@@ -14,7 +14,9 @@ func TestParseExec(t *testing.T) {
 		{"words", "tool\t--option value", []string{"tool", "--option", "value"}},
 		{"quoted", `"/test/my tool" "" "it's a; b|c #d"`, []string{"/test/my tool", "", "it's a; b|c #d"}},
 		{"escapes", "tool \"a\\s\\\"b\\\" \\\\` \\\\$ \\\\\\\\ end\"", []string{"tool", "a \"b\" ` $ \\ end"}},
-		{"field codes", `tool %i %c %k %d %D %n %N %v %m end`, []string{"tool", "end"}},
+		{"field codes", `tool %d %D %n %N %v %m end`, []string{"tool", "end"}},
+		{"metadata", `tool %i %c %k`, []string{"tool", "--icon", "my icon", "Nom %k", "/tmp/my app.desktop"}},
+		{"embedded metadata", `tool --name=%c`, nil},
 		{"one file", `tool %f end`, []string{"tool", "end"}},
 		{"many URLs", `tool %U end`, []string{"tool", "end"}},
 		{"multiple file codes", `tool %f %u`, nil},
@@ -42,7 +44,7 @@ func TestParseExec(t *testing.T) {
 		{"nul", "tool a\x00b", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseExec(tc.raw)
+			got, err := parseExec(tc.raw, execMetadata{icon: "my icon", name: "Nom %k", path: "/tmp/my app.desktop"})
 			if tc.want == nil {
 				require.ErrorIs(t, err, errInvalidExec)
 				require.Nil(t, got)
@@ -52,4 +54,10 @@ func TestParseExec(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestExecMissingIcon(t *testing.T) {
+	got, err := parseExec("tool %i end", execMetadata{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"tool", "end"}, got)
 }
