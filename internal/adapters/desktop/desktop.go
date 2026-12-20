@@ -14,6 +14,7 @@ import (
 	"bnema.dev/libnefer/control/unixsock"
 	"bnema.dev/zerowrap"
 
+	"bnema.dev/nefervox/internal/adapters/apps"
 	"bnema.dev/nefervox/internal/domain"
 	"bnema.dev/nefervox/internal/ports"
 )
@@ -25,8 +26,9 @@ const limitedTakeover = "takeover detection is limited to focus changes\n"
 type NeferWLOptions struct{ SessionID, RuntimeDir string }
 
 type Options struct {
-	Hands       string // off, confirm (default), or yolo
-	Display     string // required: absolute socket path or name in XDG_RUNTIME_DIR
+	Apps        apps.Options // catalog settings; no implicit environment defaults
+	Hands       string       // off, confirm (default), or yolo
+	Display     string       // required: absolute socket path or name in XDG_RUNTIME_DIR
 	NeferWL     NeferWLOptions
 	Capture     outputCapturer // optional; caller owns its lifetime
 	Highlighter ports.Highlighter

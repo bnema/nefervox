@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
-	"time"
+	"path/filepath"
+	"strings"
 
 	"bnema.dev/zerowrap"
 
+	"bnema.dev/nefervox/internal/adapters/apps"
+	"bnema.dev/nefervox/internal/adapters/config"
 	"bnema.dev/nefervox/internal/adapters/desktop"
 	"bnema.dev/nefervox/internal/adapters/highlight"
 )
@@ -30,13 +33,14 @@ func newDesktopResources() *desktopResources {
 	}
 }
 
-func (r *desktopResources) executors(session, hands string, linger time.Duration, log zerowrap.Logger) desktop.Executors {
+func (r *desktopResources) executors(cfg config.AgentConfig, log zerowrap.Logger) desktop.Executors {
 	return desktop.Executors{Opts: desktop.Options{
-		NeferWL:     desktop.NeferWLOptions{SessionID: session, RuntimeDir: os.Getenv("XDG_RUNTIME_DIR")},
+		NeferWL:     desktop.NeferWLOptions{SessionID: string(cfg.DesktopSession), RuntimeDir: os.Getenv("XDG_RUNTIME_DIR")},
 		Display:     r.display,
-		Hands:       hands,
+		Hands:       cfg.Hands,
+		Apps:        appOptions(os.Getenv, cfg.LaunchTerminals, log),
 		Highlighter: r.highlighter,
-		Linger:      linger,
+		Linger:      cfg.Highlight,
 		Capture:     r.capture,
 		Log:         log,
 	}}
@@ -50,4 +54,35 @@ func (r *desktopResources) WaitHighlight(ctx context.Context) error {
 // Close removes any highlight and closes both connections.
 func (r *desktopResources) Close() error {
 	return errors.Join(r.highlighter.Close(), r.capture.Close())
+}
+
+// appOptions resolves XDG defaults without reading any catalog directories.
+func appOptions(env func(string) string, terminals bool, log zerowrap.Logger) apps.Options {
+	dataHome := env("XDG_DATA_HOME")
+	if !filepath.IsAbs(dataHome) {
+		dataHome = ""
+		if home := env("HOME"); filepath.IsAbs(home) {
+			dataHome = filepath.Join(home, ".local", "share")
+		}
+	}
+	var dirs []string
+	if dataHome != "" {
+		dirs = append(dirs, dataHome)
+	}
+	dataDirs := env("XDG_DATA_DIRS")
+	if dataDirs == "" {
+		dataDirs = "/usr/local/share:/usr/share"
+	}
+	for dir := range strings.SplitSeq(dataDirs, ":") {
+		if filepath.IsAbs(dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	var locale string
+	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if locale = env(key); locale != "" {
+			break
+		}
+	}
+	return apps.Options{DataDirs: dirs, Locale: locale, Desktop: env("XDG_CURRENT_DESKTOP"), Path: env("PATH"), AllowTerminals: terminals, Log: log}
 }

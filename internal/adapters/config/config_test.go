@@ -230,3 +230,24 @@ func TestAgentHands(t *testing.T) {
 		})
 	}
 }
+
+func TestLaunchTerminals(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"off", false}, {"on", true}} {
+		t.Run(tc.value, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			if tc.value != "" {
+				path := filepath.Join(dir, "nefervox", "config")
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+				require.NoError(t, os.WriteFile(path, []byte("agent.launch-terminals = "+tc.value+"\n"), 0600))
+			}
+			cfg, warnings, err := Load()
+			require.NoError(t, err)
+			require.Empty(t, warnings)
+			require.Equal(t, tc.want, cfg.Agent.LaunchTerminals)
+		})
+	}
+}
