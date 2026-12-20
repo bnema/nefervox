@@ -123,7 +123,7 @@ func (d *testDesktop) agent(t *testing.T, chat *aimocks.MockChat, confirm ports.
 		Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"},
 		Modes: map[domain.CommandMode]ports.Executors{
 			domain.ModeDesktop: desktop.Executors{Opts: desktop.Options{
-				SessionID: d.s.ID, RuntimeDir: d.s.RuntimeDir, Display: d.display,
+				NeferWL: desktop.NeferWLOptions{SessionID: d.s.ID, RuntimeDir: d.s.RuntimeDir}, Display: d.display,
 				Highlighter: hl, Linger: time.Minute,
 			}},
 		},
@@ -264,7 +264,7 @@ func TestDesktopMoveHighlight(t *testing.T) {
 	chat := aimocks.NewMockChat(t)
 	a := d.agent(t, chat, nil)
 	chat.EXPECT().Stream(mock.Anything, mock.Anything).Return(stream(
-		call("1", "move_window", onWindow(d.b, `,"workspace":"current"`)),
+		call("1", "focus_window", onWindow(d.b, "")),
 		call("2", "highlight", onWindow(d.b, "")),
 		call("3", "finish", `{"summary":"Moved and shown"}`),
 		ai.Done{},
@@ -308,7 +308,7 @@ func TestDesktopTakeover(t *testing.T) {
 	a := d.agent(t, chat, nil)
 	ready, _ := scripted(chat,
 		call("2", "toggle_fullscreen", onWindow(d.b, "")),
-		call("1", "move_window", onWindow(d.b, `,"workspace":"current"`)))
+		call("1", "focus_window", onWindow(d.b, "")))
 	done := submit(t, ctx, a, "Move the second terminal here, then make it fullscreen")
 	await(t, ctx, ready, done)
 
@@ -343,7 +343,7 @@ func TestDesktopStaleTarget(t *testing.T) {
 	_, err := d.c.Do(ctx, "close-window", control.TargetWindow(d.b),
 		control.WithUntil(control.Unmapped(d.b)), control.Timeout(10*time.Second))
 	require.NoError(t, err)
-	follow <- call("1", "move_window", onWindow(d.b, `,"workspace":"current"`))
+	follow <- call("1", "focus_window", onWindow(d.b, ""))
 
 	require.ErrorIs(t, result(t, ctx, done), domain.ErrStaleTarget)
 	st := d.state(t, ctx)
@@ -405,7 +405,7 @@ func TestDesktopLocked(t *testing.T) {
 	// NeferWL suspends the state stream with a locked line on the desktop
 	// only, so here the lock shows in the reply to the next action.
 	unlock := d.lock(t, ctx)
-	follow <- call("1", "move_window", onWindow(d.b, `,"workspace":"current"`))
+	follow <- call("1", "focus_window", onWindow(d.b, ""))
 	require.ErrorIs(t, result(t, ctx, done), domain.ErrDesktopLocked)
 	unlock()
 	require.Equal(t, 2, window(t, d.state(t, ctx), d.b).Workspace, "no action ran")
@@ -447,7 +447,7 @@ func TestDesktopCancel(t *testing.T) {
 	d := newDesktop(t, ctx)
 	chat := aimocks.NewMockChat(t)
 	a := d.agent(t, chat, nil)
-	ready, _ := scripted(chat, call("1", "move_window", onWindow(d.b, `,"workspace":"current"`)))
+	ready, _ := scripted(chat, call("1", "focus_window", onWindow(d.b, "")))
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := submit(t, runCtx, a, "Move the second terminal here")

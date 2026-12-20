@@ -2,264 +2,177 @@ package desktop
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"bnema.dev/libnefer/control"
-	"bnema.dev/libnefer/control/controltest"
+	"bnema.dev/neferclient"
+	"bnema.dev/neferclient/capture"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"bnema.dev/nefervox/internal/domain"
-	desktopmocks "bnema.dev/nefervox/internal/mocks/desktop"
 	portsmocks "bnema.dev/nefervox/internal/mocks/ports"
 )
 
-var fullCaps = []string{"read", "act", "input", "capture"}
-
-// newServer serves a desktop session whose hello advertises caps and events.
-func newServer(t *testing.T, caps, events []string, streams ...string) *controltest.Server {
-	t.Helper()
-	srv := controltest.NewServer(t, "desktop")
-	srv.Handle(control.OpHello, func(control.Request) control.Reply {
-		return control.Reply{OK: true, V: 1, Caps: caps, Events: events}
-	})
-	for _, s := range streams {
-		srv.ReplayStream(filepath.Join("testdata", "stream", s))
-	}
-	return srv
-}
-
-func executors(srv *controltest.Server) Executors {
-	return Executors{Opts: Options{RuntimeDir: srv.RuntimeDir()}}
-}
-
-func ops(srv *controltest.Server) []string {
-	var out []string
-	for _, r := range srv.Requests() {
-		out = append(out, r.Op)
-	}
-	return out
-}
-
-func TestCheck(t *testing.T) {
-	srv := newServer(t, fullCaps, []string{"input"})
-	require.NoError(t, executors(srv).Check())
-	require.Empty(t, srv.Requests(), "Check does not connect")
-
-	err := Executors{Opts: Options{RuntimeDir: t.TempDir()}}.Check()
-	require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
-	require.ErrorContains(t, err, "control.desktop = on")
-
-	err = Executors{Opts: Options{SessionID: "Bad", RuntimeDir: t.TempDir()}}.Check()
-	require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
-}
-
-func TestOpenNoSocket(t *testing.T) {
-	_, err := Executors{Opts: Options{RuntimeDir: t.TempDir()}}.Open(context.Background(), false)
-	require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
-	require.ErrorContains(t, err, "control.desktop = on")
-}
-
-func TestOpenRefusesMissingCaps(t *testing.T) {
-	for _, caps := range [][]string{{}, {"read"}, {"act", "input"}} {
-		srv := newServer(t, caps, []string{"state", "locked", "end", "input"}, "open.jsonl")
-		_, err := executors(srv).Open(context.Background(), false)
-		require.ErrorIs(t, err, domain.ErrDesktopUnavailable, "caps %v", caps)
-		require.ErrorContains(t, err, "/etc/neferwl/control-allow")
-		require.Equal(t, []string{control.OpHello}, ops(srv), "no subscribe without rights")
-	}
-}
-
-func TestOpenRequiresInputEvents(t *testing.T) {
-	for name, events := range map[string][]string{
-		"no events":  nil,
-		"no input":   {"state", "locked", "end"},
-		"empty list": {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			srv := newServer(t, fullCaps, events, "open.jsonl")
-			_, err := executors(srv).Open(context.Background(), false)
-			require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
-			require.ErrorContains(t, err, "NeferWL v0.20.0 or later is required")
-			require.Equal(t, []string{control.OpHello}, ops(srv), "no subscribe sent")
-		})
-	}
-}
-
-func TestOpenFirstEvent(t *testing.T) {
-	srv := newServer(t, fullCaps, []string{"input"}, "locked.jsonl")
-	_, err := executors(srv).Open(context.Background(), false)
-	require.ErrorIs(t, err, domain.ErrDesktopLocked)
-
-	srv = newServer(t, fullCaps, []string{"input"}, "dropped.jsonl")
-	_, err = executors(srv).Open(context.Background(), false)
-	require.ErrorIs(t, err, domain.ErrSessionLost)
-}
-
-func TestOpenCanceled(t *testing.T) {
-	srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err := executors(srv).Open(ctx, false)
-	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestOpenAndClose(t *testing.T) {
-	srv := newServer(t, fullCaps, []string{"state", "locked", "end", "input"}, "open.jsonl")
-	writeMeta(t, srv, `{"id":"desktop","wayland":"wayland-1"}`)
-	h := portsmocks.NewMockHighlighter(t)
-	h.EXPECT().Clear().Return(nil).Once()
-	e := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Display: "wayland-1", Highlighter: h}}
-
-	x, err := e.Open(context.Background(), false)
+func TestCheckDisplaySocket(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	socket := filepath.Join(dir, "test-display")
+	listener, err := net.Listen("unix", socket)
 	require.NoError(t, err)
-	b, err := os.ReadFile(filepath.Join("testdata", "state.json"))
-	require.NoError(t, err)
-	var st control.State
-	require.NoError(t, st.UnmarshalJSON(b))
-	require.Equal(t, brief(st, ""), x.Brief())
-	require.NotEmpty(t, x.Brief())
-	require.Equal(t, []string{control.OpHello, control.OpSubscribe}, ops(srv))
-	require.NotNil(t, x.Lost())
-	require.NoError(t, x.LossErr())
-
-	require.NoError(t, x.Close())
-	require.NoError(t, x.Close(), "Close is idempotent and clears once")
-}
-
-// Keep leaves the highlight for the linger instead of clearing it; the
-// removal is scheduled once.
-func TestKeepLeavesHighlight(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		linger time.Duration
-		want   time.Duration
-	}{
-		{"default linger", 0, defaultLinger},
-		{"configured linger", 3 * time.Second, 3 * time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
-			h := portsmocks.NewMockHighlighter(t)
-			h.EXPECT().ClearAfter(tc.want).Return().Once() // no Clear
-			x, err := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Highlighter: h, Linger: tc.linger}}.Open(context.Background(), false)
-			require.NoError(t, err)
-			path, err := x.Keep(context.Background())
-			require.NoError(t, err)
-			require.Empty(t, path)
-			require.NoError(t, x.Close())
-			require.NoError(t, x.Close(), "the linger is scheduled once")
-		})
-	}
-}
-
-// writeMeta records the session's Wayland socket name the way NeferWL does.
-func writeMeta(t *testing.T, srv *controltest.Server, content string) {
-	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(srv.SocketPath()), "meta.json"), []byte(content), 0o600))
-}
-
-func TestCheckDisplay(t *testing.T) {
-	const meta = `{"id":"desktop","wayland":"wayland-1"}`
-	for _, tc := range []struct {
-		name, meta, display, env string
-		ok                       bool
-	}{
-		{"same name", meta, "wayland-1", "", true},
-		{"same absolute path", meta, "{dir}/wayland-1", "", true},
-		{"from WAYLAND_DISPLAY", meta, "", "wayland-1", true},
-		{"other display", meta, "wayland-2", "", false},
-		{"other environment", meta, "", "wayland-2", false},
-		{"libwayland default", meta, "", "", false},
-		{"libwayland default matches", `{"id":"desktop","wayland":"wayland-0"}`, "", "", true},
-		{"no meta", "", "wayland-1", "", false},
-		{"bad meta", `{"wayland":"../wayland-1"}`, "wayland-1", "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("WAYLAND_DISPLAY", tc.env)
-			srv := newServer(t, fullCaps, []string{"input"})
-			if tc.meta != "" {
-				writeMeta(t, srv, tc.meta)
-			}
-			display := strings.ReplaceAll(tc.display, "{dir}", srv.RuntimeDir())
-			err := checkDisplay(srv.RuntimeDir(), "desktop", display)
-			if tc.ok {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorIs(t, err, domain.ErrActionFailed)
-			require.ErrorContains(t, err, `nefervox must run on the Wayland display of session "desktop"`)
-		})
-	}
-}
-
-// On another display, or when the session's display is unknown (no
-// meta.json), look is withheld (no vision), the brief says that highlight is
-// unavailable, and highlight fails as a tool error before any drawing; the
-// command goes on. On the session's display both work.
-func TestOpenWithoutConfirmedDisplay(t *testing.T) {
-	const note = "highlight is unavailable: nefervox cannot confirm it runs on this session's Wayland display\n"
-	for _, tc := range []struct {
-		name    string
-		meta    string
+	defer listener.Close()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "regular"), nil, 0600))
+	for _, tt := range []struct {
 		display string
-		same    bool
-	}{
-		{"same display", `{"id":"desktop","wayland":"wayland-1"}`, "wayland-1", true},
-		{"other display", `{"id":"desktop","wayland":"wayland-1"}`, "wayland-2", false},
-		{"no meta", "", "wayland-1", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
-			if tc.meta != "" {
-				writeMeta(t, srv, tc.meta)
-			}
-			h := portsmocks.NewMockHighlighter(t) // no Show unless on the session's display
-			h.EXPECT().Clear().Return(nil).Once()
-			capturer := desktopmocks.NewMockCapturer(t) // never captures here
-			e := Executors{Opts: Options{RuntimeDir: srv.RuntimeDir(), Display: tc.display, Highlighter: h, Capture: capturer}}
-			x, err := e.Open(context.Background(), true)
-			require.NoError(t, err)
-			st := loadState(t)
-			require.Equal(t, tc.same, x.Vision())
-			if tc.same {
-				require.Equal(t, brief(st, ""), x.Brief())
-				require.NotContains(t, x.Brief(), "unavailable")
+		ok      bool
+	}{{"", false}, {"missing", false}, {"regular", false}, {socket, true}, {"test-display", true}} {
+		t.Run(tt.display, func(t *testing.T) {
+			err := (Executors{Opts: Options{Display: tt.display}}).Check()
+			if tt.ok {
+				require.NoError(t, err)
 			} else {
-				require.Equal(t, brief(st, note), x.Brief())
-				require.True(t, strings.HasPrefix(x.Brief(), "Desktop state.\n"+note))
-				_, err = x.Run(context.Background(), domain.Action{Tool: domain.ToolHighlight, Window: st.Windows[0].ID})
-				require.ErrorIs(t, err, domain.ErrActionFailed)
-				require.ErrorContains(t, err, "Wayland display")
+				require.ErrorIs(t, err, domain.ErrDesktopUnavailable)
+				require.ErrorContains(t, err, "no Wayland display")
 			}
-			require.NoError(t, x.Close())
 		})
 	}
 }
 
-// Without vision or a capturer there is no look, whatever the display.
-func TestOpenWithoutVision(t *testing.T) {
-	for name, tc := range map[string]struct {
-		vision  bool
-		capture bool
+func desktopModel() model {
+	return model{Windows: []winInfo{{ID: 1, AppID: "foot", Title: "Terminal", Outputs: []string{"DP-1"}, Activated: true}, {ID: 2, AppID: "web", Outputs: []string{"DP-1"}}}, Outputs: []outInfo{{Name: "DP-1", LogicalW: 100, LogicalH: 50, Workspaces: []wsInfo{{Name: "1", Number: 1, Active: true}, {Name: "web", Number: 2}}}}}
+}
+
+func executorClient(t *testing.T) (*desktopClientDouble, func(func(*model))) {
+	t.Helper()
+	c := newDesktopClientDouble(t)
+	var mu sync.Mutex
+	m := desktopModel()
+	changed := make(chan struct{})
+	lost := make(chan struct{})
+	c.EXPECT().Changed().RunAndReturn(func() <-chan struct{} { mu.Lock(); defer mu.Unlock(); return changed })
+	c.EXPECT().Snapshot().RunAndReturn(func() model { mu.Lock(); defer mu.Unlock(); return m.clone() })
+	c.EXPECT().Lost().Return(lost)
+	c.EXPECT().Shutdown().Return(nil).Once()
+	return c, func(f func(*model)) {
+		mu.Lock()
+		defer mu.Unlock()
+		f(&m)
+		close(changed)
+		changed = make(chan struct{})
+	}
+}
+
+func TestDesktopGestures(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		action domain.Action
+		change func(*model)
+		want   error
+		text   string
 	}{
-		"no vision":   {false, true},
-		"no capturer": {true, false},
+		{"focus", domain.Action{Tool: domain.ToolFocusWindow, Window: 2}, func(m *model) { m.Windows[0].Activated = false; m.Windows[1].Activated = true }, nil, "focused 2"},
+		{"fullscreen", domain.Action{Tool: domain.ToolToggleFullscreen, Window: 2}, func(m *model) { m.Windows[1].Fullscreen = true }, nil, "fullscreen"},
+		{"close", domain.Action{Tool: domain.ToolCloseWindow, Window: 2}, func(m *model) { m.Windows = m.Windows[:1] }, nil, "window 2 closed"},
+		{"workspace", domain.Action{Tool: domain.ToolFocusWorkspace, Workspace: 2}, func(m *model) { m.Outputs[0].Workspaces[0].Active = false; m.Outputs[0].Workspaces[1].Active = true }, nil, "shows #2"},
+		{"current", domain.Action{Tool: domain.ToolFocusWorkspace, Workspace: -1}, nil, nil, "already shown"},
+		{"stale", domain.Action{Tool: domain.ToolCloseWindow, Window: 99}, nil, domain.ErrStaleTarget, ""},
+		{"timeout", domain.Action{Tool: domain.ToolToggleFullscreen, Window: 2}, nil, domain.ErrActionUncertain, ""},
+		{"takeover", domain.Action{Tool: domain.ToolCloseWindow, Window: 2}, nil, domain.ErrUserTakeover, ""},
+		{"unsupported", domain.Action{Tool: domain.ToolTypeText}, nil, domain.ErrActionFailed, ""},
 	} {
-		t.Run(name, func(t *testing.T) {
-			srv := newServer(t, fullCaps, []string{"input"}, "open.jsonl")
-			writeMeta(t, srv, `{"id":"desktop","wayland":"wayland-1"}`)
-			opts := Options{RuntimeDir: srv.RuntimeDir(), Display: "wayland-1"}
-			if tc.capture {
-				opts.Capture = desktopmocks.NewMockCapturer(t)
-			}
-			x, err := Executors{Opts: opts}.Open(context.Background(), tc.vision)
-			require.NoError(t, err)
-			require.False(t, x.Vision())
-			require.NoError(t, x.Close())
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, update := executorClient(t)
+				f := newFeed()
+				x := newExecutor(c, streamFrom(t, f), Options{}, false)
+				synctest.Wait()
+				defer func() { require.NoError(t, x.Close()) }()
+				ctx := t.Context()
+				sent := make(chan struct{})
+				getsRequest := tt.change != nil || tt.want == domain.ErrActionUncertain || tt.want == domain.ErrUserTakeover
+				if getsRequest {
+					var call *mock.Call
+					switch tt.action.Tool {
+					case domain.ToolFocusWindow:
+						call = c.EXPECT().Activate(ctx, uint64(2)).Return(nil).Call.Once()
+					case domain.ToolToggleFullscreen:
+						call = c.EXPECT().SetFullscreen(ctx, uint64(2), true).Return(nil).Call.Once()
+					case domain.ToolCloseWindow:
+						call = c.EXPECT().Close(ctx, uint64(2)).Return(nil).Call.Once()
+					case domain.ToolFocusWorkspace:
+						call = c.EXPECT().ActivateWorkspace(ctx, "DP-1", 2).Return(nil).Call.Once()
+					}
+					call.Run(func(mock.Arguments) { close(sent) })
+				}
+				if tt.change != nil || tt.want == domain.ErrUserTakeover {
+					go func() {
+						<-sent
+						if tt.change != nil {
+							update(tt.change)
+						} else {
+							f.events <- control.Event{Kind: control.EventInput}
+						}
+					}()
+				}
+				result, err := x.Run(ctx, tt.action)
+				require.ErrorIs(t, err, tt.want)
+				if tt.want == nil {
+					require.Contains(t, result.Text, tt.text)
+					require.NoError(t, x.LossErr())
+				}
+			})
 		})
 	}
+}
+
+func TestDesktopLookAndHighlight(t *testing.T) {
+	c, _ := executorClient(t)
+	cap := newOutputCaptureDouble(t)
+	hl := portsmocks.NewMockHighlighter(t)
+	ctx := t.Context()
+	clear := hl.EXPECT().Clear().Return(errors.New("old highlight already gone")).Once()
+	outputs := cap.EXPECT().Outputs(ctx).Return([]neferclient.Output{{Name: "DP-1", LogicalWidth: 100, LogicalHeight: 50}}, nil).Once()
+	mock.InOrder(clear, outputs)
+	cap.EXPECT().Capture(ctx, "DP-1", mock.Anything).Run(func(_ context.Context, _ string, f *capture.Frame) { f.Resize(200, 100, 800, formatXRGB8888) }).Return(nil).Once()
+	hl.EXPECT().Show(ctx, domain.Highlight{Output: "DP-1", OutputW: 100, OutputH: 50, Rect: domain.Rect{X: 10, Y: 5, W: 20, H: 15}, Label: "target"}).Return(nil).Once()
+	hl.EXPECT().Clear().Return(nil).Once()
+	x := newExecutor(c, nil, Options{Capture: cap, Highlighter: hl}, true)
+	defer func() { require.NoError(t, x.Close()) }()
+	require.True(t, x.Vision())
+	require.Equal(t, "Close foot?", x.Prompt(domain.Action{Window: 1}))
+	a := domain.Action{Tool: domain.ToolHighlight, Area: &domain.Rect{X: 20, Y: 10, W: 40, H: 30}, Label: "target"}
+	_, err := x.Run(ctx, a)
+	require.ErrorIs(t, err, domain.ErrActionFailed)
+	got, err := x.Run(ctx, domain.Action{Tool: domain.ToolLook})
+	require.NoError(t, err)
+	require.NotEmpty(t, got.Image)
+	_, err = x.Run(ctx, a)
+	require.NoError(t, err)
+}
+
+func TestDesktopBrief(t *testing.T) {
+	m := desktopModel()
+	m.Windows[0].Title = "Ter\nnal\u202e"
+	m.Windows[0].Fullscreen = true
+	require.Equal(t, `Desktop state.
+takeover detection is limited to focus changes
+Screens:
+- DP-1, focused: workspaces 1 (active), web(2)
+Windows (id, app, title, screen, state):
+- 1 "foot" "Ternal", DP-1, focused, fullscreen
+- 2 "web" "", DP-1
+`, brief(m, limitedTakeover))
+	for range 100 {
+		m.Windows = append(m.Windows, winInfo{Title: strings.Repeat("界", 80)})
+	}
+	got := brief(m, "")
+	require.LessOrEqual(t, len(got), maxBriefBytes)
+	require.Regexp(t, `\+\d+ more windows\n$`, got)
 }

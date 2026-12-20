@@ -18,7 +18,7 @@ import (
 type desktopResources struct {
 	display     string
 	highlighter *highlight.Lazy
-	capture     *desktop.WaylandCapture
+	capture     *desktop.WaylandOutputCapture
 }
 
 func newDesktopResources() *desktopResources {
@@ -26,14 +26,13 @@ func newDesktopResources() *desktopResources {
 	return &desktopResources{
 		display:     display,
 		highlighter: highlight.NewLazy(display),
-		capture:     desktop.NewWaylandCapture(display),
+		capture:     desktop.NewWaylandOutputCapture(display),
 	}
 }
 
 func (r *desktopResources) executors(session string, linger time.Duration, log zerowrap.Logger) desktop.Executors {
 	return desktop.Executors{Opts: desktop.Options{
-		SessionID:   session,
-		RuntimeDir:  os.Getenv("XDG_RUNTIME_DIR"),
+		NeferWL:     desktop.NeferWLOptions{SessionID: session, RuntimeDir: os.Getenv("XDG_RUNTIME_DIR")},
 		Display:     r.display,
 		Highlighter: r.highlighter,
 		Linger:      linger,

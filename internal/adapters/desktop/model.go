@@ -1,5 +1,3 @@
-//lint:file-ignore U1000 The standard-protocol client is wired into desktop mode in a follow-up.
-
 package desktop
 
 import (

@@ -38,8 +38,13 @@ packages:
       pkgname: desktopmocks
       filename: '{{.InterfaceFile | base | trimSuffix ".go"}}_mock.go'
     interfaces:
-      Capturer:
-      StateStream:
+      InputStream:
+      desktopClient:
+        config:
+          dir: internal/adapters/desktop
+          pkgname: desktop
+          filename: desktop_client_mock_test.go
+          structname: desktopClientDouble
       desktopView:
         config:
           dir: internal/adapters/desktop

@@ -1,15 +1,12 @@
-// Package desktop drives the user's visible NeferWL desktop through its
-// control socket for agent commands.
+// Package desktop drives the visible desktop over standard Wayland protocols.
 package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -21,228 +18,136 @@ import (
 	"bnema.dev/nefervox/internal/ports"
 )
 
-const (
-	// firstResetTimeout bounds the wait for the subscription's first state.
-	firstResetTimeout = 2 * time.Second
-	// defaultLinger matches the agent.highlight default.
-	defaultLinger = 6 * time.Second
-)
+const defaultLinger = 6 * time.Second
+const limitedTakeover = "takeover detection is limited to focus changes\n"
 
-// Options configures desktop executors.
+// NeferWLOptions locates the optional input subscription, not the Wayland display.
+type NeferWLOptions struct{ SessionID, RuntimeDir string }
+
 type Options struct {
-	// SessionID is the NeferWL session to control; "" means "desktop".
-	SessionID string
-	// RuntimeDir holds the session sockets; "" means $XDG_RUNTIME_DIR.
-	RuntimeDir string
-	// Display is the Wayland display Highlighter and Capture use: a socket
-	// name in RuntimeDir or an absolute path; "" means $WAYLAND_DISPLAY.
-	// look and highlight fail when it is not the controlled session's.
-	Display string
-	// Highlighter draws highlights; nil disables highlight.
+	Display     string // required: absolute socket path or name in XDG_RUNTIME_DIR
+	NeferWL     NeferWLOptions
+	Capture     outputCapturer // optional; caller owns its lifetime
 	Highlighter ports.Highlighter
-	// Linger is how long a kept highlight stays after the command; zero
-	// means 6 seconds.
-	Linger time.Duration
-	// Capture captures single windows; nil disables look. It outlives the
-	// executors: the caller closes it.
-	Capture Capturer
-	Log     zerowrap.Logger // the zero Logger discards
+	Linger      time.Duration
+	Log         zerowrap.Logger
 }
 
-// Executors opens desktop executors over the control socket.
 type Executors struct{ Opts Options }
 
-var (
-	_ ports.Executors = Executors{}
-	_ ports.Executor  = (*executor)(nil)
-)
+var _ ports.Executors = Executors{}
+var _ ports.Executor = (*executor)(nil)
+var _ desktopClient = (*wlClient)(nil)
+
+type desktopClient interface {
+	desktopView
+	Activate(context.Context, uint64) error
+	Close(context.Context, uint64) error
+	SetFullscreen(context.Context, uint64, bool) error
+	ActivateWorkspace(context.Context, string, int) error
+	Shutdown() error
+}
 
 func (e Executors) Tools() domain.ToolSet { return domain.DesktopTools() }
 
-// Check verifies that the session's control socket exists, without
-// connecting to it.
 func (e Executors) Check() error {
-	sid, dir, err := e.target()
-	if err != nil {
-		return err
+	path := e.Opts.Display
+	if path != "" && !filepath.IsAbs(path) {
+		if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+			path = filepath.Join(dir, path)
+		} else {
+			path = ""
+		}
 	}
-	path := control.SocketPath(dir, sid)
-	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("%w: no control socket for session %q: set control.desktop = on in NeferWL", domain.ErrDesktopUnavailable, sid)
+	if path != "" {
+		if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("%w: no Wayland display", domain.ErrDesktopUnavailable)
 }
 
-func (e Executors) target() (control.SessionID, string, error) {
-	id := e.Opts.SessionID
+func (e Executors) Open(ctx context.Context, vision bool) (ports.Executor, error) {
+	if err := e.Check(); err != nil {
+		return nil, err
+	}
+	log := e.Opts.Log.WithField(zerowrap.FieldComponent, "desktop")
+	c, err := newWLClient(ctx, e.Opts.Display, log)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, errForeignToplevelUnavailable) {
+			return nil, fmt.Errorf("%w; on NeferWL grant windows permission: sudo neferwl permission add -- <nefervox path> read,capture,windows", err)
+		}
+		return nil, err
+	}
+	src, err := e.Opts.NeferWL.subscribe(ctx)
+	if err != nil {
+		log.Warn().Err(err).Msg("takeover detection is limited to focus changes")
+	}
+	if ctx.Err() != nil {
+		if src != nil {
+			_ = src.Close()
+		}
+		return nil, errors.Join(ctx.Err(), c.Shutdown())
+	}
+	return newExecutor(c, src, e.Opts, vision), nil
+}
+
+func (o NeferWLOptions) subscribe(ctx context.Context) (InputStream, error) {
+	if o.RuntimeDir == "" {
+		return nil, nil
+	}
+	id := o.SessionID
 	if id == "" {
 		id = "desktop"
 	}
 	sid, err := control.ParseSessionID(id)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %w", domain.ErrDesktopUnavailable, err)
+		return nil, err
 	}
-	dir := e.Opts.RuntimeDir
-	if dir == "" {
-		dir = os.Getenv("XDG_RUNTIME_DIR")
+	if _, err = os.Stat(control.SocketPath(o.RuntimeDir, sid)); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
-	if dir == "" {
-		return "", "", fmt.Errorf("%w: XDG_RUNTIME_DIR is not set", domain.ErrDesktopUnavailable)
-	}
-	return sid, dir, nil
-}
-
-// Open connects, checks the rights and the event kinds the guard needs,
-// subscribes and reads the first state. It fails closed: anything missing is
-// ErrDesktopUnavailable.
-func (e Executors) Open(ctx context.Context, vision bool) (_ ports.Executor, err error) {
-	sid, dir, err := e.target()
+	sub, err := unixsock.Subscribe(ctx, id, control.WithRuntimeDir(o.RuntimeDir), control.WithBackoff(100*time.Millisecond, time.Second, 0))
 	if err != nil {
 		return nil, err
 	}
-	opts := []control.Option{control.WithRuntimeDir(dir)}
-	c, err := unixsock.Dial(ctx, string(sid), opts...)
-	if err != nil {
-		return nil, openError(ctx, sid, err)
-	}
-	defer func() {
-		if err != nil {
-			_ = c.Close()
-		}
-	}()
-	hello := c.Hello()
-	for _, cap := range []string{"read", "act"} {
-		if !slices.Contains(hello.Caps, cap) {
-			return nil, fmt.Errorf("%w: nefervox lacks %s: add it to /etc/neferwl/control-allow with read,act", domain.ErrDesktopUnavailable, cap)
-		}
-	}
-	if !slices.Contains(hello.Events, "input") {
-		// Without input events the guard cannot see the user take over.
-		return nil, fmt.Errorf("%w: NeferWL v0.20.0 or later is required", domain.ErrDesktopUnavailable)
-	}
-	// No reconnection: a lost stream aborts the command.
-	sub, err := unixsock.Subscribe(ctx, string(sid), append(opts, control.WithBackoff(100*time.Millisecond, time.Second, 0))...)
-	if err != nil {
-		return nil, openError(ctx, sid, err)
-	}
-	defer func() {
-		if err != nil {
-			_ = sub.Close()
-		}
-	}()
-	first, err := firstState(ctx, sub)
-	if err != nil {
-		return nil, err
-	}
-	x := &executor{
-		client: c, log: e.Opts.Log, highlighter: e.Opts.Highlighter, linger: e.Opts.Linger,
-		guard: startGuard(sub, first),
-	}
-	if x.highlighter != nil || (vision && e.Opts.Capture != nil) {
-		x.displayErr = checkDisplay(dir, sid, e.Opts.Display)
-	}
-	// Images of another or unknown display could show the wrong screen: no look.
-	if vision && e.Opts.Capture != nil && x.displayErr == nil {
-		x.looker = newLooker(e.Opts.Capture)
-	}
-	var note string
-	if x.displayErr != nil {
-		note = "highlight is unavailable: nefervox cannot confirm it runs on this session's Wayland display\n"
-	}
-	x.brief = brief(first.State, note)
-	return x, nil
+	return sub, nil
 }
 
-// checkDisplay reports whether display is the Wayland display of session
-// sid. Highlights and window images on another display would show or read
-// the wrong screen, so a mismatch or an unknown session display is an error.
-func checkDisplay(dir string, sid control.SessionID, display string) error {
-	unavailable := fmt.Errorf("%w: nefervox must run on the Wayland display of session %q", domain.ErrActionFailed, sid)
-	// NeferWL records each session's Wayland socket name next to its
-	// control socket.
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(control.SocketPath(dir, sid)), "meta.json"))
-	if err != nil {
-		return unavailable
+func newExecutor(c desktopClient, src InputStream, opts Options, vision bool) *executor {
+	x := &executor{client: c, guard: startWatchGuard(c, src), log: opts.Log.WithField(zerowrap.FieldComponent, "desktop"), highlighter: opts.Highlighter, linger: opts.Linger}
+	if vision && opts.Capture != nil {
+		x.looker = newOutputLooker(opts.Capture)
 	}
-	var meta struct {
-		Wayland string `json:"wayland"`
+	note := ""
+	if src == nil {
+		note = limitedTakeover
 	}
-	if json.Unmarshal(data, &meta) != nil || meta.Wayland == "" || meta.Wayland != filepath.Base(meta.Wayland) {
-		return unavailable
-	}
-	if display == "" {
-		display = os.Getenv("WAYLAND_DISPLAY")
-	}
-	if display == "" {
-		display = "wayland-0" // libwayland's default
-	}
-	if !filepath.IsAbs(display) {
-		display = filepath.Join(dir, display)
-	}
-	if filepath.Clean(display) != filepath.Join(dir, meta.Wayland) {
-		return unavailable
-	}
-	return nil
+	x.brief = brief(c.Snapshot(), note)
+	return x
 }
 
-// firstState waits for the subscription's first reset.
-func firstState(ctx context.Context, sub StateStream) (control.Event, error) {
-	wait, cancel := context.WithTimeout(ctx, firstResetTimeout)
-	defer cancel()
-	ev, err := sub.Next(wait)
-	if err != nil {
-		if ctx.Err() != nil {
-			return control.Event{}, ctx.Err()
-		}
-		return control.Event{}, fmt.Errorf("%w: no desktop state: %w", domain.ErrDesktopUnavailable, err)
-	}
-	switch ev.Kind {
-	case control.EventReset:
-		return ev, nil
-	case control.EventLocked:
-		return control.Event{}, domain.ErrDesktopLocked
-	case control.EventEnd, control.EventDisconnected:
-		return control.Event{}, fmt.Errorf("%w: desktop state stream: %w", domain.ErrSessionLost, ev.Err)
-	default:
-		return control.Event{}, fmt.Errorf("%w: desktop state stream starts with %s", domain.ErrDesktopUnavailable, ev.Kind)
-	}
-}
-
-func openError(ctx context.Context, sid control.SessionID, err error) error {
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case errors.Is(err, control.ErrSessionNotFound):
-		return fmt.Errorf("%w: no control socket for session %q: set control.desktop = on in NeferWL", domain.ErrDesktopUnavailable, sid)
-	case errors.Is(err, control.ErrForbidden):
-		return fmt.Errorf("%w: nefervox may not follow the desktop: add it to /etc/neferwl/control-allow with read,act", domain.ErrDesktopUnavailable)
-	default:
-		return fmt.Errorf("%w: %w", domain.ErrDesktopUnavailable, err)
-	}
-}
-
-// executor controls the desktop for one command. The guard owns the state
-// subscription; the control client sends the gestures.
 type executor struct {
-	client      *control.Client
-	guard       *guard
-	log         zerowrap.Logger
-	highlighter ports.Highlighter
-	linger      time.Duration
-	looker      *looker // nil without vision or capturer
-	displayErr  error   // non-nil: the session's display is another or unknown; highlight and look are withheld
-	brief       string
-
-	mu       sync.Mutex
-	kept     bool
-	closed   bool
-	closeErr error
+	client       desktopClient
+	guard        *watchGuard
+	log          zerowrap.Logger
+	highlighter  ports.Highlighter
+	linger       time.Duration
+	looker       *outputLooker
+	brief        string
+	mu           sync.Mutex
+	kept, closed bool
+	closeErr     error
 }
 
 func (x *executor) Brief() string { return x.brief }
 
-// Vision is false without a looker: no vision, no capturer or another
-// Wayland display.
+// Vision reports whether this executor can capture screens.
 func (x *executor) Vision() bool { return x.looker != nil }
 
 // Pause and Resume let the user answer a confirmation without tripping
@@ -250,9 +155,9 @@ func (x *executor) Vision() bool { return x.looker != nil }
 func (x *executor) Pause()  { x.guard.pause() }
 func (x *executor) Resume() { x.guard.resume() }
 
-func (x *executor) Lost() <-chan struct{} { return x.guard.lost }
+func (x *executor) Lost() <-chan struct{} { return x.guard.Lost() }
 
-func (x *executor) LossErr() error { return x.guard.lossErr() }
+func (x *executor) LossErr() error { return x.guard.LossErr() }
 
 // Keep leaves the current highlight on screen for the linger after Close.
 func (x *executor) Keep(context.Context) (string, error) {
@@ -262,7 +167,7 @@ func (x *executor) Keep(context.Context) (string, error) {
 	return "", nil
 }
 
-// Close ends the subscription and the control connection. It clears the
+// Close ends the subscription and the Wayland connection. It clears the
 // highlight at once, or after the linger when Keep ran. It is idempotent.
 func (x *executor) Close() error {
 	x.mu.Lock()
@@ -271,7 +176,7 @@ func (x *executor) Close() error {
 		return x.closeErr
 	}
 	x.closed = true
-	err := errors.Join(x.guard.close(), x.client.Close())
+	err := errors.Join(x.guard.close(), x.client.Shutdown())
 	switch {
 	case x.highlighter == nil:
 	case x.kept:

@@ -1,5 +1,3 @@
-//lint:file-ignore U1000 The standard-protocol client is wired into desktop mode in a follow-up.
-
 package desktop
 
 import (
@@ -18,6 +16,8 @@ import (
 
 	"bnema.dev/nefervox/internal/domain"
 )
+
+var errForeignToplevelUnavailable = errors.New("compositor lacks wlr-foreign-toplevel-management")
 
 type wlRequest struct {
 	ctx   context.Context
@@ -313,10 +313,10 @@ func (s *wlSession) bind() error {
 		return m
 	})
 	if errors.Is(err, neferclient.ErrGlobalNotFound) {
-		return fmt.Errorf("compositor lacks wlr-foreign-toplevel-management: %w", err)
+		return fmt.Errorf("%w: %w", errForeignToplevelUnavailable, err)
 	}
 	if err == nil && version < 3 {
-		return errors.New("compositor lacks wlr-foreign-toplevel-management v3")
+		return fmt.Errorf("%w v3", errForeignToplevelUnavailable)
 	}
 	if err != nil {
 		return fmt.Errorf("bind wlr-foreign-toplevel-management: %w", err)

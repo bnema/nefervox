@@ -2,318 +2,212 @@ package desktop
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strconv"
 	"time"
-
-	"bnema.dev/libnefer/control"
 
 	"bnema.dev/nefervox/internal/domain"
 )
 
-const (
-	// actionTimeout bounds the server-side wait of one control request.
-	actionTimeout = 5 * time.Second
-	// revTimeout bounds the wait for the state a reply reported.
-	revTimeout = 2 * time.Second
-	// focusMark is the temporary mark focus_window moves the focus with.
-	focusMark = "nvx-focus"
-	// cleanupTimeout bounds the removal of focusMark after a failure.
-	cleanupTimeout = time.Second
-)
+const actionTimeout = 2 * time.Second
 
-// Run executes one desktop tool. Window gestures go through targeted control
-// actions; highlight and look only read the desktop.
 func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult, error) {
-	switch a.Tool {
-	case domain.ToolFocusWindow:
-		return x.gesture(ctx, a.Window, func(ctx context.Context) (control.Reply, error) {
-			// A failed or timed-out mark may still have been applied.
-			if rep, err := x.do(ctx, "mark "+focusMark, control.TargetWindow(a.Window)); err != nil {
-				x.dropFocusMark(ctx)
-				return rep, err
-			}
-			rep, err := x.do(ctx, "focus-mark "+focusMark+"; unmark "+focusMark)
-			if err != nil {
-				x.dropFocusMark(ctx)
-			}
-			return rep, err
-		})
-	case domain.ToolToggleFullscreen:
-		return x.targeted(ctx, a.Window, "toggle-fullscreen")
-	case domain.ToolCloseWindow:
-		return x.targeted(ctx, a.Window, "close-window")
-	case domain.ToolFocusWorkspace:
-		return x.focusWorkspace(ctx, a)
-	case domain.ToolHighlight:
-		return x.highlight(ctx, a)
-	case domain.ToolLook:
-		return x.look(ctx, a)
+	if err := x.guard.check(); err != nil {
+		return domain.ToolResult{}, err
 	}
-	return domain.ToolResult{}, fmt.Errorf("%w: %s is not a desktop tool", domain.ErrActionFailed, a.Tool)
+	m := x.client.Snapshot()
+	switch a.Tool {
+	case domain.ToolLook:
+		return x.look(ctx, m.FocusedOutput())
+	case domain.ToolHighlight:
+		return x.highlight(ctx, a, m)
+	case domain.ToolFocusWorkspace:
+		output := m.FocusedOutput()
+		if a.Workspace == -1 {
+			if _, ok := activeWorkspace(m, output); ok {
+				return domain.ToolResult{Text: "ok: already shown; " + focusText(m)}, nil
+			}
+			return domain.ToolResult{}, fmt.Errorf("%w: no active workspace on focused screen", domain.ErrActionFailed)
+		}
+		return x.gesture(m, 0, 0, func() (model, error) {
+			if err := x.client.ActivateWorkspace(ctx, output, a.Workspace); err != nil {
+				return model{}, err
+			}
+			return x.waitModel(ctx, func(m model) (bool, error) {
+				w, ok := m.Workspace(output, a.Workspace)
+				if !ok {
+					return false, domain.ErrStaleTarget
+				}
+				return w.Active, nil
+			})
+		})
+	case domain.ToolFocusWindow, domain.ToolToggleFullscreen, domain.ToolCloseWindow:
+		w, ok := m.Window(a.Window)
+		if !ok {
+			return domain.ToolResult{}, domain.ErrStaleTarget
+		}
+		var expected uint64
+		if a.Tool == domain.ToolFocusWindow {
+			expected = w.ID
+		}
+		return x.gesture(m, a.Window, expected, func() (model, error) {
+			switch a.Tool {
+			case domain.ToolFocusWindow:
+				if err := x.client.Activate(ctx, w.ID); err != nil {
+					return model{}, err
+				}
+				if err := x.guard.waitFocus(ctx, w.ID, actionTimeout); err != nil {
+					return model{}, err
+				}
+				return x.client.Snapshot(), nil
+			case domain.ToolToggleFullscreen:
+				if err := x.client.SetFullscreen(ctx, w.ID, !w.Fullscreen); err != nil {
+					return model{}, err
+				}
+				return x.waitModel(ctx, func(m model) (bool, error) {
+					v, ok := m.Window(w.ID)
+					if !ok {
+						return false, domain.ErrStaleTarget
+					}
+					return v.Fullscreen != w.Fullscreen, nil
+				})
+			default:
+				if err := x.client.Close(ctx, w.ID); err != nil {
+					return model{}, err
+				}
+				return x.waitModel(ctx, func(m model) (bool, error) { _, ok := m.Window(w.ID); return !ok, nil })
+			}
+		})
+	default:
+		return domain.ToolResult{}, fmt.Errorf("%w: %s is not a desktop tool", domain.ErrActionFailed, a.Tool)
+	}
 }
 
-// Prompt names the window a confirmed action applies to.
+func (x *executor) gesture(before model, id, target uint64, run func() (model, error)) (domain.ToolResult, error) {
+	if err := x.guard.begin(false); err != nil {
+		return domain.ToolResult{}, err
+	}
+	// Failed or uncertain gestures must not silently adopt a new focus.
+	expected := focusedID(before)
+	after, err := run()
+	if err == nil {
+		expected = focusedID(after)
+		if target != 0 {
+			expected = target
+		}
+	}
+	x.guard.settle(expected)
+	if loss := x.guard.LossErr(); loss != nil {
+		return domain.ToolResult{}, loss
+	}
+	if err != nil {
+		return domain.ToolResult{}, err
+	}
+	return domain.ToolResult{Text: deltaText(after, id)}, nil
+}
+
+func (x *executor) waitModel(ctx context.Context, matched func(model) (bool, error)) (model, error) {
+	timer := time.NewTimer(actionTimeout)
+	defer timer.Stop()
+	timedOut := false
+	for {
+		changed := x.client.Changed()
+		if err := x.guard.check(); err != nil {
+			return model{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return model{}, err
+		}
+		m := x.client.Snapshot()
+		if ok, err := matched(m); ok || err != nil {
+			return m, err
+		}
+		if timedOut {
+			return model{}, fmt.Errorf("%w: compositor did not report the requested change", domain.ErrActionUncertain)
+		}
+		select {
+		case <-changed:
+		case <-x.Lost():
+			return model{}, x.LossErr()
+		case <-x.guard.done:
+			if err := x.LossErr(); err != nil {
+				return model{}, err
+			}
+			return model{}, context.Canceled
+		case <-ctx.Done():
+			return model{}, ctx.Err()
+		case <-timer.C:
+			timedOut = true
+		}
+	}
+}
+
 func (x *executor) Prompt(a domain.Action) string {
-	st, _ := x.guard.current()
-	name := "window " + strconv.FormatUint(a.Window, 10)
-	if w, ok := findWindow(st, a.Window); ok && w.AppID != "" {
+	name := fmt.Sprintf("window %d", a.Window)
+	if w, ok := x.client.Snapshot().Window(a.Window); ok && w.AppID != "" {
 		name = cleanText(w.AppID, maxAppIDRunes)
 	}
 	return "Close " + name + "?"
 }
 
-func (x *executor) targeted(ctx context.Context, id uint64, action string) (domain.ToolResult, error) {
-	return x.gesture(ctx, id, func(ctx context.Context) (control.Reply, error) {
-		return x.do(ctx, action, control.TargetWindow(id))
-	})
+func deltaText(m model, id uint64) string {
+	if id == 0 {
+		return "ok: " + focusText(m)
+	}
+	if w, ok := m.Window(id); ok {
+		return fmt.Sprintf("ok: %s; %s", windowSummary(w), focusText(m))
+	}
+	return fmt.Sprintf("ok: window %d closed; %s", id, focusText(m))
 }
 
-func (x *executor) focusWorkspace(ctx context.Context, a domain.Action) (domain.ToolResult, error) {
-	if a.Workspace < 0 {
-		if err := x.guard.check(); err != nil {
-			return domain.ToolResult{}, err
-		}
-		st, _ := x.guard.current()
-		return domain.ToolResult{Text: "ok: already shown; " + focusText(st)}, nil
+func focusText(m model) string {
+	output := m.FocusedOutput()
+	text := cleanText(output, 32)
+	if w, ok := activeWorkspace(m, output); ok {
+		text += fmt.Sprintf(" shows #%d", w.Number)
 	}
-	return x.gesture(ctx, 0, func(ctx context.Context) (control.Reply, error) {
-		return x.do(ctx, "focus-workspace "+strconv.Itoa(a.Workspace))
-	})
+	if id := focusedID(m); id != 0 {
+		return fmt.Sprintf("%s, focused %d", text, id)
+	}
+	if text == "" {
+		return "no focused window"
+	}
+	return text + ", no focused window"
 }
 
-// gesture runs one desktop change: it checks the guard and that window id
-// (0: none) still exists, arms the guard, runs send, then waits for the
-// reply's state and records its focus. Every path that armed the guard
-// settles it.
-func (x *executor) gesture(ctx context.Context, id uint64, send func(context.Context) (control.Reply, error)) (domain.ToolResult, error) {
-	if err := x.guard.begin(); err != nil {
-		return domain.ToolResult{}, err
+func (x *executor) look(ctx context.Context, output string) (domain.ToolResult, error) {
+	if x.looker == nil {
+		return domain.ToolResult{}, fmt.Errorf("%w: screen look is unavailable", domain.ErrActionFailed)
 	}
-	var rep control.Reply
-	settled := false
-	settle := func() {
-		if !settled {
-			settled = true
-			x.guard.settle(rep.Rev, rep.State.FocusedID())
-		}
-	}
-	defer settle()
-	if id != 0 {
-		st, _ := x.guard.current()
-		if _, ok := findWindow(st, id); !ok {
-			return domain.ToolResult{}, domain.ErrStaleTarget
+	if x.highlighter != nil {
+		if err := x.highlighter.Clear(); err != nil {
+			x.log.Warn().Err(err).Msg("clear highlight before look")
 		}
 	}
-	rep, err := send(ctx)
-	if err != nil {
-		return domain.ToolResult{}, mapError(ctx, err)
-	}
-	if rep.Rev != 0 {
-		wait, cancel := context.WithTimeout(ctx, revTimeout)
-		werr := x.guard.waitRev(wait, rep.Rev)
-		cancel()
-		switch {
-		case ctx.Err() != nil:
-			return domain.ToolResult{}, ctx.Err()
-		case errors.Is(werr, context.DeadlineExceeded):
-			// The stream lags; the guard still checks the later states.
-			x.log.Warn().Uint64("rev", rep.Rev).Msg("desktop state stream lags")
-		case werr != nil:
-			return domain.ToolResult{}, werr
-		}
-	}
-	settle()
-	if err := x.guard.check(); err != nil {
-		return domain.ToolResult{}, err
-	}
-	return domain.ToolResult{Text: deltaText(rep.State, id)}, nil
+	return x.looker.look(ctx, output)
 }
 
-// dropFocusMark removes the focus mark after a failed mark or focus request, so no
-// stray mark stays on the window. It is best effort and runs even when ctx
-// is already canceled.
-func (x *executor) dropFocusMark(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	defer cancel()
-	if _, err := x.client.Do(ctx, "unmark "+focusMark, control.Timeout(cleanupTimeout)); err != nil {
-		x.log.Debug().Str("err", domain.ErrorClass(err)).Msg("desktop focus mark cleanup")
+func (x *executor) highlight(ctx context.Context, a domain.Action, m model) (domain.ToolResult, error) {
+	if x.looker == nil || x.highlighter == nil {
+		return domain.ToolResult{}, fmt.Errorf("%w: highlight is unavailable", domain.ErrActionFailed)
 	}
-}
-
-func (x *executor) do(ctx context.Context, action string, opts ...control.ReqOption) (control.Reply, error) {
-	opts = append(opts, control.Wait(control.Settled), control.Timeout(actionTimeout))
-	return x.client.Do(ctx, action, opts...)
-}
-
-// mapError turns a control error into a tool error (ErrActionFailed,
-// ErrActionUncertain) or an abort error.
-func mapError(ctx context.Context, err error) error {
-	var cerr *control.Error
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case errors.Is(err, control.ErrLocked):
-		return domain.ErrDesktopLocked
-	case errors.Is(err, control.ErrNoTarget):
-		return domain.ErrStaleTarget
-	case errors.Is(err, control.ErrTimeout):
-		return fmt.Errorf("%w: %w", domain.ErrActionUncertain, err)
-	case errors.As(err, &cerr), errors.Is(err, control.ErrNotAllowed), errors.Is(err, control.ErrInvalidArgument):
-		return fmt.Errorf("%w: %w", domain.ErrActionFailed, err)
-	default: // transport, closed client, protocol
-		return fmt.Errorf("%w: %w", domain.ErrSessionLost, err)
+	look, ok := x.looker.last()
+	if !ok || a.Area == nil {
+		return domain.ToolResult{}, fmt.Errorf("%w: call look before highlighting an area", domain.ErrActionFailed)
 	}
-}
-
-// deltaText summarizes the state after a gesture on window id (0: none).
-func deltaText(st control.State, id uint64) string {
-	text := "ok: "
-	if id != 0 {
-		if w, ok := findWindow(st, id); ok {
-			text += "window " + strconv.FormatUint(id, 10) + " on " + cleanText(w.Output, 32)
-			if w.Workspace > 0 {
-				text += " #" + strconv.Itoa(w.Workspace)
-			}
-			if w.Visible {
-				text += ", on screen"
-			} else {
-				text += ", not on screen"
-			}
-			if w.Fullscreen {
-				text += ", fullscreen"
-			}
-			if w.Floating && !w.Hidden {
-				text += ", floating"
-			}
-			text += "; "
-		} else {
-			text += "window " + strconv.FormatUint(id, 10) + " closed; "
-		}
-	}
-	return text + focusText(st)
-}
-
-func focusText(st control.State) string {
-	text := ""
-	if output, n, ok := currentWorkspace(st); ok {
-		text = cleanText(output, 32) + " shows #" + strconv.Itoa(n) + ", "
-	}
-	if f := st.FocusedID(); f != 0 {
-		return text + "focused " + strconv.FormatUint(f, 10)
-	}
-	return text + "no window focused"
-}
-
-// highlight shows a ring around the window or an area of its last image.
-// It reads the desktop only: it does not arm the guard.
-func (x *executor) highlight(ctx context.Context, a domain.Action) (domain.ToolResult, error) {
-	if err := x.guard.check(); err != nil {
-		return domain.ToolResult{}, err
-	}
-	if x.highlighter == nil {
-		return domain.ToolResult{}, fmt.Errorf("%w: highlight is not available", domain.ErrActionFailed)
-	}
-	if x.displayErr != nil {
-		return domain.ToolResult{}, x.displayErr
-	}
-	st, _ := x.guard.current()
-	if _, ok := findWindow(st, a.Window); !ok {
+	out, ok := modelOutput(m, look.output)
+	if !ok || out.LogicalW != look.logicalW || out.LogicalH != look.logicalH {
 		return domain.ToolResult{}, domain.ErrStaleTarget
 	}
-	output, rect, visible := windowRect(st, a.Window)
-	if !visible {
-		return domain.ToolResult{}, fmt.Errorf("%w: window not on screen; focus it first", domain.ErrActionFailed)
+	area := *a.Area
+	r, ok := x.looker.toLogical(area.X, area.Y, area.W, area.H)
+	if !ok {
+		return domain.ToolResult{}, fmt.Errorf("%w: area is outside the screen", domain.ErrActionFailed)
 	}
-	winRect, scale := rect, outputScale(st, output)
-	if a.Area != nil {
-		if x.looker == nil {
-			return domain.ToolResult{}, fmt.Errorf("%w: an area needs look, which is not available", domain.ErrActionFailed)
-		}
-		var err error
-		if rect, err = x.looker.area(a.Window, *a.Area, rect, scale); err != nil {
-			return domain.ToolResult{}, err
-		}
-	}
-	x.logHighlight(a, output, scale, winRect, rect)
-	region, err := onOutput(st, domain.Highlight{Output: output, Rect: rect, Label: a.Label})
-	if err != nil {
-		return domain.ToolResult{}, err
-	}
-	if err := x.highlighter.Show(ctx, region); err != nil {
+	if err := x.highlighter.Show(ctx, domain.Highlight{Output: look.output, OutputW: look.logicalW, OutputH: look.logicalH, Rect: r, Label: a.Label}); err != nil {
 		if ctx.Err() != nil {
 			return domain.ToolResult{}, ctx.Err()
 		}
 		return domain.ToolResult{}, fmt.Errorf("%w: highlight: %w", domain.ErrActionFailed, err)
 	}
-	return domain.ToolResult{Text: "ok: highlighted window " + strconv.FormatUint(a.Window, 10) + " on " + cleanText(output, 32)}, nil
+	return domain.ToolResult{Text: "ok: highlighted area on " + cleanText(look.output, 32)}, nil
 }
-
-// logHighlight logs the mapping of a highlight at debug level.
-func (x *executor) logHighlight(a domain.Action, output string, scale float64, winRect, rect domain.Rect) {
-	ev := x.log.Debug()
-	if ev == nil {
-		return
-	}
-	ev = ev.Uint64("window", a.Window).Str("output", output).Float64("scale", scale).
-		Str("window_rect", rectText(winRect)).Str("rect", rectText(rect))
-	if a.Area != nil {
-		s := x.looker.sizes[a.Window]
-		ev = ev.Str("area", rectText(*a.Area)).Str("frame", sizeText(s.frameW, s.frameH)).
-			Str("image", sizeText(s.imageW, s.imageH))
-	}
-	ev.Msg("desktop highlight")
-}
-
-// onOutput sets h's output size from st, when known, and refuses a
-// rectangle that does not intersect that output.
-func onOutput(st control.State, h domain.Highlight) (domain.Highlight, error) {
-	o, ok := findOutput(st, h.Output)
-	if !ok {
-		return h, nil
-	}
-	h.OutputW, h.OutputH = o.Width, o.Height
-	r := h.Rect
-	if o.Width > 0 && o.Height > 0 && (r.X >= o.Width || r.Y >= o.Height || r.X+r.W <= 0 || r.Y+r.H <= 0) {
-		return h, fmt.Errorf("%w: the area is off the window's output; check it against the last look", domain.ErrActionFailed)
-	}
-	return h, nil
-}
-
-// look captures the window alone. It reads the desktop only.
-func (x *executor) look(ctx context.Context, a domain.Action) (domain.ToolResult, error) {
-	if err := x.guard.check(); err != nil {
-		return domain.ToolResult{}, err
-	}
-	if x.looker == nil {
-		return domain.ToolResult{}, fmt.Errorf("%w: look is not available", domain.ErrActionFailed)
-	}
-	if x.displayErr != nil {
-		return domain.ToolResult{}, x.displayErr
-	}
-	st, _ := x.guard.current()
-	if _, ok := findWindow(st, a.Window); !ok {
-		return domain.ToolResult{}, domain.ErrStaleTarget
-	}
-	res, err := x.looker.look(ctx, a.Window)
-	if err != nil {
-		return res, err
-	}
-	if ev := x.log.Debug(); ev != nil {
-		s := x.looker.sizes[a.Window]
-		output, rect, _ := windowRect(st, a.Window)
-		ev.Uint64("window", a.Window).Str("output", output).Float64("scale", outputScale(st, output)).
-			Str("window_rect", rectText(rect)).Str("frame", sizeText(s.frameW, s.frameH)).
-			Str("image", sizeText(s.imageW, s.imageH)).Int("image_bytes", len(res.Image)).
-			Msg("desktop look")
-	}
-	return res, nil
-}
-
-// rectText formats r as "X,Y WxH" for debug logs.
-func rectText(r domain.Rect) string {
-	return fmt.Sprintf("%d,%d %dx%d", r.X, r.Y, r.W, r.H)
-}
-
-func sizeText(w, h int) string { return fmt.Sprintf("%dx%d", w, h) }

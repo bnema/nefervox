@@ -1,5 +1,3 @@
-//lint:file-ignore U1000 The standard-protocol guard is wired into desktop mode in a follow-up.
-
 package desktop
 
 import (
@@ -25,7 +23,12 @@ type desktopView interface {
 var _ desktopView = (*wlClient)(nil)
 
 // InputStream supplies optional NeferWL input and lifecycle notifications.
-type InputStream = StateStream
+type InputStream interface {
+	Next(context.Context) (control.Event, error)
+	Close() error
+}
+
+const resumeSettle = 500 * time.Millisecond
 
 type watchGuard struct {
 	view      desktopView

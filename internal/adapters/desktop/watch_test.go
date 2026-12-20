@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"bnema.dev/libnefer/control"
+	desktopmocks "bnema.dev/nefervox/internal/mocks/desktop"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -233,4 +236,40 @@ func TestWatchWaitFocus(t *testing.T) {
 			})
 		})
 	}
+}
+
+// feed drives a guard through a generated InputStream mock.
+type feed struct {
+	events chan control.Event
+	errs   chan error
+}
+
+func newFeed() feed { return feed{events: make(chan control.Event), errs: make(chan error)} }
+
+// streamFrom returns a InputStream mock that delivers what f sends and
+// blocks until its context ends otherwise. A zero feed never delivers. It
+// expects exactly one Close.
+func streamFrom(t *testing.T, f feed) *desktopmocks.MockInputStream {
+	t.Helper()
+	src := desktopmocks.NewMockInputStream(t)
+	src.EXPECT().Next(mock.Anything).RunAndReturn(func(ctx context.Context) (control.Event, error) {
+		select {
+		case ev := <-f.events:
+			return ev, nil
+		case err := <-f.errs:
+			return control.Event{}, err
+		case <-ctx.Done():
+			return control.Event{}, ctx.Err()
+		}
+	})
+	src.EXPECT().Close().Return(nil).Once()
+	return src
+}
+
+func stateEvent(kind control.EventKind, rev, focus uint64) control.Event {
+	ev := control.Event{Kind: kind, Rev: rev}
+	if focus != 0 {
+		ev.State.Window = &control.Window{ID: focus}
+	}
+	return ev
 }
