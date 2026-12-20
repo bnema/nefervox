@@ -168,6 +168,9 @@ func (l *outputLooker) look(ctx context.Context, output string) (domain.ToolResu
 	if fw <= 0 || fh <= 0 {
 		return domain.ToolResult{}, fmt.Errorf("%w: empty screen image", domain.ErrActionFailed)
 	}
+	if rotated(fw, fh, int(out.LogicalWidth), int(out.LogicalHeight)) {
+		return domain.ToolResult{}, fmt.Errorf("%w: rotated screens are not supported", domain.ErrActionFailed)
+	}
 	w, h, png, err := l.encodeFrame()
 	if err != nil {
 		return domain.ToolResult{}, fmt.Errorf("%w: encode screen image: %v", domain.ErrActionFailed, err)
@@ -209,4 +212,15 @@ func logicalAxis(start, length, imageSize, logicalSize int) (int, int, bool) {
 	a := int(int64(lo) * scale / div)
 	b := int((int64(end)*scale + div - 1) / div)
 	return a, b - a, b > a
+}
+
+// rotated reports whether a captured buffer is turned a quarter relative to
+// the output's logical size. The capture does not expose the buffer
+// transform, and image coordinates map to logical ones only when both have
+// the same orientation. Square outputs cannot be told apart and pass.
+func rotated(frameW, frameH, logicalW, logicalH int) bool {
+	if logicalW <= 0 || logicalH <= 0 {
+		return false
+	}
+	return (frameW > frameH && logicalW < logicalH) || (frameW < frameH && logicalW > logicalH)
 }

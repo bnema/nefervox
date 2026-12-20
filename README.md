@@ -126,6 +126,10 @@ A Desktop command allows up to 12 model turns, 40 actions and 8 `look` images
 within `agent.timeout`. The highlight ring and summary stay for
 `agent.highlight`; Ctrl+C ends the CLI's highlight wait early.
 
+**Limitations.** `look` refuses rotated screens (90° or 270°): the capture
+does not report the screen transform, so image points could not be mapped to
+the screen.
+
 ### Latency
 
 A control round trip takes about 0.02 ms and a 1280×800 screenshot about 24 ms

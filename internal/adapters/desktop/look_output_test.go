@@ -82,6 +82,7 @@ func TestOutputLookErrors(t *testing.T) {
 		listErr, captureErr, want error
 		missing                   bool
 		message                   string
+		width, height             int
 	}{
 		{name: "unknown", missing: true, want: domain.ErrStaleTarget},
 		{name: "gone during capture", captureErr: capture.ErrGone, want: domain.ErrStaleTarget},
@@ -90,6 +91,7 @@ func TestOutputLookErrors(t *testing.T) {
 		{name: "transport", listErr: errors.New("read failed"), want: domain.ErrActionFailed, message: "read failed"},
 		{name: "canceled", listErr: context.Canceled, want: context.Canceled},
 		{name: "empty", want: domain.ErrActionFailed, message: "empty screen image"},
+		{name: "rotated", width: 50, height: 100, want: domain.ErrActionFailed, message: "rotated screens are not supported"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -100,11 +102,13 @@ func TestOutputLookErrors(t *testing.T) {
 			c := newOutputCaptureDouble(t)
 			var outputs []neferclient.Output
 			if !tt.missing && tt.listErr == nil {
-				outputs = []neferclient.Output{{Name: "DP-1"}}
+				outputs = []neferclient.Output{{Name: "DP-1", LogicalWidth: 100, LogicalHeight: 50}}
 			}
 			c.EXPECT().Outputs(ctx).Return(outputs, tt.listErr).Once()
 			if len(outputs) != 0 {
-				c.EXPECT().Capture(ctx, "DP-1", mock.Anything).Return(tt.captureErr).Once()
+				c.EXPECT().Capture(ctx, "DP-1", mock.Anything).Run(func(_ context.Context, _ string, f *capture.Frame) {
+					f.Resize(tt.width, tt.height, tt.width*4, formatXRGB8888)
+				}).Return(tt.captureErr).Once()
 			}
 			l := newOutputLooker(c)
 			_, err := l.look(ctx, "DP-1")
@@ -115,5 +119,23 @@ func TestOutputLookErrors(t *testing.T) {
 			_, ok := l.last()
 			require.False(t, ok)
 		})
+	}
+}
+
+func TestRotated(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		fw, fh, lw, lh int
+		want           bool
+	}{
+		{"landscape", 3840, 2160, 1920, 1080, false},
+		{"portrait", 1080, 1920, 1080, 1920, false},
+		{"turned to portrait", 1920, 1080, 1080, 1920, true},
+		{"turned to landscape", 1080, 1920, 1920, 1080, true},
+		{"square", 1000, 1000, 1000, 1000, false},
+		{"square frame", 1000, 1000, 1920, 1080, false},
+		{"unknown logical size", 1920, 1080, 0, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) { require.Equal(t, tt.want, rotated(tt.fw, tt.fh, tt.lw, tt.lh)) })
 	}
 }
