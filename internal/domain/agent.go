@@ -74,6 +74,10 @@ type Action struct {
 	Window                    uint64
 	Workspace                 int // -1 means current.
 	Area                      *Rect
+	X, Y                      int // Image pixels for desktop pointer actions.
+	Button                    string
+	Count, DY                 int
+	Keys                      string // Desktop key chord; Key is the editor key.
 }
 
 // ToolSet defines the tools and policy for one agent mode.

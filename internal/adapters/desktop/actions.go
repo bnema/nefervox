@@ -16,6 +16,8 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 	}
 	m := x.client.Snapshot()
 	switch a.Tool {
+	case domain.ToolClick, domain.ToolScroll, domain.ToolTypeText, domain.ToolPressKey:
+		return domain.ToolResult{}, fmt.Errorf("%w: %s not available yet", domain.ErrActionFailed, a.Tool)
 	case domain.ToolLook:
 		return x.look(ctx, m.FocusedOutput())
 	case domain.ToolHighlight:
