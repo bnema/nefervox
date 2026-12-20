@@ -47,12 +47,15 @@ func TestDesktopLaunch(t *testing.T) {
 
 	// The fixture verifies the actual child environment before it can exec foot.
 	// The script's evidence file is independent of the child's null stdout.
-	t.Setenv("TEST_LAUNCH_DISPLAY", display)
-	t.Setenv("TEST_LAUNCH_FOOT", foot)
-	t.Setenv("TEST_LAUNCH_DATA_HOME", dataHome)
-	t.Setenv("TEST_LAUNCH_DATA_DIRS", dataDirs)
+	require.NoError(t, os.WriteFile(filepath.Join(dataHome, "expected"), []byte(fmt.Sprintf("%s\n%s\n%s\n%s\n", display, foot, dataHome, dataDirs)), 0600))
 	const probe = `#!/bin/sh
 set -eu
+{
+ IFS= read -r TEST_LAUNCH_DISPLAY
+ IFS= read -r TEST_LAUNCH_FOOT
+ IFS= read -r TEST_LAUNCH_DATA_HOME
+ IFS= read -r TEST_LAUNCH_DATA_DIRS
+} < expected
 [ "$WAYLAND_DISPLAY" = "$TEST_LAUNCH_DISPLAY" ]
 [ -S "$WAYLAND_DISPLAY" ]
 [ "${DISPLAY+x}" != x ]

@@ -373,7 +373,7 @@ func newAgent(cfg *config.Config, log zerowrap.Logger, res *desktopResources) *c
 				ResultDir: resultDir, ResultDirErr: pathErr, Size: "1024x640",
 				TTL: cfg.Agent.Timeout + 30*time.Second,
 			}},
-			domain.ModeDesktop: res.executors(cfg.Agent, log),
+			domain.ModeDesktop: res.executors(*cfg, log),
 		},
 		Limits:   domain.AgentLimits{Timeout: cfg.Agent.Timeout},
 		Log:      log,

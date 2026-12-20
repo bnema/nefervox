@@ -31,14 +31,15 @@ type appSpawner interface {
 }
 
 type Options struct {
-	Apps        apps.Options // catalog settings; no implicit environment defaults
-	Hands       string       // off, confirm (default), or yolo
-	Display     string       // required: absolute socket path or name in XDG_RUNTIME_DIR
-	NeferWL     NeferWLOptions
-	Capture     outputCapturer // optional; caller owns its lifetime
-	Highlighter ports.Highlighter
-	Linger      time.Duration
-	Log         zerowrap.Logger
+	CredentialEnv string       // configured credential name to exclude from app children
+	Apps          apps.Options // catalog settings; no implicit environment defaults
+	Hands         string       // off, confirm (default), or yolo
+	Display       string       // required: absolute socket path or name in XDG_RUNTIME_DIR
+	NeferWL       NeferWLOptions
+	Capture       outputCapturer // optional; caller owns its lifetime
+	Highlighter   ports.Highlighter
+	Linger        time.Duration
+	Log           zerowrap.Logger
 }
 
 type Executors struct{ Opts Options }
@@ -211,7 +212,7 @@ func (o NeferWLOptions) subscribe(ctx context.Context) (InputStream, error) {
 func newExecutor(c desktopClient, src InputStream, tagged bool, opts Options, vision bool) *executor {
 	log := opts.Log.WithField(zerowrap.FieldComponent, "desktop")
 	x := &executor{client: c, guard: startWatchGuard(c, src, tagged, log), log: log, highlighter: opts.Highlighter, linger: opts.Linger, handMode: opts.Hands}
-	x.spawner, x.display = apps.Spawner{Log: opts.Log}, opts.Display
+	x.spawner, x.display = apps.Spawner{Log: opts.Log, CredentialEnv: opts.CredentialEnv}, opts.Display
 	if vision && opts.Capture != nil {
 		x.looker = newOutputLooker(opts.Capture)
 		if opts.Hands != "off" {

@@ -33,16 +33,17 @@ func newDesktopResources() *desktopResources {
 	}
 }
 
-func (r *desktopResources) executors(cfg config.AgentConfig, log zerowrap.Logger) desktop.Executors {
+func (r *desktopResources) executors(cfg config.Config, log zerowrap.Logger) desktop.Executors {
 	return desktop.Executors{Opts: desktop.Options{
-		NeferWL:     desktop.NeferWLOptions{SessionID: string(cfg.DesktopSession), RuntimeDir: os.Getenv("XDG_RUNTIME_DIR")},
-		Display:     r.display,
-		Hands:       cfg.Hands,
-		Apps:        appOptions(os.Getenv, cfg.LaunchTerminals, log),
-		Highlighter: r.highlighter,
-		Linger:      cfg.Highlight,
-		Capture:     r.capture,
-		Log:         log,
+		CredentialEnv: cfg.OpenAI.APIKeyEnv,
+		NeferWL:       desktop.NeferWLOptions{SessionID: string(cfg.Agent.DesktopSession), RuntimeDir: os.Getenv("XDG_RUNTIME_DIR")},
+		Display:       r.display,
+		Hands:         cfg.Agent.Hands,
+		Apps:          appOptions(os.Getenv, cfg.Agent.LaunchTerminals, log),
+		Highlighter:   r.highlighter,
+		Linger:        cfg.Agent.Highlight,
+		Capture:       r.capture,
+		Log:           log,
 	}}
 }
 
