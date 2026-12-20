@@ -59,12 +59,16 @@ func (x *executor) Granted(a domain.Action) {
 }
 
 func (x *executor) checkHand(output string, keyboard bool) error {
-	if err := x.guard.check(); err != nil {
+	m, err := x.guard.checkedSnapshot()
+	if err != nil {
 		return err
 	}
 	x.authMu.Lock()
 	defer x.authMu.Unlock()
-	target := x.target(x.client.Snapshot())
+	if m.FocusedOutput() == "" {
+		return fmt.Errorf("cannot tell which screen has focus; look again: %w", domain.ErrActionFailed)
+	}
+	target := x.target(m)
 	if target.output == "" || target.output != output {
 		return fmt.Errorf("%w: call look first", domain.ErrActionFailed)
 	}

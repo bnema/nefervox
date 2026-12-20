@@ -118,7 +118,7 @@ func TestFocusedOutput(t *testing.T) {
 	}{
 		{"no outputs", model{}, ""},
 		{"nothing focused", model{Outputs: outputs, Windows: []winInfo{{Outputs: []string{"HDMI-A-1"}}}}, "DP-1"},
-		{"focused but no membership", model{Outputs: outputs, Windows: []winInfo{{Activated: true}}}, "DP-1"},
+		{"focused but no membership", model{Outputs: outputs, Windows: []winInfo{{Activated: true}}}, ""},
 		{"last entered", model{Outputs: outputs, Windows: []winInfo{{Activated: true, Outputs: []string{"DP-1", "HDMI-A-1"}}}}, "HDMI-A-1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) { require.Equal(t, tt.want, tt.m.FocusedOutput()) })

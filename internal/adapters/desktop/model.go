@@ -53,8 +53,11 @@ func (m model) Window(id uint64) (winInfo, bool) {
 }
 
 func (m model) FocusedOutput() string {
-	if w, ok := m.Focused(); ok && len(w.Outputs) != 0 {
-		return w.Outputs[len(w.Outputs)-1]
+	if w, ok := m.Focused(); ok {
+		if len(w.Outputs) != 0 {
+			return w.Outputs[len(w.Outputs)-1]
+		}
+		return ""
 	}
 	if len(m.Outputs) != 0 {
 		return m.Outputs[0].Name

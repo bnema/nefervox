@@ -21,9 +21,13 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 		if x.handMode == "off" {
 			return domain.ToolResult{}, fmt.Errorf("%w: desktop hands are disabled", domain.ErrActionFailed)
 		}
-		return x.handAction(ctx, a, m)
+		return x.handAction(ctx, a)
 	case domain.ToolLook:
-		return x.look(ctx, m.FocusedOutput())
+		res, err := x.look(ctx, m.FocusedOutput())
+		if err == nil {
+			x.guard.recordLook(focusOf(m))
+		}
+		return res, err
 	case domain.ToolHighlight:
 		return x.highlight(ctx, a, m)
 	case domain.ToolFocusWorkspace:
@@ -229,12 +233,12 @@ func (x *executor) highlight(ctx context.Context, a domain.Action, m model) (dom
 	return domain.ToolResult{Text: "ok: highlighted area on " + cleanText(look.output, 32)}, nil
 }
 
-func (x *executor) handAction(ctx context.Context, a domain.Action, m model) (domain.ToolResult, error) {
+func (x *executor) handAction(ctx context.Context, a domain.Action) (domain.ToolResult, error) {
 	if x.hands == nil || x.looker == nil {
 		return domain.ToolResult{}, fmt.Errorf("%w: call look first", domain.ErrActionFailed)
 	}
 	look, ok := x.looker.last()
-	if !ok || look.output != m.FocusedOutput() {
+	if !ok {
 		return domain.ToolResult{}, fmt.Errorf("%w: call look first", domain.ErrActionFailed)
 	}
 	pointer := a.Tool == domain.ToolClick || a.Tool == domain.ToolScroll
@@ -255,7 +259,7 @@ func (x *executor) handAction(ctx context.Context, a domain.Action, m model) (do
 	if err := validate(); err != nil {
 		return domain.ToolResult{}, err
 	}
-	if err := x.guard.begin(true); err != nil {
+	if err := x.guard.beginGesture(true, !pointer, a.Tool == domain.ToolClick); err != nil {
 		return domain.ToolResult{}, err
 	}
 	var err error
@@ -264,7 +268,7 @@ func (x *executor) handAction(ctx context.Context, a domain.Action, m model) (do
 	} else {
 		err = x.hands.keyAction(ctx, a, validate)
 	}
-	x.guard.settleHand()
+	x.guard.settleHand(a.Tool == domain.ToolClick && err == nil)
 	if loss := x.guard.LossErr(); loss != nil {
 		return domain.ToolResult{}, loss
 	}

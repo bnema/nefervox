@@ -42,7 +42,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			ev = ev.Str("err_class", class)
 		}
 		if err != nil && a.Log.Debug().Enabled() {
-			ev = ev.Str("err_text", err.Error())
+			a.Log.Debug().Str("mode", mode.String()).Str("err_text", err.Error()).Msg("agent command error")
 		}
 		ev.Msg("agent command")
 	}()
@@ -250,7 +250,7 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 				if ctxErr := runError(); ctxErr != nil {
 					return abort(ctxErr)
 				}
-				if errors.Is(err, domain.ErrActionFailed) || errors.Is(err, domain.ErrActionUncertain) {
+				if errors.Is(err, domain.ErrActionFailed) || errors.Is(err, domain.ErrActionUncertain) || errors.Is(err, domain.ErrKeyboardTargetUnverified) {
 					return toolError(err)
 				}
 				if err != nil {

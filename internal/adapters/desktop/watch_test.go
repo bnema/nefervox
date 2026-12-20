@@ -92,7 +92,7 @@ func TestWatchFocus(t *testing.T) {
 				if tt.gesture {
 					requireWatchLoss(t, g, nil)
 					if tt.hand {
-						g.settleHand()
+						g.settleHand(false)
 					} else {
 						g.settle(tt.settle)
 					}
@@ -115,7 +115,7 @@ func TestWatchInput(t *testing.T) {
 	plain := control.Event{Kind: control.EventInput}
 	window := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)) }
 	handInFlight := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)) }
-	handSettled := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)); g.settleHand() }
+	handSettled := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)); g.settleHand(false) }
 	paused := func(t *testing.T, g *watchGuard) { window(t, g); g.pause() }
 	resumed := func(t *testing.T, g *watchGuard) { window(t, g); g.pause(); g.resume() }
 	for _, tt := range []struct {
@@ -316,7 +316,7 @@ func TestHandFocusSettleWindow(t *testing.T) {
 				g := startWatchGuard(view, nil, false, zerowrap.Logger{})
 				defer func() { require.NoError(t, g.close()) }()
 				require.NoError(t, g.begin(true))
-				g.settleHand()
+				g.settleHand(false)
 				if tt.windowGesture {
 					require.NoError(t, g.begin(false))
 					g.settle(1)
@@ -476,7 +476,7 @@ func TestHandFocusBounce(t *testing.T) {
 			}
 		}
 		bounce()
-		g.settleHand()
+		g.settleHand(false)
 		time.Sleep(handSettle / 2)
 		bounce()
 		time.Sleep(handSettle / 2)

@@ -23,12 +23,13 @@ const (
 )
 
 var (
-	ErrDesktopUnavailable = errors.New("desktop control is not available")
-	ErrUserTakeover       = errors.New("stopped: you took over")
-	ErrDesktopLocked      = errors.New("stopped: the desktop is locked")
-	ErrStaleTarget        = errors.New("stopped: the target window changed")
-	ErrFocusChanged       = errors.New("stopped: focus changed unexpectedly")
-	ErrDeclined           = errors.New("not confirmed")
+	ErrDesktopUnavailable       = errors.New("desktop control is not available")
+	ErrUserTakeover             = errors.New("stopped: you took over")
+	ErrDesktopLocked            = errors.New("stopped: the desktop is locked")
+	ErrStaleTarget              = errors.New("stopped: the target window changed")
+	ErrKeyboardTargetUnverified = errors.New("focus moved to another window since your last look; look again")
+	ErrFocusChanged             = errors.New("stopped: focus changed unexpectedly")
+	ErrDeclined                 = errors.New("not confirmed")
 )
 
 // maxAreaCoord bounds highlight area coordinates, in image pixels.

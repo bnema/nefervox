@@ -26,6 +26,7 @@ func TestKnownErrorClass(t *testing.T) {
 		{"nil", nil, ""},
 		{"unknown", errors.New(domain.ErrFocusChanged.Error()), ""},
 		{"focus", domain.ErrFocusChanged, "focus_changed"},
+		{"unverified keyboard", domain.ErrKeyboardTargetUnverified, "keyboard_target_unverified"},
 		{"wrapped", fmt.Errorf("private: %w", domain.ErrUserTakeover), "user_takeover"},
 		{"joined", errors.Join(errors.New("private"), fmt.Errorf("wrapped: %w", domain.ErrDeclined)), "declined"},
 		{"specific before generic", errors.Join(domain.ErrActionFailed, domain.ErrStaleTarget), "stale_target"},

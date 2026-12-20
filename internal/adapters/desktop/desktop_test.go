@@ -65,7 +65,11 @@ func executorClient(t *testing.T) (*desktopClientDouble, func(func(*model))) {
 	return c, func(f func(*model)) {
 		mu.Lock()
 		defer mu.Unlock()
+		before := focusedID(m)
 		f(&m)
+		if focusedID(m) != before {
+			m.focusSeq++
+		}
 		close(changed)
 		changed = make(chan struct{})
 	}

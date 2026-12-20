@@ -507,13 +507,17 @@ func TestDesktopPointerFollowMouse(t *testing.T) {
 	wrapper := filepath.Join(t.TempDir(), "neferwl")
 	require.NoError(t, os.WriteFile(wrapper, []byte(`#!/bin/sh
 if [ "$1" = session ] && [ "$2" = new ]; then
+    config_next=no
     for arg do
         if [ "$config_next" = yes ]; then
+            [ -f "$arg" ] || exit 1
             printf 'focus.follow-mouse = on\n' >> "$arg" || exit 1
-            break
+            exec "$NEFERVOX_TEST_NEFERWL" "$@"
         fi
         [ "$arg" != --config ] || config_next=yes
     done
+    echo "missing --config file" >&2
+    exit 1
 fi
 exec "$NEFERVOX_TEST_NEFERWL" "$@"
 `), 0700))
@@ -525,6 +529,15 @@ exec "$NEFERVOX_TEST_NEFERWL" "$@"
 	_, err := d.c.Do(ctx, "move-window-to-workspace 1", control.TargetWindow(d.b), control.Wait(control.Settled))
 	require.NoError(t, err)
 	require.Equal(t, d.a, d.state(t, ctx).FocusedID())
+	// Move without clicking so click-to-focus cannot make this check pass.
+	for _, point := range []struct {
+		x  int
+		id uint64
+	}{{256, d.a}, {768, d.b}, {256, d.a}} {
+		_, err := d.c.PointerMove(ctx, point.x, 320)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return d.state(t, ctx).FocusedID() == point.id }, time.Second, 10*time.Millisecond)
+	}
 	sub, err := unixsock.Subscribe(ctx, d.s.ID, control.WithRuntimeDir(d.s.RuntimeDir))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sub.Close()) })

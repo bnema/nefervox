@@ -44,13 +44,15 @@ type watchGuard struct {
 	closeOnce sync.Once
 	closeErr  error
 
-	mu                            sync.Mutex
-	err                           error
-	closing                       bool
-	focus                         focusState
-	armed, inFlight, hand, paused bool
-	quiet                         time.Time
-	handSettleUntil               time.Time
+	mu                                  sync.Mutex
+	err                                 error
+	closing                             bool
+	focus                               focusState
+	armed, inFlight, hand, paused       bool
+	quiet                               time.Time
+	handSettleUntil                     time.Time
+	keyboard                            bool
+	gestureStart, lookFocus, clickFocus focusState
 	// tagged means the server marks virtual input, so plain input is physical.
 	tagged bool
 }
@@ -154,11 +156,12 @@ func (g *watchGuard) checkFocusLocked(current focusState) {
 	default:
 		switch {
 		case current == g.focus:
-		case g.inFlight && g.hand || time.Now().Before(g.handSettleUntil):
+		case !g.keyboard && (g.inFlight && g.hand || time.Now().Before(g.handSettleUntil)):
 			// Foreign toplevels do not expose hit-test geometry. Follow the
 			// observed focus, including bounces; tagged physical input still trips.
 			g.focus = current
-		case !g.inFlight:
+			g.clickFocus = focusState{}
+		case !g.inFlight || g.keyboard:
 			g.tripLocked(domain.ErrFocusChanged, current.id)
 		}
 	}
@@ -189,13 +192,21 @@ func (g *watchGuard) LossErr() error {
 }
 
 func (g *watchGuard) check() error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.checkFocusLocked(focusOf(g.view.Snapshot()))
-	return g.err
+	_, err := g.checkedSnapshot()
+	return err
 }
 
-func (g *watchGuard) begin(hand bool) error {
+func (g *watchGuard) checkedSnapshot() (model, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	m := g.view.Snapshot()
+	g.checkFocusLocked(focusOf(m))
+	return m, g.err
+}
+
+func (g *watchGuard) begin(hand bool) error { return g.beginGesture(hand, false, false) }
+
+func (g *watchGuard) beginGesture(hand, keyboard, click bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	current := focusOf(g.view.Snapshot())
@@ -206,6 +217,13 @@ func (g *watchGuard) begin(hand bool) error {
 	if g.closing {
 		return context.Canceled
 	}
+	if keyboard && (current.id == 0 || current != g.lookFocus && current != g.clickFocus) {
+		return domain.ErrKeyboardTargetUnverified
+	}
+	if click {
+		g.clickFocus = focusState{}
+	}
+	g.keyboard, g.gestureStart = keyboard, current
 	g.handSettleUntil = time.Time{}
 	g.armed, g.inFlight, g.hand = true, true, hand
 	return nil
@@ -222,12 +240,31 @@ func (g *watchGuard) settle(focus uint64) {
 	g.checkFocusLocked(current)
 }
 
-func (g *watchGuard) settleHand() {
+func (g *watchGuard) settleHand(verifyClick bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	current := focusOf(g.view.Snapshot())
+	g.checkFocusLocked(current)
 	g.inFlight = false
-	g.focus = focusOf(g.view.Snapshot())
+	if g.keyboard {
+		g.keyboard = false
+		return
+	}
+	// A transition first observed after completion cannot be attributed
+	// to our click. It is tolerated, but revokes click verification.
+	if verifyClick && g.err == nil && current.id != 0 && current.seq-g.gestureStart.seq == 1 {
+		g.clickFocus = current
+	}
 	g.handSettleUntil = time.Now().Add(handSettle)
+}
+
+func (g *watchGuard) recordLook(before focusState) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lookFocus, g.clickFocus = focusState{}, focusState{}
+	if before == focusOf(g.view.Snapshot()) {
+		g.lookFocus = before
+	}
 }
 
 func (g *watchGuard) waitFocus(ctx context.Context, id uint64, timeout time.Duration) error {

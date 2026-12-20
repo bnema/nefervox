@@ -102,7 +102,7 @@ func TestHandTargetChanges(t *testing.T) {
 					m.Windows[1].Outputs = []string{"DP-2"}
 				}
 			})
-			x.guard.settleHand()
+			x.guard.settleHand(false)
 			if tt.beforeApproval {
 				x.Granted(a)
 			}
@@ -159,11 +159,79 @@ func TestHandRunRevalidates(t *testing.T) {
 				// A previous hand gesture may move focus during its settle window.
 				require.NoError(t, x.guard.begin(true))
 				update(tt.change)
-				x.guard.settleHand()
+				x.guard.settleHand(false)
 				x.looker.previous.output = tt.look
 				_, err := x.Run(t.Context(), a)
 				require.ErrorIs(t, err, domain.ErrActionFailed)
 				require.ErrorContains(t, err, tt.want)
+			})
+		})
+	}
+}
+
+func TestUnresolvedFocusedOutput(t *testing.T) {
+	for _, tool := range []domain.ToolName{domain.ToolTypeText, domain.ToolClick} {
+		t.Run(string(tool), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, update := executorClient(t)
+				x := newExecutor(c, nil, false, Options{Hands: "yolo"}, false)
+				defer func() { require.NoError(t, x.Close()) }()
+				x.hands = &hands{}
+				x.looker = &outputLooker{previous: lastLook{output: "DP-1", imageW: 100, imageH: 50}}
+				x.guard.recordLook(focusOf(c.Snapshot()))
+				update(func(m *model) { m.Windows[0].Outputs = nil })
+				_, err := x.Run(t.Context(), domain.Action{Tool: tool, Button: "left", Count: 1})
+				require.ErrorIs(t, err, domain.ErrActionFailed)
+				require.ErrorContains(t, err, "cannot tell which screen has focus; look again")
+				require.NoError(t, x.LossErr())
+			})
+		})
+	}
+}
+
+func TestKeyboardTargetPinning(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		click        []uint64
+		late, during uint64
+		want         error
+	}{
+		{name: "after look"},
+		{name: "one click transition", click: []uint64{2}},
+		{name: "steal during click grace", click: []uint64{}, late: 2, want: domain.ErrKeyboardTargetUnverified},
+		{name: "click bounce", click: []uint64{2, 1, 2}, want: domain.ErrKeyboardTargetUnverified},
+		{name: "steal during typing", during: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, update := executorClient(t)
+				x := newExecutor(c, nil, true, Options{Hands: "yolo"}, false)
+				defer func() { require.NoError(t, x.Close()) }()
+				x.guard.recordLook(focusOf(c.Snapshot()))
+				set := func(id uint64) {
+					update(func(m *model) {
+						for i := range m.Windows {
+							m.Windows[i].Activated = m.Windows[i].ID == id
+						}
+					})
+				}
+				if tt.click != nil {
+					require.NoError(t, x.guard.beginGesture(true, false, true))
+					for _, id := range tt.click {
+						set(id)
+					}
+					x.guard.settleHand(true)
+				}
+				if tt.late != 0 {
+					set(tt.late)
+				}
+				err := x.guard.beginGesture(true, true, false)
+				require.ErrorIs(t, err, tt.want)
+				require.NoError(t, x.LossErr())
+				if tt.during != 0 {
+					set(tt.during)
+					requireWatchLoss(t, x.guard, domain.ErrFocusChanged)
+				}
 			})
 		})
 	}

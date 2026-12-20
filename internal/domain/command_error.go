@@ -24,6 +24,7 @@ func KnownErrorClass(err error) string {
 		{ErrUserTakeover, "user_takeover"},
 		{ErrDesktopLocked, "desktop_locked"},
 		{ErrFocusChanged, "focus_changed"},
+		{ErrKeyboardTargetUnverified, "keyboard_target_unverified"},
 		{ErrStaleTarget, "stale_target"},
 		{ErrDeclined, "declined"},
 		{ErrSessionLost, "session_lost"},

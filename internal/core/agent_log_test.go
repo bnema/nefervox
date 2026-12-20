@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -73,11 +74,22 @@ func TestAgentDebugLogsErrorText(t *testing.T) {
 			require.ErrorIs(t, err, domain.ErrCapabilityMissing)
 			require.Contains(t, logs.String(), `"err":"*errors.errorString"`)
 			require.Contains(t, logs.String(), `"err_class":"capability_missing"`)
-			if level == "debug" {
-				require.Contains(t, logs.String(), `"err_text":"`+domain.ErrCapabilityMissing.Error()+`"`)
-			} else {
-				require.NotContains(t, logs.String(), "err_text")
+			var sawDebugText, sawInfo bool
+			for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+				var event map[string]any
+				require.NoError(t, json.Unmarshal([]byte(line), &event))
+				if event["level"] == "info" {
+					sawInfo = true
+					require.NotContains(t, event, "err_text")
+				}
+				if text, ok := event["err_text"]; ok {
+					require.Equal(t, "debug", event["level"])
+					require.Equal(t, domain.ErrCapabilityMissing.Error(), text)
+					sawDebugText = true
+				}
 			}
+			require.True(t, sawInfo)
+			require.Equal(t, level == "debug", sawDebugText)
 		})
 	}
 }
