@@ -651,7 +651,12 @@ func TestAgentExecutorWithholdsVision(t *testing.T) {
 			f.ws.EXPECT().Lost().Return(nil).Once()
 			f.ws.EXPECT().Vision().Return(false).Once()
 			f.ws.EXPECT().Brief().Return("brief").Once()
-			f.planner.EXPECT().Begin(planMatches("request", "brief", false, f.set)).Return(f.conv).Once()
+			f.planner.EXPECT().Begin(planMatches("request", "brief", false, f.set)).RunAndReturn(func(req domain.PlanRequest) ports.PlanConversation {
+				prompt := req.Tools.System(req.Vision)
+				require.Contains(t, prompt, "Batch actions you can already decide in one reply.")
+				require.Contains(t, prompt, "Call finish exactly once with a report")
+				return f.conv
+			}).Once()
 			// No Authorize or Run expectation for the call: the mocks fail if it runs.
 			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
 				require.Equal(t, domain.ToolResult{CallID: "call", Text: domain.ErrBadToolCall.Error(), IsError: true}, act(call))

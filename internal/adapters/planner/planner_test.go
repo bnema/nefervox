@@ -159,3 +159,22 @@ func TestBeginCachesSpecsByToolSetAndVision(t *testing.T) {
 	first := p.Begin(domain.PlanRequest{Tools: domain.EditorTools()}).(*conversation)
 	require.NotSame(t, &first.tools[0], &other.tools[0])
 }
+
+func TestDesktopPromptSentToModel(t *testing.T) {
+	chat := aimocks.NewMockChat(t)
+	p := Planner{Chat: chat, Model: "model"}
+	tools := domain.DesktopTools()
+	conv := p.Begin(domain.PlanRequest{Text: "compare options", Vision: true, Tools: tools})
+	ctx := t.Context()
+	chat.EXPECT().Stream(ctx, mock.Anything).RunAndReturn(func(_ context.Context, req ai.ChatRequest) (<-chan ai.Event, error) {
+		require.Equal(t, tools.System(true), req.System)
+		require.Contains(t, req.System, "Keep going on your own until the goal is reached or you are truly blocked;")
+		require.Contains(t, req.System, "Call finish exactly once with a report")
+		return eventStream(ai.Done{}), nil
+	}).Once()
+	_, err := conv.Turn(ctx, func(domain.ToolCall) domain.ToolResult {
+		t.Fatal("unexpected tool call")
+		return domain.ToolResult{}
+	})
+	require.NoError(t, err)
+}

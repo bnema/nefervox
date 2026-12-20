@@ -274,6 +274,18 @@ func TestDesktopSystemPrompt(t *testing.T) {
 			prompt := tt.tools.System(tt.vision)
 			require.Contains(t, prompt, untrusted)
 			require.Contains(t, prompt, closing)
+			for _, sentence := range []string{
+				"Work toward the user's goal, not only the literal words: if they ask to find, compare or research something, open several relevant results, read them (use zoom to read small text), compare, and report concrete findings with names, figures and why one fits best.",
+				"Keep going on your own until the goal is reached or you are truly blocked; do not stop after the first step and do not ask the user to continue.",
+				"Batch actions you can already decide in one reply.",
+				"Before sending a message, posting, buying, paying, deleting or sharing personal data, call ask_user with a precise question and wait for the answer; if the answer is no, do not do it and choose another way or finish.",
+				"Call finish exactly once with a report in the user's language: start with the answer, then the key details as short lines; and a short title (max 60 characters) naming what you did.",
+			} {
+				require.Contains(t, prompt, sentence)
+			}
+			require.NotContains(t, prompt, "Plan from that list")
+			require.NotContains(t, prompt, "one-sentence summary")
+			require.NotContains(t, prompt, "If the request needs something these tools cannot do")
 			check := func(want bool, sentence string) {
 				if want {
 					require.Contains(t, prompt, sentence)
@@ -283,6 +295,7 @@ func TestDesktopSystemPrompt(t *testing.T) {
 			}
 			check(tt.vision, look)
 			check(tt.hands, hands)
+			check(tt.hands, "After a click that changes focus, look again before typing.")
 			check(tt.confirmed, confirm)
 			// The prompt mentions a hand tool only when it is offered.
 			offered := false
