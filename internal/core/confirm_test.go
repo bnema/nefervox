@@ -44,7 +44,7 @@ func TestSessionConfirm(t *testing.T) {
 					close(entered)
 					<-prompt
 					start := time.Now()
-					confirmed, confirmErr = f.s.Confirm(ctx, message)
+					confirmed, confirmErr = f.s.Confirm(ctx, domain.ConfirmRequest{Prompt: message})
 					elapsed = time.Since(start)
 					return domain.CommandResult{}, confirmErr
 				}).Once()
@@ -81,7 +81,7 @@ func TestSessionConfirm(t *testing.T) {
 					}
 					require.Equal(t, domain.View{Phase: domain.PhaseWorking, Message: message}, f.views[len(f.views)-2])
 				}
-				ok, err := f.s.Confirm(t.Context(), "after Submit")
+				ok, err := f.s.Confirm(t.Context(), domain.ConfirmRequest{Prompt: "after Submit"})
 				require.NoError(t, err)
 				require.False(t, ok)
 			})
@@ -93,13 +93,13 @@ func TestDictationDoesNotSubmitOrConfirm(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
 		f.s.Command = portsmocks.NewMockCommandSink(t) // No calls expected.
-		ok, err := f.s.Confirm(t.Context(), "before Submit")
+		ok, err := f.s.Confirm(t.Context(), domain.ConfirmRequest{Prompt: "before Submit"})
 		require.NoError(t, err)
 		require.False(t, ok)
 		f.rec.EXPECT().Stop().Return(f.audio(), nil).Once()
 		f.stt.EXPECT().Transcribe(mock.Anything, mock.Anything, "").Return("note", nil).Once()
 		f.sink.EXPECT().Insert(mock.Anything, "note").RunAndReturn(func(ctx context.Context, _ string) error {
-			ok, err := f.s.Confirm(ctx, "during dictation")
+			ok, err := f.s.Confirm(ctx, domain.ConfirmRequest{Prompt: "during dictation"})
 			require.NoError(t, err)
 			require.False(t, ok)
 			return nil

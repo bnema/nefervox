@@ -100,12 +100,12 @@ func TestTTYConfirmerDeclinesWithoutTerminal(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	c := ttyConfirmer{open: func() (*os.File, error) { return r, nil }, isTerminal: term.IsTerminal}
-	ok, err := c.Confirm(t.Context(), "Close firefox?")
+	ok, err := c.Confirm(t.Context(), domain.ConfirmRequest{Prompt: "Close firefox?"})
 	require.NoError(t, err)
 	require.False(t, ok)
 
 	c.open = func() (*os.File, error) { return nil, os.ErrNotExist } // no controlling terminal
-	ok, err = c.Confirm(t.Context(), "Close firefox?")
+	ok, err = c.Confirm(t.Context(), domain.ConfirmRequest{Prompt: "Close firefox?"})
 	require.NoError(t, err)
 	require.False(t, ok)
 }
@@ -157,7 +157,7 @@ func TestTTYConfirmerAnswers(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				ok, err := c.Confirm(t.Context(), "Close firefox?")
+				ok, err := c.Confirm(t.Context(), domain.ConfirmRequest{Prompt: "Close firefox?"})
 				done <- result{ok, err}
 			}()
 			prompt, err := bufio.NewReader(user).Peek(len("Close firefox? [y/N] "))
@@ -183,7 +183,7 @@ func TestTTYConfirmerCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.Confirm(ctx, "Close firefox?")
+		_, err := c.Confirm(ctx, domain.ConfirmRequest{Prompt: "Close firefox?"})
 		done <- err
 	}()
 	_, err := bufio.NewReader(user).ReadString(' ')

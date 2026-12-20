@@ -32,6 +32,8 @@ packages:
       Executor:
       LaunchExecutor:
       Confirmer:
+      SessionStore:
+      SessionLog:
       Highlighter:
   bnema.dev/nefervox/internal/adapters/desktop:
     config:

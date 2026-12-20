@@ -96,6 +96,9 @@ func (o *Overlay) Drain() <-chan struct{} {
 	return o.done
 }
 
+// Reporting is false until the overlay supports persistent reports.
+func (o *Overlay) Reporting() bool { return false }
+
 // Close hides the overlay and waits for it to go away. A broken overlay
 // never fails the dictation: its error is kept for Err.
 func (o *Overlay) Close() error {

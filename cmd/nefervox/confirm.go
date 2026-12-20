@@ -47,7 +47,7 @@ func newTTYConfirmer() ttyConfirmer {
 
 // Confirm accepts y or yes; anything else, end of input or no terminal
 // declines.
-func (c ttyConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) {
+func (c ttyConfirmer) Confirm(ctx context.Context, req domain.ConfirmRequest) (bool, error) {
 	tty, err := c.open()
 	if err != nil {
 		return false, nil
@@ -58,7 +58,7 @@ func (c ttyConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) 
 		_ = tty.Close()
 		return false, nil
 	}
-	if _, err := fmt.Fprintf(tty, "%s [y/N] ", prompt); err != nil {
+	if _, err := fmt.Fprintf(tty, "%s [y/N] ", req.Prompt); err != nil {
 		_ = tty.Close()
 		return false, nil
 	}

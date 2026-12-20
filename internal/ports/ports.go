@@ -76,6 +76,8 @@ type Overlay interface {
 	// Drain begins shutdown after all queued views and visible messages expire.
 	// The returned channel closes when drained or when the overlay exits.
 	Drain() <-chan struct{}
+	// Reporting reports whether a command report is visible.
+	Reporting() bool
 	// Close hides the overlay and frees it.
 	Close() error
 }
@@ -175,7 +177,25 @@ type Executor interface {
 
 // Confirmer asks the user to approve an action.
 type Confirmer interface {
-	Confirm(ctx context.Context, prompt string) (bool, error)
+	Confirm(ctx context.Context, req domain.ConfirmRequest) (bool, error)
+}
+
+// SessionStore opens and manages saved command sessions.
+type SessionStore interface {
+	// Open resumes the latest session for the same mode within gap and returns
+	// its prior events, or opens a new session with no prior events.
+	Open(now time.Time, mode domain.CommandMode, gap time.Duration) (SessionLog, []domain.SessionEvent, error)
+	Recent(limit int) ([]domain.SessionInfo, error)
+	Read(id string, maxRunes int) (string, error)
+	Remove(id string) error
+	Prune(now time.Time, retention time.Duration) (int, error)
+}
+
+// SessionLog appends events to one saved command session.
+type SessionLog interface {
+	ID() string
+	Append(domain.SessionEvent) error
+	Close() error
 }
 
 // Highlighter shows and clears a desktop highlight.

@@ -200,6 +200,12 @@ type Observation struct {
 	Windows       int
 }
 
+// ConfirmRequest carries the prompt for a user confirmation.
+type ConfirmRequest struct {
+	Prompt   string
+	Question bool
+}
+
 type CommandResult struct {
 	Summary, Artifact, Title string
 	Report                   bool

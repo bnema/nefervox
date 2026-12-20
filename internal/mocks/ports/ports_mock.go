@@ -1090,6 +1090,50 @@ func (_c *MockOverlay_Drain_Call) RunAndReturn(run func() <-chan struct{}) *Mock
 	return _c
 }
 
+// Reporting provides a mock function for the type MockOverlay
+func (_mock *MockOverlay) Reporting() bool {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Reporting")
+	}
+
+	var r0 bool
+	if returnFunc, ok := ret.Get(0).(func() bool); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	return r0
+}
+
+// MockOverlay_Reporting_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Reporting'
+type MockOverlay_Reporting_Call struct {
+	*mock.Call
+}
+
+// Reporting is a helper method to define mock.On call
+func (_e *MockOverlay_Expecter) Reporting() *MockOverlay_Reporting_Call {
+	return &MockOverlay_Reporting_Call{Call: _e.mock.On("Reporting")}
+}
+
+func (_c *MockOverlay_Reporting_Call) Run(run func()) *MockOverlay_Reporting_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockOverlay_Reporting_Call) Return(b bool) *MockOverlay_Reporting_Call {
+	_c.Call.Return(b)
+	return _c
+}
+
+func (_c *MockOverlay_Reporting_Call) RunAndReturn(run func() bool) *MockOverlay_Reporting_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Show provides a mock function for the type MockOverlay
 func (_mock *MockOverlay) Show(v domain.View) {
 	_mock.Called(v)
@@ -2967,8 +3011,8 @@ func (_m *MockConfirmer) EXPECT() *MockConfirmer_Expecter {
 }
 
 // Confirm provides a mock function for the type MockConfirmer
-func (_mock *MockConfirmer) Confirm(ctx context.Context, prompt string) (bool, error) {
-	ret := _mock.Called(ctx, prompt)
+func (_mock *MockConfirmer) Confirm(ctx context.Context, req domain.ConfirmRequest) (bool, error) {
+	ret := _mock.Called(ctx, req)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Confirm")
@@ -2976,16 +3020,16 @@ func (_mock *MockConfirmer) Confirm(ctx context.Context, prompt string) (bool, e
 
 	var r0 bool
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) (bool, error)); ok {
-		return returnFunc(ctx, prompt)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.ConfirmRequest) (bool, error)); ok {
+		return returnFunc(ctx, req)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) bool); ok {
-		r0 = returnFunc(ctx, prompt)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.ConfirmRequest) bool); ok {
+		r0 = returnFunc(ctx, req)
 	} else {
 		r0 = ret.Get(0).(bool)
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
-		r1 = returnFunc(ctx, prompt)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, domain.ConfirmRequest) error); ok {
+		r1 = returnFunc(ctx, req)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -2999,20 +3043,20 @@ type MockConfirmer_Confirm_Call struct {
 
 // Confirm is a helper method to define mock.On call
 //   - ctx context.Context
-//   - prompt string
-func (_e *MockConfirmer_Expecter) Confirm(ctx any, prompt any) *MockConfirmer_Confirm_Call {
-	return &MockConfirmer_Confirm_Call{Call: _e.mock.On("Confirm", ctx, prompt)}
+//   - req domain.ConfirmRequest
+func (_e *MockConfirmer_Expecter) Confirm(ctx any, req any) *MockConfirmer_Confirm_Call {
+	return &MockConfirmer_Confirm_Call{Call: _e.mock.On("Confirm", ctx, req)}
 }
 
-func (_c *MockConfirmer_Confirm_Call) Run(run func(ctx context.Context, prompt string)) *MockConfirmer_Confirm_Call {
+func (_c *MockConfirmer_Confirm_Call) Run(run func(ctx context.Context, req domain.ConfirmRequest)) *MockConfirmer_Confirm_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 string
+		var arg1 domain.ConfirmRequest
 		if args[1] != nil {
-			arg1 = args[1].(string)
+			arg1 = args[1].(domain.ConfirmRequest)
 		}
 		run(
 			arg0,
@@ -3027,7 +3071,545 @@ func (_c *MockConfirmer_Confirm_Call) Return(b bool, err error) *MockConfirmer_C
 	return _c
 }
 
-func (_c *MockConfirmer_Confirm_Call) RunAndReturn(run func(ctx context.Context, prompt string) (bool, error)) *MockConfirmer_Confirm_Call {
+func (_c *MockConfirmer_Confirm_Call) RunAndReturn(run func(ctx context.Context, req domain.ConfirmRequest) (bool, error)) *MockConfirmer_Confirm_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// NewMockSessionStore creates a new instance of MockSessionStore. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
+// The first argument is typically a *testing.T value.
+func NewMockSessionStore(t interface {
+	mock.TestingT
+	Cleanup(func())
+}) *MockSessionStore {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
+	mock := &MockSessionStore{}
+	mock.Mock.Test(t)
+
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
+
+	return mock
+}
+
+// MockSessionStore is an autogenerated mock type for the SessionStore type
+type MockSessionStore struct {
+	mock.Mock
+}
+
+type MockSessionStore_Expecter struct {
+	mock *mock.Mock
+}
+
+func (_m *MockSessionStore) EXPECT() *MockSessionStore_Expecter {
+	return &MockSessionStore_Expecter{mock: &_m.Mock}
+}
+
+// Open provides a mock function for the type MockSessionStore
+func (_mock *MockSessionStore) Open(now time.Time, mode domain.CommandMode, gap time.Duration) (ports.SessionLog, []domain.SessionEvent, error) {
+	ret := _mock.Called(now, mode, gap)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Open")
+	}
+
+	var r0 ports.SessionLog
+	var r1 []domain.SessionEvent
+	var r2 error
+	if returnFunc, ok := ret.Get(0).(func(time.Time, domain.CommandMode, time.Duration) (ports.SessionLog, []domain.SessionEvent, error)); ok {
+		return returnFunc(now, mode, gap)
+	}
+	if returnFunc, ok := ret.Get(0).(func(time.Time, domain.CommandMode, time.Duration) ports.SessionLog); ok {
+		r0 = returnFunc(now, mode, gap)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(ports.SessionLog)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(time.Time, domain.CommandMode, time.Duration) []domain.SessionEvent); ok {
+		r1 = returnFunc(now, mode, gap)
+	} else {
+		if ret.Get(1) != nil {
+			r1 = ret.Get(1).([]domain.SessionEvent)
+		}
+	}
+	if returnFunc, ok := ret.Get(2).(func(time.Time, domain.CommandMode, time.Duration) error); ok {
+		r2 = returnFunc(now, mode, gap)
+	} else {
+		r2 = ret.Error(2)
+	}
+	return r0, r1, r2
+}
+
+// MockSessionStore_Open_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Open'
+type MockSessionStore_Open_Call struct {
+	*mock.Call
+}
+
+// Open is a helper method to define mock.On call
+//   - now time.Time
+//   - mode domain.CommandMode
+//   - gap time.Duration
+func (_e *MockSessionStore_Expecter) Open(now any, mode any, gap any) *MockSessionStore_Open_Call {
+	return &MockSessionStore_Open_Call{Call: _e.mock.On("Open", now, mode, gap)}
+}
+
+func (_c *MockSessionStore_Open_Call) Run(run func(now time.Time, mode domain.CommandMode, gap time.Duration)) *MockSessionStore_Open_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 time.Time
+		if args[0] != nil {
+			arg0 = args[0].(time.Time)
+		}
+		var arg1 domain.CommandMode
+		if args[1] != nil {
+			arg1 = args[1].(domain.CommandMode)
+		}
+		var arg2 time.Duration
+		if args[2] != nil {
+			arg2 = args[2].(time.Duration)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockSessionStore_Open_Call) Return(sessionLog ports.SessionLog, sessionEvents []domain.SessionEvent, err error) *MockSessionStore_Open_Call {
+	_c.Call.Return(sessionLog, sessionEvents, err)
+	return _c
+}
+
+func (_c *MockSessionStore_Open_Call) RunAndReturn(run func(now time.Time, mode domain.CommandMode, gap time.Duration) (ports.SessionLog, []domain.SessionEvent, error)) *MockSessionStore_Open_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// Prune provides a mock function for the type MockSessionStore
+func (_mock *MockSessionStore) Prune(now time.Time, retention time.Duration) (int, error) {
+	ret := _mock.Called(now, retention)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Prune")
+	}
+
+	var r0 int
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(time.Time, time.Duration) (int, error)); ok {
+		return returnFunc(now, retention)
+	}
+	if returnFunc, ok := ret.Get(0).(func(time.Time, time.Duration) int); ok {
+		r0 = returnFunc(now, retention)
+	} else {
+		r0 = ret.Get(0).(int)
+	}
+	if returnFunc, ok := ret.Get(1).(func(time.Time, time.Duration) error); ok {
+		r1 = returnFunc(now, retention)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockSessionStore_Prune_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Prune'
+type MockSessionStore_Prune_Call struct {
+	*mock.Call
+}
+
+// Prune is a helper method to define mock.On call
+//   - now time.Time
+//   - retention time.Duration
+func (_e *MockSessionStore_Expecter) Prune(now any, retention any) *MockSessionStore_Prune_Call {
+	return &MockSessionStore_Prune_Call{Call: _e.mock.On("Prune", now, retention)}
+}
+
+func (_c *MockSessionStore_Prune_Call) Run(run func(now time.Time, retention time.Duration)) *MockSessionStore_Prune_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 time.Time
+		if args[0] != nil {
+			arg0 = args[0].(time.Time)
+		}
+		var arg1 time.Duration
+		if args[1] != nil {
+			arg1 = args[1].(time.Duration)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockSessionStore_Prune_Call) Return(n int, err error) *MockSessionStore_Prune_Call {
+	_c.Call.Return(n, err)
+	return _c
+}
+
+func (_c *MockSessionStore_Prune_Call) RunAndReturn(run func(now time.Time, retention time.Duration) (int, error)) *MockSessionStore_Prune_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// Read provides a mock function for the type MockSessionStore
+func (_mock *MockSessionStore) Read(id string, maxRunes int) (string, error) {
+	ret := _mock.Called(id, maxRunes)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Read")
+	}
+
+	var r0 string
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(string, int) (string, error)); ok {
+		return returnFunc(id, maxRunes)
+	}
+	if returnFunc, ok := ret.Get(0).(func(string, int) string); ok {
+		r0 = returnFunc(id, maxRunes)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+	if returnFunc, ok := ret.Get(1).(func(string, int) error); ok {
+		r1 = returnFunc(id, maxRunes)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockSessionStore_Read_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Read'
+type MockSessionStore_Read_Call struct {
+	*mock.Call
+}
+
+// Read is a helper method to define mock.On call
+//   - id string
+//   - maxRunes int
+func (_e *MockSessionStore_Expecter) Read(id any, maxRunes any) *MockSessionStore_Read_Call {
+	return &MockSessionStore_Read_Call{Call: _e.mock.On("Read", id, maxRunes)}
+}
+
+func (_c *MockSessionStore_Read_Call) Run(run func(id string, maxRunes int)) *MockSessionStore_Read_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 int
+		if args[1] != nil {
+			arg1 = args[1].(int)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockSessionStore_Read_Call) Return(s string, err error) *MockSessionStore_Read_Call {
+	_c.Call.Return(s, err)
+	return _c
+}
+
+func (_c *MockSessionStore_Read_Call) RunAndReturn(run func(id string, maxRunes int) (string, error)) *MockSessionStore_Read_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// Recent provides a mock function for the type MockSessionStore
+func (_mock *MockSessionStore) Recent(limit int) ([]domain.SessionInfo, error) {
+	ret := _mock.Called(limit)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Recent")
+	}
+
+	var r0 []domain.SessionInfo
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(int) ([]domain.SessionInfo, error)); ok {
+		return returnFunc(limit)
+	}
+	if returnFunc, ok := ret.Get(0).(func(int) []domain.SessionInfo); ok {
+		r0 = returnFunc(limit)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]domain.SessionInfo)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(int) error); ok {
+		r1 = returnFunc(limit)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockSessionStore_Recent_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Recent'
+type MockSessionStore_Recent_Call struct {
+	*mock.Call
+}
+
+// Recent is a helper method to define mock.On call
+//   - limit int
+func (_e *MockSessionStore_Expecter) Recent(limit any) *MockSessionStore_Recent_Call {
+	return &MockSessionStore_Recent_Call{Call: _e.mock.On("Recent", limit)}
+}
+
+func (_c *MockSessionStore_Recent_Call) Run(run func(limit int)) *MockSessionStore_Recent_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int
+		if args[0] != nil {
+			arg0 = args[0].(int)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockSessionStore_Recent_Call) Return(sessionInfos []domain.SessionInfo, err error) *MockSessionStore_Recent_Call {
+	_c.Call.Return(sessionInfos, err)
+	return _c
+}
+
+func (_c *MockSessionStore_Recent_Call) RunAndReturn(run func(limit int) ([]domain.SessionInfo, error)) *MockSessionStore_Recent_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// Remove provides a mock function for the type MockSessionStore
+func (_mock *MockSessionStore) Remove(id string) error {
+	ret := _mock.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Remove")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(string) error); ok {
+		r0 = returnFunc(id)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockSessionStore_Remove_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Remove'
+type MockSessionStore_Remove_Call struct {
+	*mock.Call
+}
+
+// Remove is a helper method to define mock.On call
+//   - id string
+func (_e *MockSessionStore_Expecter) Remove(id any) *MockSessionStore_Remove_Call {
+	return &MockSessionStore_Remove_Call{Call: _e.mock.On("Remove", id)}
+}
+
+func (_c *MockSessionStore_Remove_Call) Run(run func(id string)) *MockSessionStore_Remove_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockSessionStore_Remove_Call) Return(err error) *MockSessionStore_Remove_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockSessionStore_Remove_Call) RunAndReturn(run func(id string) error) *MockSessionStore_Remove_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// NewMockSessionLog creates a new instance of MockSessionLog. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
+// The first argument is typically a *testing.T value.
+func NewMockSessionLog(t interface {
+	mock.TestingT
+	Cleanup(func())
+}) *MockSessionLog {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
+	mock := &MockSessionLog{}
+	mock.Mock.Test(t)
+
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
+
+	return mock
+}
+
+// MockSessionLog is an autogenerated mock type for the SessionLog type
+type MockSessionLog struct {
+	mock.Mock
+}
+
+type MockSessionLog_Expecter struct {
+	mock *mock.Mock
+}
+
+func (_m *MockSessionLog) EXPECT() *MockSessionLog_Expecter {
+	return &MockSessionLog_Expecter{mock: &_m.Mock}
+}
+
+// Append provides a mock function for the type MockSessionLog
+func (_mock *MockSessionLog) Append(sessionEvent domain.SessionEvent) error {
+	ret := _mock.Called(sessionEvent)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Append")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(domain.SessionEvent) error); ok {
+		r0 = returnFunc(sessionEvent)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockSessionLog_Append_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Append'
+type MockSessionLog_Append_Call struct {
+	*mock.Call
+}
+
+// Append is a helper method to define mock.On call
+//   - sessionEvent domain.SessionEvent
+func (_e *MockSessionLog_Expecter) Append(sessionEvent any) *MockSessionLog_Append_Call {
+	return &MockSessionLog_Append_Call{Call: _e.mock.On("Append", sessionEvent)}
+}
+
+func (_c *MockSessionLog_Append_Call) Run(run func(sessionEvent domain.SessionEvent)) *MockSessionLog_Append_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 domain.SessionEvent
+		if args[0] != nil {
+			arg0 = args[0].(domain.SessionEvent)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockSessionLog_Append_Call) Return(err error) *MockSessionLog_Append_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockSessionLog_Append_Call) RunAndReturn(run func(sessionEvent domain.SessionEvent) error) *MockSessionLog_Append_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// Close provides a mock function for the type MockSessionLog
+func (_mock *MockSessionLog) Close() error {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Close")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func() error); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockSessionLog_Close_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Close'
+type MockSessionLog_Close_Call struct {
+	*mock.Call
+}
+
+// Close is a helper method to define mock.On call
+func (_e *MockSessionLog_Expecter) Close() *MockSessionLog_Close_Call {
+	return &MockSessionLog_Close_Call{Call: _e.mock.On("Close")}
+}
+
+func (_c *MockSessionLog_Close_Call) Run(run func()) *MockSessionLog_Close_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockSessionLog_Close_Call) Return(err error) *MockSessionLog_Close_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockSessionLog_Close_Call) RunAndReturn(run func() error) *MockSessionLog_Close_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ID provides a mock function for the type MockSessionLog
+func (_mock *MockSessionLog) ID() string {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for ID")
+	}
+
+	var r0 string
+	if returnFunc, ok := ret.Get(0).(func() string); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+	return r0
+}
+
+// MockSessionLog_ID_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ID'
+type MockSessionLog_ID_Call struct {
+	*mock.Call
+}
+
+// ID is a helper method to define mock.On call
+func (_e *MockSessionLog_Expecter) ID() *MockSessionLog_ID_Call {
+	return &MockSessionLog_ID_Call{Call: _e.mock.On("ID")}
+}
+
+func (_c *MockSessionLog_ID_Call) Run(run func()) *MockSessionLog_ID_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MockSessionLog_ID_Call) Return(s string) *MockSessionLog_ID_Call {
+	_c.Call.Return(s)
+	return _c
+}
+
+func (_c *MockSessionLog_ID_Call) RunAndReturn(run func() string) *MockSessionLog_ID_Call {
 	_c.Call.Return(run)
 	return _c
 }

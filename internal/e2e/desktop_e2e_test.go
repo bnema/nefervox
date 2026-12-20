@@ -479,7 +479,7 @@ func TestDesktopAgentConfirm(t *testing.T) {
 	ex := d.executors(t)
 	chat := aimocks.NewMockChat(t)
 	confirm := portsmocks.NewMockConfirmer(t)
-	confirm.EXPECT().Confirm(mock.Anything, "Close foot?").Return(true, nil).Once()
+	confirm.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Close foot?"}).Return(true, nil).Once()
 	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
 		for _, msg := range r.Messages {
 			for _, part := range msg.Parts {
@@ -552,7 +552,7 @@ exec "$NEFERVOX_TEST_NEFERWL" "$@"
 	ex.Opts.Hands = "confirm"
 	chat := aimocks.NewMockChat(t)
 	confirm := portsmocks.NewMockConfirmer(t)
-	confirm.EXPECT().Confirm(mock.Anything, fmt.Sprintf(`Let the agent click and type on screen %s (focused: "foot")?`, initial.State.Output)).Return(true, nil).Once()
+	confirm.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: fmt.Sprintf(`Let the agent click and type on screen %s (focused: "foot")?`, initial.State.Output)}).Return(true, nil).Once()
 	first := chat.EXPECT().Stream(mock.Anything, mock.Anything).Return(stream(
 		call("look", "look", `{}`),
 		call("left", "click", `{"x":256,"y":320}`),
@@ -654,7 +654,7 @@ func TestDesktopAgentHands(t *testing.T) {
 	chat := aimocks.NewMockChat(t)
 	confirm := portsmocks.NewMockConfirmer(t)
 	prompt := fmt.Sprintf(`Let the agent click and type on screen %s (focused: "foot")?`, d.state(t, ctx).Output)
-	confirm.EXPECT().Confirm(mock.Anything, prompt).Return(true, nil).Once()
+	confirm.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: prompt}).Return(true, nil).Once()
 	chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
 		for _, msg := range r.Messages {
 			for _, part := range msg.Parts {
@@ -695,7 +695,7 @@ func TestDesktopAgentSteps(t *testing.T) {
 	title := watchTitle(t, ctx, d.display, "nvx-steps")
 	chat := aimocks.NewMockChat(t)
 	confirm := portsmocks.NewMockConfirmer(t)
-	confirm.EXPECT().Confirm(mock.Anything, fmt.Sprintf(`Let the agent click and type on screen %s (focused: "foot")?`, d.state(t, ctx).Output)).Return(true, nil).Once()
+	confirm.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: fmt.Sprintf(`Let the agent click and type on screen %s (focused: "foot")?`, d.state(t, ctx).Output)}).Return(true, nil).Once()
 	first := chat.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, r ai.ChatRequest) (<-chan ai.Event, error) {
 		for _, msg := range r.Messages {
 			for _, part := range msg.Parts {

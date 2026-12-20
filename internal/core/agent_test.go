@@ -523,7 +523,7 @@ func TestAgentConfirmation(t *testing.T) {
 				f.a.Confirm = c
 				f.ws.EXPECT().Prompt(action).Return("Close editor?").Once()
 				paused := f.ws.EXPECT().Pause().Return().Once()
-				confirmed := c.EXPECT().Confirm(mock.Anything, "Close editor?").Return(tc.accepted, nil).Once().NotBefore(paused)
+				confirmed := c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Close editor?"}).Return(tc.accepted, nil).Once().NotBefore(paused)
 				resumed := f.ws.EXPECT().Resume().Return().Once().NotBefore(confirmed)
 				if tc.accepted {
 					f.ws.EXPECT().Run(mock.Anything, action).Return(domain.ToolResult{Text: "closed"}, nil).Once().NotBefore(resumed)
@@ -558,7 +558,7 @@ func TestAgentDeclineStandsForTheCommand(t *testing.T) {
 	// Only the first close is prompted; the mocks fail on a second prompt.
 	f.ws.EXPECT().Prompt(first).Return("Close editor?").Once()
 	f.ws.EXPECT().Pause().Return().Once()
-	c.EXPECT().Confirm(mock.Anything, "Close editor?").Return(false, nil).Once()
+	c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Close editor?"}).Return(false, nil).Once()
 	f.ws.EXPECT().Resume().Return().Once()
 	f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
 		got := act(domain.ToolCall{ID: "a", Name: "close_window", Args: []byte(`{"window":42}`)})
@@ -680,7 +680,7 @@ func TestAgentDeclineInBatchedTurnReachesFinish(t *testing.T) {
 	// Only the first close is prompted; the mocks fail on a second prompt.
 	f.ws.EXPECT().Prompt(mock.Anything).Return("Close terminal?").Once()
 	f.ws.EXPECT().Pause().Return().Once()
-	c.EXPECT().Confirm(mock.Anything, "Close terminal?").Return(false, nil).Once()
+	c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Close terminal?"}).Return(false, nil).Once()
 	f.ws.EXPECT().Resume().Return().Once()
 	batch := f.set.Limits.MaxToolErrors + 1
 	f.turn(func(ctx context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
@@ -716,7 +716,7 @@ func TestAgentRepeatedDeclineIsBounded(t *testing.T) {
 	f.a.Confirm = c
 	f.ws.EXPECT().Prompt(mock.Anything).Return("Close editor?").Once()
 	f.ws.EXPECT().Pause().Return().Once()
-	c.EXPECT().Confirm(mock.Anything, "Close editor?").Return(false, nil).Once()
+	c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Close editor?"}).Return(false, nil).Once()
 	f.ws.EXPECT().Resume().Return().Once()
 	closeCall := domain.ToolCall{Name: "close_window", Args: []byte(`{"window":42}`)}
 	f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
@@ -753,7 +753,7 @@ func TestAgentHandAuthorization(t *testing.T) {
 				c := portsmocks.NewMockConfirmer(t)
 				f.a.Confirm = c
 				paused := f.ws.EXPECT().Pause().Return().Once().NotBefore(auth)
-				confirmed := c.EXPECT().Confirm(mock.Anything, prompt).Return(tt.yes, nil).Once().NotBefore(paused)
+				confirmed := c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: prompt}).Return(tt.yes, nil).Once().NotBefore(paused)
 				resumed := f.ws.EXPECT().Resume().Return().Once().NotBefore(confirmed)
 				if tt.yes {
 					granted := f.ws.EXPECT().Granted(action).Return().Once().NotBefore(resumed)
@@ -815,7 +815,7 @@ func TestAgentSteps(t *testing.T) {
 				c := portsmocks.NewMockConfirmer(t)
 				f.a.Confirm = c
 				pause := f.ws.EXPECT().Pause().Return().Once().NotBefore(auth)
-				asked := c.EXPECT().Confirm(mock.Anything, "Approve?").Return(false, nil).Once().NotBefore(pause)
+				asked := c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Approve?"}).Return(false, nil).Once().NotBefore(pause)
 				f.ws.EXPECT().Resume().Return().Once().NotBefore(asked)
 				want = "1 ok: focused\n2 failed: " + domain.ErrDeclined.Error() + "\n3 not run"
 			} else {
