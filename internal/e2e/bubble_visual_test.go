@@ -3,8 +3,11 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"image/png"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +21,7 @@ import (
 )
 
 // TestBubbleVisual renders only on a private headless compositor owned by
-// this test. The logged control socket can be used to capture the fixture.
+// this test. The logged control socket can be used to inspect the fixture.
 func TestBubbleVisual(t *testing.T) {
 	if os.Getenv("NEFERVOX_E2E_VISUAL") != "1" {
 		t.Skip("set NEFERVOX_E2E_VISUAL=1 to run the private headless visual fixture")
@@ -42,4 +45,32 @@ func TestBubbleVisual(t *testing.T) {
 	o.Show(domain.View{Phase: domain.PhaseConfirm, Message: "Replace the existing draft? Press the command key to confirm."})
 	// Keep the fixture mapped while the operator captures and clicks.
 	time.Sleep(7 * time.Second)
+
+	report := "Draft review\n\n" + strings.Repeat("The draft is ready for review. Check the names, dates, and figures before sharing.\n", 36)
+	o.Show(domain.View{Phase: domain.PhaseDone, Report: true, Message: report})
+	require.Eventually(t, o.Reporting, 3*time.Second, 20*time.Millisecond, "report did not open")
+	// Let the entrance animation settle before capturing the output.
+	time.Sleep(500 * time.Millisecond)
+	c, err := s.Dial(ctx)
+	require.NoError(t, err)
+	defer c.Close()
+	shots, err := c.Shot(ctx, nil, true, 3*time.Second)
+	require.NoError(t, err)
+	require.Len(t, shots, 1)
+	img, err := png.Decode(bytes.NewReader(shots[0].PNG))
+	require.NoError(t, err)
+	require.Equal(t, 1024, img.Bounds().Dx())
+	require.Equal(t, 640, img.Bounds().Dy())
+	const dir = "/tmp/nvx-bubbles"
+	const path = dir + "/report.png"
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	f, err := os.CreateTemp(dir, ".report-*.png")
+	require.NoError(t, err)
+	defer os.Remove(f.Name())
+	_, err = f.Write(shots[0].PNG)
+	closeErr := f.Close()
+	require.NoError(t, err)
+	require.NoError(t, closeErr)
+	require.NoError(t, os.Rename(f.Name(), path))
+	t.Logf("report screenshot: %s", path)
 }
