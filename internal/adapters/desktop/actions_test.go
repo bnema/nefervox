@@ -98,16 +98,12 @@ func TestRunSendsTargetedActions(t *testing.T) {
 		action domain.Action
 		want   []sent
 	}{
-		{"move to a workspace", domain.Action{Tool: domain.ToolMoveWindow, Window: 10, Workspace: 2},
-			[]sent{{"move-window-to-workspace 2", "id:10"}}},
-		{"move here", domain.Action{Tool: domain.ToolMoveWindow, Window: 22, Workspace: -1},
-			[]sent{{"move-window-to-workspace 1", "id:22"}}},
+
 		{"focus a window", domain.Action{Tool: domain.ToolFocusWindow, Window: 11},
 			[]sent{{"mark nvx-focus", "id:11"}, {"focus-mark nvx-focus; unmark nvx-focus", ""}}},
 		{"fullscreen", domain.Action{Tool: domain.ToolToggleFullscreen, Window: 13},
 			[]sent{{"toggle-fullscreen", "id:13"}}},
-		{"floating", domain.Action{Tool: domain.ToolToggleFloating, Window: 14},
-			[]sent{{"toggle-floating", "id:14"}}},
+
 		{"close", domain.Action{Tool: domain.ToolCloseWindow, Window: 21},
 			[]sent{{"close-window", "id:21"}}},
 		{"focus a workspace", domain.Action{Tool: domain.ToolFocusWorkspace, Workspace: 2},
@@ -187,7 +183,7 @@ func TestFocusWindowDropsMarkOnFailure(t *testing.T) {
 
 func TestRunDeltaText(t *testing.T) {
 	f := newActionFixture(t)
-	res, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolToggleFloating, Window: 14})
+	res, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolToggleFullscreen, Window: 14})
 	require.NoError(t, err)
 	require.Equal(t, "ok: window 14 on DP-1 #1, on screen, floating; DP-1 shows #1, focused 10", res.Text)
 
@@ -206,7 +202,6 @@ func TestRunRefusesWithoutRequest(t *testing.T) {
 	}{
 		{"unknown window", domain.Action{Tool: domain.ToolCloseWindow, Window: 99}, domain.ErrStaleTarget, ""},
 		{"unknown focus target", domain.Action{Tool: domain.ToolFocusWindow, Window: 99}, domain.ErrStaleTarget, ""},
-		{"here from another screen", domain.Action{Tool: domain.ToolMoveWindow, Window: 20, Workspace: -1}, domain.ErrActionFailed, "another screen"},
 		{"editor tool", domain.Action{Tool: domain.ToolTypeText, Text: "x"}, domain.ErrActionFailed, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -279,7 +274,7 @@ func TestFailedActionKeepsFocusChecks(t *testing.T) {
 			if name == "stale target" {
 				id = 99
 			}
-			_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolToggleFloating, Window: id})
+			_, err := f.x.Run(t.Context(), domain.Action{Tool: domain.ToolToggleFullscreen, Window: id})
 			require.Error(t, err)
 			require.ErrorIs(t, f.state(t, fixtureRev+1, 11), domain.ErrFocusChanged)
 		})

@@ -27,8 +27,6 @@ const (
 // actions; highlight and look only read the desktop.
 func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult, error) {
 	switch a.Tool {
-	case domain.ToolMoveWindow:
-		return x.moveWindow(ctx, a)
 	case domain.ToolFocusWindow:
 		return x.gesture(ctx, a.Window, func(ctx context.Context) (control.Reply, error) {
 			// A failed or timed-out mark may still have been applied.
@@ -44,8 +42,6 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 		})
 	case domain.ToolToggleFullscreen:
 		return x.targeted(ctx, a.Window, "toggle-fullscreen")
-	case domain.ToolToggleFloating:
-		return x.targeted(ctx, a.Window, "toggle-floating")
 	case domain.ToolCloseWindow:
 		return x.targeted(ctx, a.Window, "close-window")
 	case domain.ToolFocusWorkspace:
@@ -72,22 +68,6 @@ func (x *executor) targeted(ctx context.Context, id uint64, action string) (doma
 	return x.gesture(ctx, id, func(ctx context.Context) (control.Reply, error) {
 		return x.do(ctx, action, control.TargetWindow(id))
 	})
-}
-
-func (x *executor) moveWindow(ctx context.Context, a domain.Action) (domain.ToolResult, error) {
-	n := a.Workspace
-	if n < 0 { // "current"
-		st, _ := x.guard.current()
-		output, current, ok := currentWorkspace(st)
-		if !ok {
-			return domain.ToolResult{}, fmt.Errorf("%w: the focused screen shows no numbered workspace", domain.ErrActionFailed)
-		}
-		if w, found := findWindow(st, a.Window); found && w.Output != output {
-			return domain.ToolResult{}, fmt.Errorf("%w: window is on another screen", domain.ErrActionFailed)
-		}
-		n = current
-	}
-	return x.targeted(ctx, a.Window, "move-window-to-workspace "+strconv.Itoa(n))
 }
 
 func (x *executor) focusWorkspace(ctx context.Context, a domain.Action) (domain.ToolResult, error) {

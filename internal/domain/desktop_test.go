@@ -16,20 +16,18 @@ func TestDesktopTools(t *testing.T) {
 		args string
 		want domain.Action
 	}{
-		{`{"window":1,"workspace":"current"}`, domain.Action{Tool: domain.ToolMoveWindow, Window: 1, Workspace: -1}},
 		{`{"window":1}`, domain.Action{Tool: domain.ToolFocusWindow, Window: 1}},
 		{`{"window":1}`, domain.Action{Tool: domain.ToolToggleFullscreen, Window: 1}},
-		{`{"window":1}`, domain.Action{Tool: domain.ToolToggleFloating, Window: 1}},
 		{`{"workspace":99}`, domain.Action{Tool: domain.ToolFocusWorkspace, Workspace: 99}},
-		{`{"window":1,"label":"Téléchargements","x":0,"y":0,"w":1,"h":1}`, domain.Action{Tool: domain.ToolHighlight, Window: 1, Label: "Téléchargements", Area: &domain.Rect{W: 1, H: 1}}},
-		{`{"window":18446744073709551615}`, domain.Action{Tool: domain.ToolLook, Window: ^uint64(0)}},
+		{`{"label":"Téléchargements","x":0,"y":0,"w":1,"h":1}`, domain.Action{Tool: domain.ToolHighlight, Label: "Téléchargements", Area: &domain.Rect{W: 1, H: 1}}},
+		{`{}`, domain.Action{Tool: domain.ToolLook}},
 		{`{"window":1}`, domain.Action{Tool: domain.ToolCloseWindow, Window: 1}},
 		{`{"summary":"Done."}`, domain.Action{Tool: domain.ToolFinish, Summary: "Done."}},
 	}
 	var names, textNames []domain.ToolName
 	for _, tc := range cases {
 		names = append(names, tc.want.Tool)
-		if tc.want.Tool != domain.ToolLook {
+		if tc.want.Tool != domain.ToolLook && tc.want.Tool != domain.ToolHighlight {
 			textNames = append(textNames, tc.want.Tool)
 		}
 		t.Run(string(tc.want.Tool), func(t *testing.T) {
@@ -41,6 +39,9 @@ func TestDesktopTools(t *testing.T) {
 			require.Equal(t, tc.want, got)
 			require.Equal(t, tc.want.Tool == domain.ToolCloseWindow, tools.Confirm(got))
 			bad := []string{strings.TrimSuffix(tc.args, "}") + `,"unknown":true}`, `{}`, tc.args + `{}`}
+			if tc.want.Tool == domain.ToolLook {
+				bad = []string{`{"window":1}`, `null`, `[]`, tc.args + `{}`}
+			}
 			if tc.want.Window != 0 {
 				for _, value := range []string{`0`, `-1`, `1.5`, `1e0`, `"1"`, `null`, `18446744073709551616`} {
 					original := fmt.Sprintf(`"window":%d`, tc.want.Window)
@@ -88,37 +89,31 @@ func TestDesktopHighlightArguments(t *testing.T) {
 		return domain.DesktopTools().Parse(domain.ToolCall{Name: "highlight", Args: []byte(args)})
 	}
 	label := strings.Repeat("é", 40)
-	for _, want := range []domain.Action{
-		{Tool: domain.ToolHighlight, Window: 1},
-		{Tool: domain.ToolHighlight, Window: 1, Label: label},
-		{Tool: domain.ToolHighlight, Window: 1, Area: &domain.Rect{X: 65535, Y: 65535, W: 65535, H: 65535}},
-	} {
-		args := `{"window":1}`
-		if want.Label != "" {
-			args = fmt.Sprintf(`{"window":1,"label":%q}`, want.Label)
-		}
-		if want.Area != nil {
-			args = `{"window":1,"x":65535,"y":65535,"w":65535,"h":65535}`
+	for _, optional := range []string{"", label} {
+		args := `{"x":65535,"y":65535,"w":65535,"h":65535}`
+		if optional != "" {
+			args = strings.TrimSuffix(args, "}") + fmt.Sprintf(`,"label":%q}`, optional)
 		}
 		got, err := parse(args)
 		require.NoError(t, err)
-		require.Equal(t, want, got)
+		require.Equal(t, domain.Action{Tool: domain.ToolHighlight, Label: optional, Area: &domain.Rect{X: 65535, Y: 65535, W: 65535, H: 65535}}, got)
 	}
 	for _, args := range []string{
-		`{"window":1,"x":0,"y":0,"w":1}`,
-		`{"window":1,"x":-1,"y":0,"w":1,"h":1}`,
-		`{"window":1,"x":0,"y":-1,"w":1,"h":1}`,
-		`{"window":1,"x":0,"y":0,"w":0,"h":1}`,
-		`{"window":1,"x":0,"y":0,"w":1,"h":0}`,
-		`{"window":1,"x":65536,"y":0,"w":1,"h":1}`,
-		`{"window":1,"x":0,"y":65536,"w":1,"h":1}`,
-		`{"window":1,"x":0,"y":0,"w":65536,"h":1}`,
-		`{"window":1,"x":0,"y":0,"w":1,"h":65536}`,
-		`{"window":1,"label":""}`,
-		`{"window":1,"label":"bad\u007f"}`,
-		`{"window":1,"label":"bad\u202e"}`,
-		`{"window":1,"label":"bad\u200b"}`,
-		fmt.Sprintf(`{"window":1,"label":%q}`, label+"é"),
+		`{"x":0,"y":0,"w":1}`,
+		`{"window":1,"x":0,"y":0,"w":1,"h":1}`,
+		`{"x":-1,"y":0,"w":1,"h":1}`,
+		`{"x":0,"y":-1,"w":1,"h":1}`,
+		`{"x":0,"y":0,"w":0,"h":1}`,
+		`{"x":0,"y":0,"w":1,"h":0}`,
+		`{"x":65536,"y":0,"w":1,"h":1}`,
+		`{"x":0,"y":65536,"w":1,"h":1}`,
+		`{"x":0,"y":0,"w":65536,"h":1}`,
+		`{"x":0,"y":0,"w":1,"h":65536}`,
+		`{"x":0,"y":0,"w":1,"h":1,"label":""}`,
+		`{"x":0,"y":0,"w":1,"h":1,"label":"bad\u007f"}`,
+		`{"x":0,"y":0,"w":1,"h":1,"label":"bad\u202e"}`,
+		`{"x":0,"y":0,"w":1,"h":1,"label":"bad\u200b"}`,
+		fmt.Sprintf(`{"x":0,"y":0,"w":1,"h":1,"label":%q}`, label+"é"),
 	} {
 		_, err := parse(args)
 		require.ErrorIs(t, err, domain.ErrBadToolCall, "args: %s", args)
