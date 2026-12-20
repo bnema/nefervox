@@ -73,7 +73,7 @@ func TestDesktopTools(t *testing.T) {
 			require.Equal(t, false, schema["additionalProperties"])
 		}
 		if vision {
-			require.ElementsMatch(t, append(names, domain.ToolClick, domain.ToolScroll, domain.ToolTypeText, domain.ToolPressKey), got)
+			require.ElementsMatch(t, append(names, domain.ToolClick, domain.ToolScroll, domain.ToolTypeText, domain.ToolPressKey, domain.ToolSteps), got)
 		} else {
 			require.ElementsMatch(t, textNames, got)
 		}
@@ -176,4 +176,49 @@ func TestIsHand(t *testing.T) {
 	} {
 		t.Run(string(tt.tool), func(t *testing.T) { require.Equal(t, tt.want, domain.IsHand(tt.tool)) })
 	}
+}
+
+func TestDesktopSteps(t *testing.T) {
+	const focus = `{"tool":"focus_window","args":{"window":2}}`
+	const click = `{"args":{"x":0,"y":7},"tool":"click"}`
+	wrap := func(s string) string { return `{"actions":[` + s + `]}` }
+	for _, tt := range []struct {
+		name, args string
+		want       []domain.Action
+	}{
+		{"chain", wrap(focus + "," + click), []domain.Action{{Tool: domain.ToolFocusWindow, Window: 2}, {Tool: domain.ToolClick, Y: 7, Button: "left", Count: 1}}},
+		{"empty", wrap(""), nil},
+		{"nested", wrap(`{"tool":"steps","args":{"actions":[]}}`), nil},
+		{"look", wrap(`{"tool":"look","args":{}}`), nil},
+		{"highlight", wrap(`{"tool":"highlight","args":{"x":1,"y":1,"w":1,"h":1}}`), nil},
+		{"close", wrap(`{"tool":"close_window","args":{"window":2}}`), nil},
+		{"finish", wrap(`{"tool":"finish","args":{"summary":"done"}}`), nil},
+		{"invalid args", wrap(`{"tool":"click","args":{"x":0}}`), nil},
+		{"missing args", wrap(`{"tool":"focus_window"}`), nil},
+		{"duplicate property", wrap(`{"tool":"look","tool":"focus_window","args":{"window":2}}`), nil},
+		{"unknown property", wrap(`{"tool":"focus_window","args":{"window":2},"extra":1}`), nil},
+		{"too many", wrap(strings.Repeat(focus+",", 10) + focus), nil},
+		{"trailing", wrap(focus) + `{}`, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := domain.DesktopTools().Parse(domain.ToolCall{Name: "steps", Args: []byte(tt.args)})
+			if tt.want == nil {
+				require.ErrorIs(t, err, domain.ErrBadToolCall)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, domain.Action{Tool: domain.ToolSteps, Steps: tt.want}, got)
+		})
+	}
+	off := domain.DesktopTools().WithoutHands()
+	for _, spec := range off.Specs(true) {
+		if spec.Name == domain.ToolSteps {
+			require.NotContains(t, string(spec.Schema), `"click"`)
+			require.Contains(t, string(spec.Schema), `"focus_window"`)
+		}
+	}
+	_, err := off.Parse(domain.ToolCall{Name: "steps", Args: []byte(wrap(focus))})
+	require.NoError(t, err)
+	_, err = off.Parse(domain.ToolCall{Name: "steps", Args: []byte(wrap(focus + "," + click))})
+	require.ErrorIs(t, err, domain.ErrBadToolCall)
 }

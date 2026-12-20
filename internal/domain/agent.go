@@ -78,6 +78,7 @@ type Action struct {
 	Button                    string
 	Count, DY                 int
 	Keys                      string // Desktop key chord; Key is the editor key.
+	Steps                     []Action
 }
 
 // ToolSet defines the tools and policy for one agent mode.
