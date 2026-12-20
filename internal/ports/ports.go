@@ -151,6 +151,10 @@ type Executor interface {
 	Run(ctx context.Context, a domain.Action) (domain.ToolResult, error)
 	// Prompt returns the confirmation text for an action.
 	Prompt(a domain.Action) string
+	// Authorize reports any additional approval needed before Run.
+	Authorize(a domain.Action) (prompt string, need bool)
+	// Granted records approval obtained for the action.
+	Granted(a domain.Action)
 	// Lost closes when the guard trips. A nil channel never signals loss.
 	Lost() <-chan struct{}
 	// LossErr returns the guard error after Lost closes, or nil before.

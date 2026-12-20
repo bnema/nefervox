@@ -2319,6 +2319,66 @@ func (_m *MockExecutor) EXPECT() *MockExecutor_Expecter {
 	return &MockExecutor_Expecter{mock: &_m.Mock}
 }
 
+// Authorize provides a mock function for the type MockExecutor
+func (_mock *MockExecutor) Authorize(a domain.Action) (string, bool) {
+	ret := _mock.Called(a)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Authorize")
+	}
+
+	var r0 string
+	var r1 bool
+	if returnFunc, ok := ret.Get(0).(func(domain.Action) (string, bool)); ok {
+		return returnFunc(a)
+	}
+	if returnFunc, ok := ret.Get(0).(func(domain.Action) string); ok {
+		r0 = returnFunc(a)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+	if returnFunc, ok := ret.Get(1).(func(domain.Action) bool); ok {
+		r1 = returnFunc(a)
+	} else {
+		r1 = ret.Get(1).(bool)
+	}
+	return r0, r1
+}
+
+// MockExecutor_Authorize_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Authorize'
+type MockExecutor_Authorize_Call struct {
+	*mock.Call
+}
+
+// Authorize is a helper method to define mock.On call
+//   - a domain.Action
+func (_e *MockExecutor_Expecter) Authorize(a any) *MockExecutor_Authorize_Call {
+	return &MockExecutor_Authorize_Call{Call: _e.mock.On("Authorize", a)}
+}
+
+func (_c *MockExecutor_Authorize_Call) Run(run func(a domain.Action)) *MockExecutor_Authorize_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 domain.Action
+		if args[0] != nil {
+			arg0 = args[0].(domain.Action)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockExecutor_Authorize_Call) Return(prompt string, need bool) *MockExecutor_Authorize_Call {
+	_c.Call.Return(prompt, need)
+	return _c
+}
+
+func (_c *MockExecutor_Authorize_Call) RunAndReturn(run func(a domain.Action) (string, bool)) *MockExecutor_Authorize_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Brief provides a mock function for the type MockExecutor
 func (_mock *MockExecutor) Brief() string {
 	ret := _mock.Called()
@@ -2404,6 +2464,46 @@ func (_c *MockExecutor_Close_Call) Return(err error) *MockExecutor_Close_Call {
 
 func (_c *MockExecutor_Close_Call) RunAndReturn(run func() error) *MockExecutor_Close_Call {
 	_c.Call.Return(run)
+	return _c
+}
+
+// Granted provides a mock function for the type MockExecutor
+func (_mock *MockExecutor) Granted(a domain.Action) {
+	_mock.Called(a)
+	return
+}
+
+// MockExecutor_Granted_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Granted'
+type MockExecutor_Granted_Call struct {
+	*mock.Call
+}
+
+// Granted is a helper method to define mock.On call
+//   - a domain.Action
+func (_e *MockExecutor_Expecter) Granted(a any) *MockExecutor_Granted_Call {
+	return &MockExecutor_Granted_Call{Call: _e.mock.On("Granted", a)}
+}
+
+func (_c *MockExecutor_Granted_Call) Run(run func(a domain.Action)) *MockExecutor_Granted_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 domain.Action
+		if args[0] != nil {
+			arg0 = args[0].(domain.Action)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockExecutor_Granted_Call) Return() *MockExecutor_Granted_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockExecutor_Granted_Call) RunAndReturn(run func(a domain.Action)) *MockExecutor_Granted_Call {
+	_c.Run(run)
 	return _c
 }
 

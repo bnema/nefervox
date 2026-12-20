@@ -178,37 +178,49 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			if actions >= limits.MaxActions || action.Tool == domain.ToolLook && shots >= limits.MaxShots {
 				return abort(domain.ErrAgentLimit)
 			}
-			if tools.Confirm(action) {
+			confirm := func(prompt func() string) (domain.ToolResult, bool) {
 				// One refusal stands for the whole command: never ask again.
 				// Calls batched in the declining turn were planned before the
 				// model saw the refusal, so they are rejected without counting.
 				// Asking again in a later turn is a tool error, so a model that
 				// keeps retrying stops at MaxToolErrors.
 				if declinedTurn == turn {
-					return fail(errDeclinedEarlier.Error())
+					return fail(errDeclinedEarlier.Error()), false
 				}
 				if declinedTurn >= 0 {
-					return toolError(errDeclinedEarlier)
+					return toolError(errDeclinedEarlier), false
 				}
 				if a.Confirm == nil {
-					return fail(domain.ErrDeclined.Error())
+					return fail(domain.ErrDeclined.Error()), false
 				}
-				prompt := ws.Prompt(action)
+				text := prompt()
 				// The confirming key press is user input: the guard must not
 				// take it for a takeover.
 				ws.Pause()
-				ok, err := a.Confirm.Confirm(turnCtx, prompt)
+				ok, err := a.Confirm.Confirm(turnCtx, text)
 				ws.Resume()
 				if ctxErr := runError(); ctxErr != nil {
-					return abort(ctxErr)
+					return abort(ctxErr), false
 				}
 				if err != nil {
-					return abort(err)
+					return abort(err), false
 				}
 				if !ok {
 					declinedTurn = turn
-					return fail(domain.ErrDeclined.Error())
+					return fail(domain.ErrDeclined.Error()), false
 				}
+				return domain.ToolResult{}, true
+			}
+			if tools.Confirm(action) {
+				if result, ok := confirm(func() string { return ws.Prompt(action) }); !ok {
+					return result
+				}
+			}
+			if prompt, need := ws.Authorize(action); need {
+				if result, ok := confirm(func() string { return prompt }); !ok {
+					return result
+				}
+				ws.Granted(action)
 			}
 			if actions == 0 {
 				firstAction = time.Since(start)

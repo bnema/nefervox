@@ -42,6 +42,7 @@ func TestAgentRunsHeadlessCommand(t *testing.T) {
 		workspaces := portsmocks.NewMockExecutors(t)
 		conv := portsmocks.NewMockPlanConversation(t)
 		ws := portsmocks.NewMockExecutor(t)
+		ws.EXPECT().Authorize(mock.Anything).Return("", false).Maybe()
 		a := &Agent{Planner: planner, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: workspaces}}
 
 		const transcript = "Write a note"
@@ -140,6 +141,7 @@ type agentFixture struct {
 
 func newAgentFixture(t *testing.T) *agentFixture {
 	f := &agentFixture{set: domain.EditorTools(), mode: domain.ModeHeadless, planner: portsmocks.NewMockPlanner(t), workspaces: portsmocks.NewMockExecutors(t), conv: portsmocks.NewMockPlanConversation(t), ws: portsmocks.NewMockExecutor(t)}
+	f.ws.EXPECT().Authorize(mock.MatchedBy(func(a domain.Action) bool { return f.mode == domain.ModeHeadless || !domain.IsHand(a.Tool) })).Return("", false).Maybe()
 	f.a = Agent{Planner: f.planner, Modes: map[domain.CommandMode]ports.Executors{domain.ModeHeadless: f.workspaces}}
 	return f
 }
@@ -710,4 +712,55 @@ func TestAgentRepeatedDeclineIsBounded(t *testing.T) {
 	})
 	_, err := f.submit(t.Context())
 	require.ErrorIs(t, err, domain.ErrAgentLimit)
+}
+
+func TestAgentHandAuthorization(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		confirmer, yes bool
+	}{
+		{"accepted", true, true}, {"declined", true, false}, {"no confirmer", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentFixture(t)
+			f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+			f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
+			f.ready()
+			action := domain.Action{Tool: domain.ToolTypeText, Text: "hello"}
+			const prompt = "Let the agent click and type in \"foot\"?"
+			auth := f.ws.EXPECT().Authorize(action).Return(prompt, true).Once()
+			if tt.confirmer {
+				c := portsmocks.NewMockConfirmer(t)
+				f.a.Confirm = c
+				paused := f.ws.EXPECT().Pause().Return().Once().NotBefore(auth)
+				confirmed := c.EXPECT().Confirm(mock.Anything, prompt).Return(tt.yes, nil).Once().NotBefore(paused)
+				resumed := f.ws.EXPECT().Resume().Return().Once().NotBefore(confirmed)
+				if tt.yes {
+					granted := f.ws.EXPECT().Granted(action).Return().Once().NotBefore(resumed)
+					f.ws.EXPECT().Run(mock.Anything, action).Return(domain.ToolResult{Text: "typed"}, nil).Once().NotBefore(granted)
+				} else {
+					f.ws.EXPECT().Authorize(domain.Action{Tool: domain.ToolPressKey, Keys: "return"}).Return(prompt, true).Once().NotBefore(resumed)
+				}
+			}
+			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+				got := act(domain.ToolCall{ID: "hand", Name: "type_text", Args: []byte(`{"text":"hello"}`)})
+				want := domain.ToolResult{CallID: "hand", Text: "typed"}
+				if !tt.yes {
+					want.Text, want.IsError = domain.ErrDeclined.Error(), true
+				}
+				require.Equal(t, want, got)
+				calls := 2
+				if tt.confirmer && !tt.yes {
+					got = act(domain.ToolCall{ID: "later", Name: "press_key", Args: []byte(`{"keys":"return"}`)})
+					require.Equal(t, domain.ToolResult{CallID: "later", Text: errDeclinedEarlier.Error(), IsError: true}, got)
+					calls++
+				}
+				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+				return calls, nil
+			})
+			f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+			_, err := f.submit(t.Context())
+			require.NoError(t, err)
+		})
+	}
 }

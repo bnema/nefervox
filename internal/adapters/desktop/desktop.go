@@ -196,3 +196,6 @@ func (x *executor) Close() error {
 	x.closeErr = err
 	return err
 }
+
+func (*executor) Authorize(domain.Action) (string, bool) { return "", false }
+func (*executor) Granted(domain.Action)                  {}

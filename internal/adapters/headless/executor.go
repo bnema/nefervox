@@ -71,3 +71,6 @@ func (e executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult, 
 	}
 	return domain.ToolResult{Text: fmt.Sprintf("ok: editor focused, %d window(s)", obs.Windows)}, nil
 }
+
+func (executor) Authorize(domain.Action) (string, bool) { return "", false }
+func (executor) Granted(domain.Action)                  {}
