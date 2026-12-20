@@ -122,10 +122,17 @@ expect. `focus_window` expects its target, `toggle_fullscreen` keeps the
 current focus, and `close_window` accepts the compositor's next focus only
 when it closed the focused window. `focus_workspace` accepts the focus seen
 when the workspace becomes active, because the protocols do not say which
-windows a workspace holds. On NeferWL with `read`, it also stops on lock or on keyboard or mouse
-input after the first gesture. Input during an agent hand gesture and for
-300 ms afterward does not count as takeover. Focus changes during that interval
-are accepted so a click can move focus. Run `nefervox cancel` to stop a command.
+windows a workspace holds. Focus changes within 300 ms of a hand gesture are
+accepted so a click can move focus.
+
+On NeferWL with `read`, the guard also stops on lock, and your keyboard or
+mouse stops the agent at any time after its first gesture, even during its
+own clicks and typing (NeferWL with virtual input tagging). Input from virtual
+keyboards and pointers, including the agent's own, never counts. Older
+NeferWL does not tag virtual input: until a tagged event is seen, input during
+an agent hand gesture and for 300 ms afterward is taken as the agent's own.
+Input while you answer a confirmation, and for 500 ms afterward, does not
+count. Run `nefervox cancel` to stop a command.
 
 A Desktop command allows up to 12 model turns, 40 actions and 8 `look` images
 within `agent.timeout`. A `steps` chain counts as one action and runs up to

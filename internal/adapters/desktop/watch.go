@@ -11,6 +11,8 @@ import (
 	"bnema.dev/nefervox/internal/domain"
 )
 
+// handSettle is how long after a hand gesture a focus change is taken as
+// caused by it.
 const handSettle = 300 * time.Millisecond
 
 type desktopView interface {
@@ -47,6 +49,12 @@ type watchGuard struct {
 	armed, inFlight, hand, paused bool
 	quiet                         time.Time
 	handSettleUntil               time.Time
+	// tagged is set once the stream has reported virtual input: the server
+	// then marks our own virtual devices, and plain input is physical.
+	tagged bool
+	// doubted is set when plain input was ignored as possibly ours before the
+	// stream was known to tag virtual input.
+	doubted bool
 }
 
 func startWatchGuard(view desktopView, src InputStream) *watchGuard {
@@ -107,9 +115,7 @@ func (g *watchGuard) watchInput(ctx context.Context) {
 		switch ev.Kind {
 		case control.EventInput:
 			g.mu.Lock()
-			if g.armed && !g.paused && !(g.inFlight && g.hand) && !time.Now().Before(g.quiet) {
-				g.tripLocked(domain.ErrUserTakeover)
-			}
+			g.inputLocked(ev.Virtual)
 			g.mu.Unlock()
 		case control.EventLocked:
 			g.trip(domain.ErrDesktopLocked)
@@ -119,6 +125,36 @@ func (g *watchGuard) watchInput(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// inputLocked applies one input event. Virtual input comes from our hands or
+// another program's virtual device and never trips. Physical input trips
+// whenever the guard is armed, outside a confirmation and its resume quiet
+// period, even while the agent's own gesture runs.
+//
+// Servers without virtual tagging report our gestures as plain input. There
+// is no capability flag, so until the stream has shown one virtual event,
+// plain input during a hand gesture or its settle period is taken as ours.
+// A tagging server can still send a physical line just before the first
+// virtual one when both are pending; that doubted input then trips once the
+// virtual line proves the server tags.
+func (g *watchGuard) inputLocked(virtual bool) {
+	if virtual {
+		g.tagged = true
+		if g.doubted {
+			g.tripLocked(domain.ErrUserTakeover)
+		}
+		return
+	}
+	now := time.Now()
+	if !g.armed || g.paused || now.Before(g.quiet) {
+		return
+	}
+	if !g.tagged && (g.inFlight && g.hand || now.Before(g.handSettleUntil)) {
+		g.doubted = true
+		return
+	}
+	g.tripLocked(domain.ErrUserTakeover)
 }
 
 func (g *watchGuard) checkFocusLocked(current focusState) {
@@ -204,7 +240,6 @@ func (g *watchGuard) settleHand() {
 	g.inFlight = false
 	g.focus = focusOf(g.view.Snapshot())
 	g.handSettleUntil = time.Now().Add(handSettle)
-	g.extendQuietLocked(handSettle)
 }
 
 func (g *watchGuard) waitFocus(ctx context.Context, id uint64, timeout time.Duration) error {

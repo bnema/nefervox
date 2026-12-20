@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -13,12 +14,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	imv2 "bnema.dev/go-wayland-bindings/client/inputmethod"
+	"bnema.dev/go-wayland-bindings/client/wayland"
 	wlr "bnema.dev/go-wayland-bindings/client/wlrforeigntoplevelmanagement"
 	"bnema.dev/libnefer/ai"
 	"bnema.dev/libnefer/control"
+	"bnema.dev/libnefer/control/unixsock"
 	"bnema.dev/libnefer/session"
 	"bnema.dev/neferclient"
 	"bnema.dev/wlturbo/wl"
@@ -247,26 +252,54 @@ func TestDesktopStandardProtocols(t *testing.T) {
 	}
 }
 
-// A separate virtual pointer client on the session display stands in for the
-// user's mouse: NeferWL reports Wayland virtual devices as user input, while
-// it excludes control-socket injection. The window gesture arms the guard
-// without a quiet period, so no real-time wait is needed.
-func TestDesktopTakeover(t *testing.T) {
-	ctx := testContext(t)
-	d := newDesktop(t, ctx)
-	bin := requireTools(t)
-	x, err := d.executors(t).Open(ctx, false)
+// inputMethod is a zwp_input_method_v2 client on the isolated session. NeferWL
+// reports its committed text as user input that is not virtual, the same as
+// a physical keyboard: it stands in for the user.
+type inputMethod struct {
+	conn  *neferclient.Conn
+	im    *imv2.InputMethod
+	dones atomic.Uint32
+}
+
+func newInputMethod(t *testing.T, ctx context.Context, display string) *inputMethod {
+	t.Helper()
+	conn, err := neferclient.Connect(ctx, display)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, x.Close()) })
-	a, _ := briefWindows(t, x.Brief())
-	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolToggleFullscreen, Window: a})
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	seat, _, err := conn.Bind(wayland.SeatInterface, 1, wayland.NewSeat)
 	require.NoError(t, err)
-	select {
-	case <-x.Lost():
-		t.Fatalf("guard tripped before input: %v", x.LossErr())
-	default:
+	mgr, _, err := conn.Bind(imv2.InputMethodManagerInterface, 1, imv2.NewInputMethodManager)
+	require.NoError(t, err)
+	m := &inputMethod{conn: conn}
+	m.im, err = mgr.GetInputMethod(seat)
+	require.NoError(t, err)
+	var unavailable atomic.Bool
+	m.im.OnDone(func() { m.dones.Add(1) })
+	m.im.OnUnavailable(func() { unavailable.Store(true) })
+	// The first roundtrip binds the input method, the second receives the
+	// activation for the focused terminal's text input.
+	require.NoError(t, conn.Roundtrip())
+	require.NoError(t, conn.Roundtrip())
+	require.False(t, unavailable.Load(), "input method unavailable")
+	require.NotZero(t, m.dones.Load(), "no text input to commit to")
+	return m
+}
+
+// commit types text as the user would through an input method.
+func (m *inputMethod) commit(text string) error {
+	if err := m.im.CommitString(text); err != nil {
+		return err
 	}
-	// Explicit environment: the client reaches only the isolated session.
+	if err := m.im.Commit(m.dones.Load()); err != nil {
+		return err
+	}
+	return m.conn.Roundtrip()
+}
+
+// userPointer moves a separate zwlr_virtual_pointer_v1 client on the isolated
+// session. Explicit environment: the client reaches only that session.
+func userPointer(t *testing.T, ctx context.Context, d *testDesktop, bin string) {
+	t.Helper()
 	cmd := exec.CommandContext(ctx, bin, "pointer", "abs", "0.25", "0.5")
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -275,16 +308,134 @@ func TestDesktopTakeover(t *testing.T) {
 	}
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "pointer client: %s", out)
+}
+
+func requireTakeover(t *testing.T, ctx context.Context, x ports.Executor) {
+	t.Helper()
 	select {
 	case <-x.Lost():
 	case <-ctx.Done():
 		t.Fatal("no takeover after user input")
 	}
 	require.ErrorIs(t, x.LossErr(), domain.ErrUserTakeover)
+}
+
+// subscribeInput follows the session's input events, separately from the
+// executor.
+func subscribeInput(t *testing.T, ctx context.Context, d *testDesktop) <-chan control.Event {
+	t.Helper()
+	sub, err := unixsock.Subscribe(ctx, d.s.ID, control.WithRuntimeDir(d.s.RuntimeDir))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Close() })
+	events := make(chan control.Event, 16)
+	go func() {
+		defer close(events)
+		for {
+			ev, err := sub.Next(ctx)
+			if err != nil || ev.Kind == control.EventEnd {
+				return
+			}
+			if ev.Kind == control.EventInput {
+				select {
+				case events <- ev:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return events
+}
+
+// Virtual devices, such as a separate virtual pointer client, never stop
+// the agent; input the server reports as physical does.
+func TestDesktopTakeover(t *testing.T) {
+	ctx := testContext(t)
+	d := newDesktopWithCommand(t, ctx, "foot env ENV=/dev/null HISTFILE=/dev/null /bin/sh")
+	bin := requireTools(t)
+	inputs := subscribeInput(t, ctx, d)
+	x, err := d.executors(t).Open(ctx, false)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, x.Close()) })
+	a, _ := briefWindows(t, x.Brief())
+	// The window gesture arms the guard without a quiet period.
+	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolToggleFullscreen, Window: a})
+	require.NoError(t, err)
+	userPointer(t, ctx, d, bin)
+	ev := <-inputs
+	if !ev.Virtual {
+		t.Skip("NeferWL does not tag virtual input")
+	}
+	// Another program's virtual pointer is not the user. The executor reads
+	// its own subscription, so this check can pass before that subscription
+	// delivers the event; the unit tests check it exactly.
+	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolToggleFullscreen, Window: a})
+	require.NoError(t, err, "a virtual pointer stopped the agent")
+	ime := newInputMethod(t, ctx, d.display)
+	require.NoError(t, ime.commit("z"))
+	<-inputs
+	requireTakeover(t, ctx, x)
 	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolToggleFullscreen, Window: a})
 	require.ErrorIs(t, err, domain.ErrUserTakeover)
-	require.True(t, window(t, d.state(t, ctx), d.a).Fullscreen, "the action after takeover did not run")
+	require.False(t, window(t, d.state(t, ctx), d.a).Fullscreen, "the action after takeover did not run")
 }
+
+// The user's input stops the agent during its own typing: type_text returns
+// early with ErrUserTakeover.
+func TestDesktopTakeoverWhileTyping(t *testing.T) {
+	ctx := testContext(t)
+	d := newDesktopWithCommand(t, ctx, "foot env ENV=/dev/null HISTFILE=/dev/null /bin/sh")
+	inputs := subscribeInput(t, ctx, d)
+	ime := newInputMethod(t, ctx, d.display)
+	ex := d.executors(t)
+	ex.Opts.Hands = "yolo"
+	x, err := ex.Open(ctx, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, x.Close()) })
+	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolLook})
+	require.NoError(t, err)
+	// Many distinct runes need a keymap upload, a compositor roundtrip,
+	// every 200 runes, which keeps the typing going long enough.
+	var text []rune
+	for i := range 4096 {
+		text = append(text, typingRunes[i%len(typingRunes)])
+	}
+	userErr := make(chan error, 1)
+	go func() {
+		// The first input the server reports is the agent's own typing.
+		ev, ok := <-inputs
+		switch {
+		case !ok:
+			userErr <- errors.New("input stream ended")
+		case !ev.Virtual:
+			userErr <- errNoVirtualTag
+		default:
+			userErr <- ime.commit("z")
+		}
+	}()
+	_, err = x.Run(ctx, domain.Action{Tool: domain.ToolTypeText, Text: string(text)})
+	uerr := <-userErr
+	if errors.Is(uerr, errNoVirtualTag) {
+		t.Skip("NeferWL does not tag virtual input")
+	}
+	require.NoError(t, uerr)
+	require.ErrorIs(t, err, domain.ErrUserTakeover, "type_text returns early")
+	requireTakeover(t, ctx, x)
+}
+
+var errNoVirtualTag = errors.New("input not tagged virtual")
+
+// typingRunes are Latin Extended and Cyrillic letters the terminal shows.
+var typingRunes = func() []rune {
+	var runes []rune
+	for r := rune(0x100); r < 0x250; r++ {
+		runes = append(runes, r)
+	}
+	for r := rune(0x410); r < 0x450; r++ {
+		runes = append(runes, r)
+	}
+	return runes
+}()
 
 func TestDesktopAgentConfirm(t *testing.T) {
 	ctx := testContext(t)

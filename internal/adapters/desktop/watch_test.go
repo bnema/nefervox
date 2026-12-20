@@ -110,18 +110,30 @@ func TestWatchFocus(t *testing.T) {
 }
 
 func TestWatchInput(t *testing.T) {
+	virtual := control.Event{Kind: control.EventInput, Virtual: true}
+	physical := control.Event{Kind: control.EventInput}
+	window := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)) }
+	handInFlight := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)) }
+	handSettled := func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)); g.settleHand() }
 	for _, tt := range []struct {
 		name    string
+		tagged  bool // the server has sent a virtual event before
 		prepare func(*testing.T, *watchGuard)
-		quiet   time.Duration
+		event   control.Event
+		quiet   time.Duration // input before this trips nothing; after, it trips
 		trips   bool
 	}{
-		{name: "before first gesture"},
-		{name: "window gesture", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)) }, trips: true},
-		{name: "paused", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)); g.pause() }},
-		{name: "resume quiet", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(false)); g.pause(); g.resume() }, quiet: 500 * time.Millisecond},
-		{name: "hand quiet", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)); g.settleHand() }, quiet: 300 * time.Millisecond},
-		{name: "hand in flight", prepare: func(t *testing.T, g *watchGuard) { require.NoError(t, g.begin(true)) }},
+		{name: "before first gesture", event: physical},
+		{name: "window gesture", prepare: window, event: physical, trips: true},
+		{name: "paused", prepare: func(t *testing.T, g *watchGuard) { window(t, g); g.pause() }, event: physical},
+		{name: "resume quiet", prepare: func(t *testing.T, g *watchGuard) { window(t, g); g.pause(); g.resume() }, event: physical, quiet: resumeSettle},
+		{name: "virtual never trips", tagged: true, prepare: window, event: virtual},
+		{name: "virtual during hand", tagged: true, prepare: handInFlight, event: virtual},
+		{name: "physical during hand", tagged: true, prepare: handInFlight, event: physical, trips: true},
+		{name: "physical during hand settle", tagged: true, prepare: handSettled, event: physical, trips: true},
+		{name: "legacy server during hand", prepare: handInFlight, event: physical},
+		{name: "legacy server after hand settles", prepare: handSettled, event: physical, quiet: handSettle},
+		{name: "legacy server window gesture", prepare: window, event: physical, trips: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -129,13 +141,16 @@ func TestWatchInput(t *testing.T) {
 				f := newFeed()
 				g := startWatchGuard(view, streamFrom(t, f))
 				defer func() { require.NoError(t, g.close()) }()
+				if tt.tagged {
+					f.events <- virtual
+				}
 				if tt.prepare != nil {
 					tt.prepare(t, g)
 				}
 				if tt.quiet != 0 {
 					<-time.After(tt.quiet - time.Millisecond)
 				}
-				f.events <- control.Event{Kind: control.EventInput}
+				f.events <- tt.event
 				if tt.trips {
 					requireWatchLoss(t, g, domain.ErrUserTakeover)
 					return
@@ -143,7 +158,7 @@ func TestWatchInput(t *testing.T) {
 				requireWatchLoss(t, g, nil)
 				if tt.quiet != 0 {
 					<-time.After(time.Millisecond)
-					f.events <- control.Event{Kind: control.EventInput}
+					f.events <- tt.event
 					requireWatchLoss(t, g, domain.ErrUserTakeover)
 				}
 			})
@@ -435,4 +450,34 @@ func TestWatchCoalescedFocus(t *testing.T) {
 			requireWatchLoss(t, g, nil)
 		})
 	})
+}
+
+// A tagging server may send pending physical input before the first virtual
+// line: the doubted input trips once that line arrives. An old server never
+// sends one.
+func TestWatchDoubtedInput(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		tagged bool
+	}{{"tagging server", true}, {"old server", false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				view, _, _, _ := watchViewFrom(t)
+				f := newFeed()
+				g := startWatchGuard(view, streamFrom(t, f))
+				defer func() { require.NoError(t, g.close()) }()
+				require.NoError(t, g.begin(true))
+				f.events <- control.Event{Kind: control.EventInput}
+				requireWatchLoss(t, g, nil)
+				if !tt.tagged {
+					g.settleHand()
+					<-time.After(handSettle)
+					requireWatchLoss(t, g, nil)
+					return
+				}
+				f.events <- control.Event{Kind: control.EventInput, Virtual: true}
+				requireWatchLoss(t, g, domain.ErrUserTakeover)
+			})
+		})
+	}
 }
