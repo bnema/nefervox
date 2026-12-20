@@ -132,6 +132,11 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 		return domain.CommandResult{}, err
 	}
 	vision = vision && ws.Vision()
+	// Only advertised tools run: a model may name a tool it was not offered.
+	advertised := make(map[domain.ToolName]bool)
+	for _, spec := range tools.Specs(vision) {
+		advertised[spec.Name] = true
+	}
 	conv := a.Planner.Begin(domain.PlanRequest{Text: text, Brief: ws.Brief(), Vision: vision, Tools: tools})
 	var finished bool
 	declinedTurn := -1 // the turn in which the user declined, -1 if none
@@ -167,8 +172,11 @@ func (a *Agent) Submit(ctx context.Context, mode domain.CommandMode, text string
 			if err := runError(); err != nil {
 				return abort(err)
 			}
+			if !advertised[domain.ToolName(call.Name)] {
+				return toolError(domain.ErrBadToolCall)
+			}
 			action, err := tools.Parse(call)
-			if err != nil || (action.Tool == domain.ToolLook || action.Tool == domain.ToolSteps) && !vision {
+			if err != nil {
 				return toolError(domain.ErrBadToolCall)
 			}
 			if action.Tool == domain.ToolFinish {

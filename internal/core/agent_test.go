@@ -622,29 +622,49 @@ func TestAgentExecutorLossCancelsActiveTurn(t *testing.T) {
 	})
 }
 
-// An executor that cannot return images withholds look even when the
-// planner supports them.
+// An executor that cannot return images withholds every vision-only tool
+// even when the planner supports them: valid calls are rejected before
+// authorization or execution.
 func TestAgentExecutorWithholdsVision(t *testing.T) {
-	f := newAgentFixture(t)
-	f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
-	f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
-	f.preflight() // the planner reports vision
-	f.workspaces.EXPECT().Open(mock.Anything, true).Return(f.ws, nil).Once()
-	f.ws.EXPECT().Close().Return(nil).Once()
-	f.ws.EXPECT().Lost().Return(nil).Once()
-	f.ws.EXPECT().Vision().Return(false).Once()
-	f.ws.EXPECT().Brief().Return("brief").Once()
-	f.planner.EXPECT().Begin(planMatches("request", "brief", false, f.set)).Return(f.conv).Once()
-	f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
-		got := act(domain.ToolCall{ID: "look", Name: "look", Args: []byte(`{"window":1}`)})
-		require.Equal(t, domain.ToolResult{CallID: "look", Text: domain.ErrBadToolCall.Error(), IsError: true}, got)
-		require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
-		return 2, nil
-	})
-	f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
-	got, err := f.submit(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, "done", got.Summary)
+	for _, tt := range []struct {
+		tool domain.ToolName
+		args string
+	}{
+		{domain.ToolLook, `{}`},
+		{domain.ToolHighlight, `{"x":0,"y":0,"w":1,"h":1}`},
+		{domain.ToolClick, `{"x":1,"y":2}`},
+		{domain.ToolScroll, `{"x":1,"y":2,"dy":3}`},
+		{domain.ToolTypeText, `{"text":"hello"}`},
+		{domain.ToolPressKey, `{"keys":"ctrl+t"}`},
+		{domain.ToolSteps, `{"actions":[{"tool":"focus_window","args":{"window":1}}]}`},
+	} {
+		t.Run(string(tt.tool), func(t *testing.T) {
+			f := newAgentFixture(t)
+			f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+			f.a.Modes = map[domain.CommandMode]ports.Executors{f.mode: f.workspaces}
+			call := domain.ToolCall{ID: "call", Name: string(tt.tool), Args: []byte(tt.args)}
+			_, err := f.set.Parse(call)
+			require.NoError(t, err, "the call must be valid so only the tool set rejects it")
+			f.preflight() // the planner reports vision
+			f.workspaces.EXPECT().Open(mock.Anything, true).Return(f.ws, nil).Once()
+			f.ws.EXPECT().Close().Return(nil).Once()
+			f.ws.EXPECT().Lost().Return(nil).Once()
+			f.ws.EXPECT().Vision().Return(false).Once()
+			f.ws.EXPECT().Brief().Return("brief").Once()
+			f.planner.EXPECT().Begin(planMatches("request", "brief", false, f.set)).Return(f.conv).Once()
+			// No Authorize or Run expectation for the call: the mocks fail if it runs.
+			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+				require.Equal(t, domain.ToolResult{CallID: "call", Text: domain.ErrBadToolCall.Error(), IsError: true}, act(call))
+				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done"}`)}).IsError)
+				return 2, nil
+			})
+			f.ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+			got, err := f.submit(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "done", got.Summary)
+			f.ws.AssertNotCalled(t, "Authorize", mock.Anything)
+		})
+	}
 }
 
 // Calls batched in the declining turn were planned before the model saw the
