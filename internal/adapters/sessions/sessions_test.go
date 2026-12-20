@@ -418,3 +418,100 @@ func TestAppendRepairsUnterminatedTail(t *testing.T) {
 		})
 	}
 }
+
+func TestScanRejectsMissingAndZeroMode(t *testing.T) {
+	for _, mode := range []string{"", `,"Mode":0`} {
+		t.Run(fmt.Sprintf("mode=%q", mode), func(t *testing.T) {
+			s := store(t, zerowrap.Logger{})
+			const id = "20261220-120000-000001"
+			recent := start.Add(2 * time.Hour)
+			valid := domain.SessionEvent{Type: domain.SessionEventTitle, At: recent.UTC(), Mode: domain.ModeHeadless, Title: "kept"}
+			seed(t, s, id, command(recent, "valid"), valid)
+			path := filepath.Join(s.dir, id+fileSuffix)
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = fmt.Fprintf(f, `{"Type":"title","At":%q,"Title":"ignored"%s}`+"\n", start.Format(time.RFC3339), mode)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+			infos, err := s.Recent(1)
+			require.NoError(t, err)
+			require.Equal(t, []domain.SessionInfo{{ID: id, Mode: domain.ModeHeadless, Started: recent.UTC(), Last: recent.UTC(), Title: "kept", Commands: 1}}, infos)
+			n, err := s.Prune(recent, time.Hour)
+			require.NoError(t, err)
+			require.Zero(t, n)
+			require.FileExists(t, path)
+		})
+	}
+}
+
+func TestRejectHardLinkedSessionFile(t *testing.T) {
+	s := store(t, zerowrap.Logger{})
+	target := filepath.Join(t.TempDir(), "external")
+	original := []byte("original content\n")
+	require.NoError(t, os.WriteFile(target, original, 0o600))
+	require.NoError(t, os.Chmod(target, 0o644))
+	const id = "20261220-120000-000001"
+	require.NoError(t, os.Link(target, filepath.Join(s.dir, id+fileSuffix)))
+	_, err := s.Read(id, 0)
+	require.ErrorContains(t, err, "unsafe session file")
+	_, err = s.openLog(id, os.O_RDWR|os.O_APPEND)
+	require.ErrorContains(t, err, "unsafe session file")
+	info, err := os.Stat(target)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, original, got)
+}
+
+func TestScanRecordSizeBoundary(t *testing.T) {
+	for _, size := range []int{maxRecordSize - 1, maxRecordSize, maxRecordSize + 1} {
+		for _, newline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/newline=%t", size, newline), func(t *testing.T) {
+				s := store(t, zerowrap.Logger{})
+				const id = "20261220-120000-000001"
+				event := command(start, "")
+				empty, err := json.Marshal(event)
+				require.NoError(t, err)
+				event.Text = strings.Repeat("x", size-len(empty))
+				line, err := json.Marshal(event)
+				require.NoError(t, err)
+				require.Len(t, line, size)
+				if newline {
+					line = append(line, '\n')
+				}
+				require.NoError(t, os.WriteFile(filepath.Join(s.dir, id+fileSuffix), line, 0o600))
+				events, err := s.events(id)
+				require.NoError(t, err)
+				if size > maxRecordSize {
+					require.Empty(t, events)
+				} else {
+					require.Equal(t, []domain.SessionEvent{event}, events)
+				}
+			})
+		}
+	}
+}
+
+func TestAppendSucceedsWhenLockReleasedDuringRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := store(t, zerowrap.Logger{})
+		log, _, err := s.Open(start, domain.ModeDesktop, time.Minute)
+		require.NoError(t, err)
+		other, err := os.Open(filepath.Join(s.dir, log.ID()+fileSuffix))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, other.Close()) })
+		fd := int(other.Fd())
+		require.NoError(t, syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB))
+		unlocked := make(chan error, 1)
+		before := time.Now()
+		time.AfterFunc(lockDelay+lockDelay/2, func() { unlocked <- syscall.Flock(fd, syscall.LOCK_UN) })
+		require.NoError(t, log.Append(command(start, "written after retry")))
+		require.Equal(t, 2*lockDelay, time.Since(before))
+		require.NoError(t, <-unlocked)
+		require.NoError(t, log.Close())
+		got, err := s.Read(log.ID(), 0)
+		require.NoError(t, err)
+		require.Equal(t, "> user: written after retry", got)
+	})
+}

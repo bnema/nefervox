@@ -58,6 +58,14 @@ func TestAgentSessionRecording(t *testing.T) {
 				title := "private title"
 				const image = "private image bytes"
 				now := time.Now()
+				advance := func() {
+					if tt.step == 0 {
+						return
+					}
+					done := make(chan struct{})
+					time.AfterFunc(tt.step, func() { close(done) })
+					<-done
+				}
 				errFor := func(op string) error {
 					if tt.storeOp == op {
 						return storageErr
@@ -83,7 +91,7 @@ func TestAgentSessionRecording(t *testing.T) {
 				f.ws.EXPECT().Run(mock.Anything, domain.Action{Tool: domain.ToolLook}).Return(imageResult, tt.runErr).Once()
 				guard := errors.Is(tt.runErr, domain.ErrUserTakeover)
 				f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
-					time.Sleep(tt.step)
+					advance()
 					got := act(look)
 					require.Equal(t, tt.runErr != nil, got.IsError)
 					if tt.runErr == nil {
@@ -92,12 +100,12 @@ func TestAgentSessionRecording(t *testing.T) {
 					if guard {
 						return 1, nil
 					}
-					time.Sleep(tt.step)
+					advance()
 					require.False(t, act(finish).IsError)
 					return 2, nil
 				})
 				if !guard {
-					f.ws.EXPECT().Keep(mock.Anything).RunAndReturn(func(context.Context) (string, error) { time.Sleep(tt.step); return "artifact", nil }).Once()
+					f.ws.EXPECT().Keep(mock.Anything).RunAndReturn(func(context.Context) (string, error) { advance(); return "artifact", nil }).Once()
 				}
 
 				state, sessionID, appended := "new", id, 0

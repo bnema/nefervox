@@ -149,6 +149,11 @@ func ownedByUser(info os.FileInfo) bool {
 	return ok && int(stat.Uid) == os.Getuid()
 }
 
+func privateRegularFile(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return info.Mode().IsRegular() && ok && int(stat.Uid) == os.Getuid() && stat.Nlink == 1
+}
+
 func (s *Store) openFile(id string, flags int) (*os.File, error) {
 	path, err := s.path(id)
 	if err != nil {
@@ -159,7 +164,7 @@ func (s *Store) openFile(id string, flags int) (*os.File, error) {
 		return nil, err
 	}
 	info, err := file.Stat()
-	if err == nil && (!info.Mode().IsRegular() || !ownedByUser(info)) {
+	if err == nil && !privateRegularFile(info) {
 		err = errors.New("unsafe session file")
 	}
 	if err == nil && info.Mode() != 0o600 {
@@ -260,7 +265,7 @@ func parseEvent(line []byte) (domain.SessionEvent, bool) {
 }
 
 func validMetadata(event domain.SessionEvent) bool {
-	return !event.At.IsZero() && (event.Mode == domain.ModeNone || event.Mode == domain.ModeDesktop || event.Mode == domain.ModeHeadless)
+	return !event.At.IsZero() && (event.Mode == domain.ModeDesktop || event.Mode == domain.ModeHeadless)
 }
 
 func (s *Store) Recent(limit int) ([]domain.SessionInfo, error) {
