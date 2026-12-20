@@ -47,6 +47,9 @@ type Options struct {
 	// Log receives bubble failures, which never stop the pill; the zero
 	// Logger discards.
 	Log zerowrap.Logger
+	// OnReportFrame is an optional nonblocking hook on the owner goroutine,
+	// called when the compositor acknowledges the settled report frame.
+	OnReportFrame func()
 }
 
 // Overlay implements ports.Overlay. Show never blocks.
@@ -182,8 +185,10 @@ type owner struct {
 	closed bool
 	// bubble is the message bubble's surface ID, zero without one;
 	// bubbleClosed says the compositor closed it.
-	bubble       neferclient.SurfaceID
-	bubbleClosed bool
+	bubble        neferclient.SurfaceID
+	bubbleClosed  bool
+	reportFrame   bool
+	onReportFrame func()
 }
 
 // Closed: the compositor closed a surface. Without the pill the overlay
@@ -194,6 +199,13 @@ func (w *owner) Closed(id neferclient.SurfaceID) {
 		w.closed = true
 	case w.bubble:
 		w.bubbleClosed = true
+	}
+}
+
+func (w *owner) Frame(id neferclient.SurfaceID) {
+	if id == w.bubble && w.reportFrame && w.onReportFrame != nil {
+		w.reportFrame = false
+		w.onReportFrame()
 	}
 }
 
@@ -219,6 +231,7 @@ type BubbleSurface interface {
 
 // connHost is the BubbleHost of a live connection.
 type connHost struct {
+	owner  *owner
 	conn   *neferclient.Conn
 	router *gui.Router
 	m      *model
@@ -263,7 +276,12 @@ func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 	}
 	s = gui.NewSurface(h.conn, surf, cfgGUI, h.m, func(f *nefergui.Frame, m *model) {
 		_, _, scale := surf.Size()
-		m.layout.view(f, m, time.Now(), scale)
+		now := time.Now()
+		m.layout.view(f, m, now, scale)
+		if h.owner.onReportFrame != nil && len(m.stack.entries) != 0 {
+			e := m.stack.entries[0]
+			h.owner.reportFrame = e.message.kind == bubbleReport && now.Sub(e.enteredAt) >= bubbleIn
+		}
 	})
 	h.router.Add(s)
 	return &hosted{Surface: s, router: h.router}, nil
@@ -292,6 +310,7 @@ type bubble struct {
 	width, height int32
 	estimated     bool
 	reportBox     bubbleBox
+	surfaceReport uint64
 }
 
 func reportCaps(outputs []neferclient.Output) (w, maxH int32) {
@@ -356,7 +375,10 @@ func (b *bubble) sync(measure *nefergui.Renderer, now time.Time) {
 		h += box.h + stackGap
 	}
 	b.m.layout.boxes = boxes
-	if b.s != nil && b.width == w && b.height == h {
+	report := stack.reportID()
+	// A replacement creates a new renderer and loses its scroll state. Keep
+	// the report's surface while older cards expire; input rects still shrink.
+	if b.s != nil && b.surfaceReport == report && (report != 0 || b.width == w && b.height == h) {
 		return
 	}
 	b.close()
@@ -366,6 +388,8 @@ func (b *bubble) sync(measure *nefergui.Renderer, now time.Time) {
 		return
 	}
 	b.s, b.width, b.height = s, w, h
+	b.surfaceReport = report
+	b.w.reportFrame = false
 	b.w.bubble, b.w.bubbleClosed = s.ID(), false
 	b.m.stack.hover(false, now)
 }
@@ -492,10 +516,10 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 	}
 	// The input region stays the click-through one from the layer config.
 	s = gui.NewSurface(conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true}}, m, viewNow)
-	w := &owner{id: s.ID()}
+	w := &owner{id: s.ID(), onReportFrame: opts.OnReportFrame}
 	router := gui.NewRouter(w)
 	router.Add(s)
-	b.host, b.w = &connHost{conn: conn, router: router, m: m, log: opts.Log}, w
+	b.host, b.w = &connHost{owner: w, conn: conn, router: router, m: m, log: opts.Log}, w
 
 	show := func(v domain.View) {
 		now := time.Now()

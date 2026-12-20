@@ -23,6 +23,10 @@ func NewBubbleDriver(host BubbleHost, log zerowrap.Logger) *BubbleDriver {
 // Show sets the view and syncs the bubble, sized by the estimate.
 func (d *BubbleDriver) Show(v domain.View, now time.Time) {
 	d.b.m.set(v, now)
+	if v.Report {
+		w, h := reportCaps(nil)
+		d.b.reportBox = bubbleBox{w, h}
+	}
 	d.b.sync(nil, now)
 }
 
@@ -35,3 +39,5 @@ func (d *BubbleDriver) Open() bool       { return d.b.s != nil }
 func (d *BubbleDriver) PillClosed() bool { return d.b.w.closed }
 
 const BubbleIn = bubbleIn
+
+func (d *BubbleDriver) Advance(now time.Time) { d.b.sync(nil, now) }

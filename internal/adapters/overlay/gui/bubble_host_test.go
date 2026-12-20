@@ -219,3 +219,21 @@ func TestBubbleFailureTextAtDebug(t *testing.T) {
 	assert.Equal(t, "debug", logged[1]["level"])
 	assert.Equal(t, "layer: no layer shell", logged[1]["err_text"])
 }
+
+func TestReportKeepsRendererWhenOlderBubbleExpires(t *testing.T) {
+	host := overlaymocks.NewMockBubbleHost(t)
+	log, _ := logger()
+	d := gui.NewBubbleDriver(host, log)
+	now := time.Now()
+	older := surface(t, 7, renderer(t))
+	host.EXPECT().Open(mock.Anything).Return(older, nil).Once()
+	d.Show(done("Older message"), now)
+	older.EXPECT().Close().Return(nil).Once()
+	report := surface(t, 8, renderer(t))
+	host.EXPECT().Open(mock.Anything).Return(report, nil).Once()
+	d.Show(domain.View{Phase: domain.PhaseDone, Report: true, Message: "Report"}, now)
+	// No extra Open or Close is expected: the renderer that owns the report
+	// scroll offset survives when the older card no longer needs space.
+	d.Advance(now.Add(time.Hour))
+	require.True(t, d.Open())
+}
