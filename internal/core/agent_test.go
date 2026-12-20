@@ -1007,3 +1007,102 @@ func TestAgentAskUser(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentDesktopBudgetBoundaries(t *testing.T) {
+	question := domain.ToolCall{Name: "ask_user", Args: []byte(`{"question":"Proceed?"}`)}
+	look := domain.ToolCall{Name: "look", Args: []byte(`{}`)}
+	zoom := domain.ToolCall{Name: "zoom", Args: []byte(`{"x":0,"y":0,"w":1,"h":1}`)}
+	for _, tc := range []struct {
+		name           string
+		first, blocked domain.ToolCall
+		actions, shots int
+	}{
+		{"question consumes action", question, look, 1, 2},
+		{"look blocks zoom", look, zoom, 2, 1},
+		{"zoom blocks look", zoom, look, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAgentFixture(t)
+			f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+			f.a.Modes[f.mode] = f.workspaces
+			f.set.Limits.MaxActions, f.set.Limits.MaxShots = tc.actions, tc.shots
+			f.ready()
+			if tc.first.Name == "ask_user" {
+				c := portsmocks.NewMockConfirmer(t)
+				f.a.Confirm = c
+				paused := f.ws.EXPECT().Pause().Return().Once()
+				asked := c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Proceed?", Question: true}).Return(true, nil).Once().NotBefore(paused)
+				f.ws.EXPECT().Resume().Return().Once().NotBefore(asked)
+			} else {
+				action, err := f.set.Parse(tc.first)
+				require.NoError(t, err)
+				f.ws.EXPECT().Run(mock.Anything, action).Return(domain.ToolResult{Text: "captured"}, nil).Once()
+			}
+			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+				require.False(t, act(tc.first).IsError)
+				require.Equal(t, domain.ToolResult{Text: domain.ErrAgentLimit.Error(), IsError: true}, act(tc.blocked))
+				return 2, nil
+			})
+			_, err := f.submit(t.Context())
+			require.ErrorIs(t, err, domain.ErrAgentLimit)
+		})
+	}
+}
+
+func TestAgentQuestionYesGrantsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		approve bool
+	}{
+		{"separate approvals accepted", true},
+		{"launch approval refused", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAgentFixture(t)
+			f.mode, f.set = domain.ModeDesktop, domain.DesktopTools()
+			f.a.Modes[f.mode] = f.workspaces
+			f.preflight()
+			ws := portsmocks.NewMockLaunchExecutor(t)
+			f.workspaces.EXPECT().Open(mock.Anything, true).Return(ws, nil).Once()
+			ws.EXPECT().Lost().Return(nil).Once()
+			ws.EXPECT().Brief().Return("brief").Once()
+			ws.EXPECT().Vision().Return(true).Once()
+			ws.EXPECT().Keep(mock.Anything).Return("", nil).Once()
+			ws.EXPECT().Close().Return(nil).Once()
+			f.planner.EXPECT().Begin(planMatches("request", "brief", true, f.set)).Return(f.conv).Once()
+			c := portsmocks.NewMockConfirmer(t)
+			f.a.Confirm = c
+			paused := ws.EXPECT().Pause().Return().Once()
+			asked := c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Proceed?", Question: true}).Return(true, nil).Once().NotBefore(paused)
+			resumed := ws.EXPECT().Resume().Return().Once().NotBefore(asked)
+			hand := domain.Action{Tool: domain.ToolTypeText, Text: "hello"}
+			handAuth := ws.EXPECT().Authorize(hand).Return("Approve typing?", true).Once().NotBefore(resumed)
+			paused = ws.EXPECT().Pause().Return().Once().NotBefore(handAuth)
+			asked = c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Approve typing?"}).Return(true, nil).Once().NotBefore(paused)
+			resumed = ws.EXPECT().Resume().Return().Once().NotBefore(asked)
+			granted := ws.EXPECT().Granted(hand).Return().Once().NotBefore(resumed)
+			typed := ws.EXPECT().Run(mock.Anything, hand).Return(domain.ToolResult{Text: "typed"}, nil).Once().NotBefore(granted)
+			launch := domain.Action{Tool: domain.ToolLaunch, App: "editor.desktop"}
+			listed := ws.EXPECT().HasApp(launch.App).Return(true).Once().NotBefore(typed)
+			launchAuth := ws.EXPECT().Authorize(launch).Return("Approve launch?", true).Once().NotBefore(listed)
+			paused = ws.EXPECT().Pause().Return().Once().NotBefore(launchAuth)
+			asked = c.EXPECT().Confirm(mock.Anything, domain.ConfirmRequest{Prompt: "Approve launch?"}).Return(tc.approve, nil).Once().NotBefore(paused)
+			resumed = ws.EXPECT().Resume().Return().Once().NotBefore(asked)
+			want := domain.ToolResult{Text: domain.ErrDeclined.Error(), IsError: true}
+			if tc.approve {
+				want = domain.ToolResult{Text: "launched"}
+				granted = ws.EXPECT().Granted(launch).Return().Once().NotBefore(resumed)
+				ws.EXPECT().Run(mock.Anything, launch).Return(want, nil).Once().NotBefore(granted)
+			}
+			f.turn(func(_ context.Context, act func(domain.ToolCall) domain.ToolResult) (int, error) {
+				require.Equal(t, domain.ToolResult{Text: "user answered yes"}, act(domain.ToolCall{Name: "ask_user", Args: []byte(`{"question":"Proceed?"}`)}))
+				require.Equal(t, domain.ToolResult{Text: "typed"}, act(domain.ToolCall{Name: "type_text", Args: []byte(`{"text":"hello"}`)}))
+				require.Equal(t, want, act(domain.ToolCall{Name: "launch", Args: []byte(`{"app":"editor.desktop"}`)}))
+				require.False(t, act(domain.ToolCall{Name: "finish", Args: []byte(`{"summary":"done","title":"Completed"}`)}).IsError)
+				return 4, nil
+			})
+			_, err := f.submit(t.Context())
+			require.NoError(t, err)
+		})
+	}
+}

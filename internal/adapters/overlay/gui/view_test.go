@@ -93,3 +93,24 @@ func TestQuestionBubble(t *testing.T) {
 		t.Fatalf("unexpected question bubble: %+v, title %q", msg, msg.title())
 	}
 }
+
+func TestEstimateCardTitle(t *testing.T) {
+	base := estimateCard(bubbleMessage{text: "Proceed?", kind: bubbleConfirm})
+	for _, tc := range []struct {
+		name  string
+		view  domain.View
+		extra int32
+	}{
+		{"approval", domain.View{Phase: domain.PhaseConfirm, Message: "Proceed?"}, 0},
+		{"question", domain.View{Phase: domain.PhaseConfirm, Message: "Proceed?", Question: true}, 21},
+		{"error", domain.View{Phase: domain.PhaseError, Message: "Proceed?"}, 21},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := base
+			want.h += tc.extra
+			if got := estimateCard(messageFor(tc.view)); got != want {
+				t.Errorf("estimate = %+v, want %+v", got, want)
+			}
+		})
+	}
+}

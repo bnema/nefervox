@@ -152,7 +152,7 @@ func estimateCard(msg bubbleMessage) bubbleBox {
 	for line := range strings.Lines(msg.text) {
 		lines += columns(line)/32 + 2
 	}
-	if msg.kind == bubbleError {
+	if msg.title() != "" {
 		lines++
 	}
 	return bubbleBox{bubbleMaxW, int32(24 + 2*bubbleBorder + 21*lines)}
