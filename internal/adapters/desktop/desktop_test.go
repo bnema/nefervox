@@ -172,6 +172,15 @@ func TestDesktopLookAndHighlight(t *testing.T) {
 	require.NotEmpty(t, got.Image)
 	_, err = x.Run(ctx, a)
 	require.NoError(t, err)
+	// Focus on another screen: the look no longer shows it. Run would stop
+	// on the focus change first, so check highlight's own test directly.
+	m := desktopModel()
+	m.Outputs = append(m.Outputs, outInfo{Name: "DP-2", LogicalW: 100, LogicalH: 50})
+	m.Windows[0].Activated, m.Windows[1].Activated = false, true
+	m.Windows[1].Outputs = []string{"DP-2"}
+	_, err = x.highlight(ctx, a, m)
+	require.ErrorIs(t, err, domain.ErrActionFailed)
+	require.ErrorContains(t, err, "call look")
 }
 
 func TestDesktopBrief(t *testing.T) {

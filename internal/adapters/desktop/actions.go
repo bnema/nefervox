@@ -207,7 +207,8 @@ func (x *executor) highlight(ctx context.Context, a domain.Action, m model) (dom
 		return domain.ToolResult{}, fmt.Errorf("%w: highlight is unavailable", domain.ErrActionFailed)
 	}
 	look, ok := x.looker.last()
-	if !ok || a.Area == nil {
+	// Like hand actions, the last look must show the screen that has focus.
+	if !ok || a.Area == nil || look.output != m.FocusedOutput() {
 		return domain.ToolResult{}, fmt.Errorf("%w: call look before highlighting an area", domain.ErrActionFailed)
 	}
 	out, ok := modelOutput(m, look.output)
