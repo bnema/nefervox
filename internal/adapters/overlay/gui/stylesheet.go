@@ -11,7 +11,7 @@ import (
 	"bnema.dev/nefervox/internal/domain"
 )
 
-// overlayCSS colors the report's Markdown spans. nefergui reads span colors
+// overlayCSS colors the report's Markdown spans. gui reads span colors
 // from the stylesheet only; every other overlay style is inline.
 const overlayCSS = `
 span.md-strong { color: #ffffff; }

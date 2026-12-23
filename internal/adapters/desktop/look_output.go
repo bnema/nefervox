@@ -6,15 +6,15 @@ import (
 	"fmt"
 	"sync"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/neferclient/capture"
+	"bnema.dev/libnefer/wayland"
+	"bnema.dev/libnefer/wayland/capture"
 
 	"bnema.dev/nefervox/internal/domain"
 )
 
 type outputCapturer interface {
 	// Outputs refreshes the output list. The slice is valid until the next call.
-	Outputs(ctx context.Context) ([]neferclient.Output, error)
+	Outputs(ctx context.Context) ([]wayland.Output, error)
 	// Capture selects an output by wl_output name. Unknown names yield ErrGone.
 	Capture(ctx context.Context, name string, dst *capture.Frame) error
 	Close() error
@@ -25,7 +25,7 @@ type outputCapturer interface {
 type WaylandOutputCapture struct {
 	display string
 	mu      sync.Mutex
-	conn    *neferclient.Conn
+	conn    *wayland.Conn
 	cp      *capture.OutputCapturer
 }
 
@@ -37,7 +37,7 @@ func NewWaylandOutputCapture(display string) *WaylandOutputCapture {
 	return &WaylandOutputCapture{display: display}
 }
 
-func (w *WaylandOutputCapture) Outputs(ctx context.Context) ([]neferclient.Output, error) {
+func (w *WaylandOutputCapture) Outputs(ctx context.Context) ([]wayland.Output, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.refresh(ctx); err != nil {
@@ -82,7 +82,7 @@ func (w *WaylandOutputCapture) refresh(ctx context.Context) error {
 		if w.display == "" {
 			return errors.New("an explicit Wayland display is required")
 		}
-		conn, err := neferclient.Connect(ctx, w.display)
+		conn, err := wayland.Connect(ctx, w.display)
 		if err != nil {
 			return err
 		}
@@ -124,7 +124,7 @@ func (w *WaylandOutputCapture) reset() error {
 	return err
 }
 
-func findWaylandOutput(outputs []neferclient.Output, name string) (neferclient.Output, bool) {
+func findWaylandOutput(outputs []wayland.Output, name string) (wayland.Output, bool) {
 	if name != "" {
 		for _, out := range outputs {
 			if out.Name == name {
@@ -132,7 +132,7 @@ func findWaylandOutput(outputs []neferclient.Output, name string) (neferclient.O
 			}
 		}
 	}
-	return neferclient.Output{}, false
+	return wayland.Output{}, false
 }
 
 type lastLook struct {

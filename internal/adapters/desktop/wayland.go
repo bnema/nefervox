@@ -9,9 +9,9 @@ import (
 	"time"
 
 	ext "bnema.dev/go-wayland-bindings/client/extworkspace"
-	"bnema.dev/go-wayland-bindings/client/wayland"
+	wlproto "bnema.dev/go-wayland-bindings/client/wayland"
 	wlr "bnema.dev/go-wayland-bindings/client/wlrforeigntoplevelmanagement"
-	"bnema.dev/neferclient"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/wlturbo/wl"
 	"bnema.dev/zerowrap"
 
@@ -167,14 +167,14 @@ func (c *wlClient) ActivateWorkspace(ctx context.Context, output string, n int) 
 // protocol reader (or inside Roundtrip); they enqueue events, never query
 // Conn or send requests. Destructors run after the owner applies the events.
 type wlSession struct {
-	conn                                *neferclient.Conn
+	conn                                *wayland.Conn
 	builder                             *modelBuilder
 	client                              *wlClient
 	windows                             map[uint64]*wlr.ForeignToplevelHandle
 	workspaceHandles                    map[uint32]*ext.ExtWorkspaceHandle
 	toplevels                           *wlr.ForeignToplevelManager
 	workspaces                          *ext.ExtWorkspaceManager
-	seat                                *wayland.Seat
+	seat                                *wlproto.Seat
 	outputs                             map[uint32]outInfo
 	toplevelFinished, workspaceFinished bool
 	cleanup                             []func() error
@@ -236,7 +236,7 @@ func (s *wlSession) publish() {
 
 func (c *wlClient) run(ctx context.Context, display string, log zerowrap.Logger, ready chan<- error) {
 	defer close(c.lost)
-	conn, err := neferclient.Connect(ctx, display)
+	conn, err := wayland.Connect(ctx, display)
 	if err != nil {
 		ready <- fmt.Errorf("%w: connect: %w", domain.ErrDesktopUnavailable, err)
 		return
@@ -335,7 +335,7 @@ func (s *wlSession) bind() error {
 		m.OnToplevel(s.onToplevel)
 		return m
 	})
-	if errors.Is(err, neferclient.ErrGlobalNotFound) {
+	if errors.Is(err, wayland.ErrGlobalNotFound) {
 		return fmt.Errorf("%w: %w", errForeignToplevelUnavailable, err)
 	}
 	if err == nil && version < 3 {
@@ -352,10 +352,10 @@ func (s *wlSession) bind() error {
 		m.OnFinished(func() { s.enqueue(func() { s.workspaceFinished = true }) })
 		return m
 	})
-	if err != nil && !errors.Is(err, neferclient.ErrGlobalNotFound) {
+	if err != nil && !errors.Is(err, wayland.ErrGlobalNotFound) {
 		return fmt.Errorf("bind ext-workspace: %w", err)
 	}
-	s.seat, _, err = s.conn.Bind(wayland.SeatInterface, 1, wayland.NewSeat)
+	s.seat, _, err = s.conn.Bind(wlproto.SeatInterface, 1, wlproto.NewSeat)
 	if err != nil {
 		return fmt.Errorf("bind wl_seat: %w", err)
 	}

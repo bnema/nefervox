@@ -3,8 +3,8 @@ package highlight
 import (
 	"context"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/wayland"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -34,10 +34,10 @@ func (d *WorkerDriver) Measured() bool { return d.w.measured }
 func StartWith(dial func(context.Context) (LayerHost, error)) *Highlighter { return start(dial) }
 
 // LayerFor is the layer config of h with a label of w x lh.
-func LayerFor(h domain.Highlight, w, lh int) neferclient.LayerConfig {
+func LayerFor(h domain.Highlight, w, lh int) wayland.LayerConfig {
 	cfg, _ := plan(h, w, lh)
 	return cfg
 }
 
 // LabelSize measures label with r, or estimates it when r is nil.
-func LabelSize(r *nefergui.Renderer, label string) (int, int) { return labelSize(r, label) }
+func LabelSize(r *gui.Renderer, label string) (int, int) { return labelSize(r, label) }

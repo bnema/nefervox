@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"bnema.dev/nefergui"
-	"bnema.dev/nefergui/neferguitest"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/gui/guitest"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -18,9 +18,9 @@ const longSummary = "J'ai amené Firefox ici et je l'ai mis au premier plan. Je 
 	"les téléchargements récents, car cela demande un clic ou un raccourci clavier et je ne peux ni " +
 	"cliquer ni taper."
 
-func testRenderer(t *testing.T) *nefergui.Renderer {
+func testRenderer(t *testing.T) *gui.Renderer {
 	t.Helper()
-	r, err := neferguitest.NewRenderer(nefergui.RendererConfig{})
+	r, err := guitest.NewRenderer(gui.RendererConfig{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = r.Close() })
 	return r
@@ -28,7 +28,7 @@ func testRenderer(t *testing.T) *nefergui.Renderer {
 
 // span is the extent of keyed element key along a line of the last
 // committed layout: x from 0 to w at height y, or y from 0 to h at x.
-func span(r *nefergui.Renderer, key string, n int, at func(i int) (x, y float64)) (lo, hi int, ok bool) {
+func span(r *gui.Renderer, key string, n int, at func(i int) (x, y float64)) (lo, hi int, ok bool) {
 	lo, hi = -1, -1
 	for i := range n {
 		if x, y := at(i); r.HitWithin(x, y, key) {
@@ -41,11 +41,11 @@ func span(r *nefergui.Renderer, key string, n int, at func(i int) (x, y float64)
 	return lo, hi, lo >= 0
 }
 
-func renderAt(t *testing.T, r *nefergui.Renderer, w, h int, m *model, v func(*nefergui.Frame, *model)) {
+func renderAt(t *testing.T, r *gui.Renderer, w, h int, m *model, v func(*gui.Frame, *model)) {
 	t.Helper()
 	r.Resize(w, h, 1)
 	r.Invalidate() // a new model at the same size still rebuilds
-	var out nefergui.Output
+	var out gui.Output
 	ok, err := r.Render(&out, m, v)
 	require.NoError(t, err)
 	require.True(t, ok)

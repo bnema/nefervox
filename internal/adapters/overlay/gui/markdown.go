@@ -3,7 +3,7 @@ package gui
 import (
 	"strings"
 
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -35,7 +35,7 @@ const (
 type mdBlock struct {
 	kind  mdKind
 	text  string
-	spans []nefergui.Span
+	spans []gui.Span
 }
 
 const mdBulletPrefix = "• "
@@ -115,13 +115,13 @@ func prefixed(kind mdKind, prefix, rest string) mdBlock {
 // as "label (url)". The spans cover the bold text, the code and the url, in
 // byte offsets of the returned text. Unbalanced or empty markers stay as
 // written.
-func parseInline(line string) (string, []nefergui.Span) {
+func parseInline(line string) (string, []gui.Span) {
 	var b strings.Builder
-	var spans []nefergui.Span
+	var spans []gui.Span
 	add := func(s, class string) {
 		start := b.Len()
 		b.WriteString(s)
-		spans = append(spans, nefergui.Span{Start: start, End: b.Len(), Class: class})
+		spans = append(spans, gui.Span{Start: start, End: b.Len(), Class: class})
 	}
 	for i := 0; i < len(line); {
 		rest := line[i:]

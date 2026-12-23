@@ -19,13 +19,13 @@ import (
 	"time"
 
 	imv2 "bnema.dev/go-wayland-bindings/client/inputmethod"
-	"bnema.dev/go-wayland-bindings/client/wayland"
+	wlproto "bnema.dev/go-wayland-bindings/client/wayland"
 	wlr "bnema.dev/go-wayland-bindings/client/wlrforeigntoplevelmanagement"
 	"bnema.dev/libnefer/ai"
 	"bnema.dev/libnefer/control"
 	"bnema.dev/libnefer/control/unixsock"
 	"bnema.dev/libnefer/session"
-	"bnema.dev/neferclient"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/wlturbo/wl"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -256,17 +256,17 @@ func TestDesktopStandardProtocols(t *testing.T) {
 // reports its committed text as user input that is not virtual, the same as
 // a physical keyboard: it stands in for the user.
 type inputMethod struct {
-	conn  *neferclient.Conn
+	conn  *wayland.Conn
 	im    *imv2.InputMethod
 	dones atomic.Uint32
 }
 
 func newInputMethod(t *testing.T, ctx context.Context, display string) *inputMethod {
 	t.Helper()
-	conn, err := neferclient.Connect(ctx, display)
+	conn, err := wayland.Connect(ctx, display)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
-	seat, _, err := conn.Bind(wayland.SeatInterface, 1, wayland.NewSeat)
+	seat, _, err := conn.Bind(wlproto.SeatInterface, 1, wlproto.NewSeat)
 	require.NoError(t, err)
 	mgr, _, err := conn.Bind(imv2.InputMethodManagerInterface, 1, imv2.NewInputMethodManager)
 	require.NoError(t, err)
@@ -613,7 +613,7 @@ func watchTitle(t *testing.T, ctx context.Context, display, want string) <-chan 
 	t.Helper()
 	// The control Window type has no title. Listen for OSC-2's effect on
 	// the isolated session's foreign-toplevel protocol instead.
-	conn, err := neferclient.Connect(ctx, display)
+	conn, err := wayland.Connect(ctx, display)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
 	title := make(chan struct{}, 1)

@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"bnema.dev/go-wayland-bindings/client/virtualkeyboard"
-	"bnema.dev/go-wayland-bindings/client/wayland"
+	wlproto "bnema.dev/go-wayland-bindings/client/wayland"
 	"bnema.dev/go-wayland-bindings/client/wlrvirtualpointer"
-	"bnema.dev/neferclient"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/wlturbo/wl"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -34,8 +34,8 @@ type hands struct {
 	display  string
 	mu       sync.Mutex
 	closed   bool
-	conn     *neferclient.Conn
-	seat     *wayland.Seat
+	conn     *wayland.Conn
+	seat     *wlproto.Seat
 	manager  *wlrvirtualpointer.VirtualPointerManager
 	pointers map[string]screenPointer
 	keyboard *virtualkeyboard.VirtualKeyboard
@@ -144,12 +144,12 @@ func (h *hands) open(ctx context.Context) error {
 	if h.display == "" {
 		return errors.New("an explicit Wayland display is required")
 	}
-	conn, err := neferclient.Connect(ctx, h.display)
+	conn, err := wayland.Connect(ctx, h.display)
 	if err != nil {
 		return err
 	}
 	h.conn = conn
-	h.seat, _, err = conn.Bind(wayland.SeatInterface, 1, wayland.NewSeat)
+	h.seat, _, err = conn.Bind(wlproto.SeatInterface, 1, wlproto.NewSeat)
 	if err != nil {
 		return errors.Join(fmt.Errorf("bind wl_seat: %w", err), h.reset())
 	}

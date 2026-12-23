@@ -7,8 +7,8 @@ package highlighthostmocks
 import (
 	"time"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/nefervox/internal/adapters/highlight"
 	mock "github.com/stretchr/testify/mock"
 )
@@ -138,7 +138,7 @@ func (_c *MockLayerHost_Dispatch_Call) RunAndReturn(run func() error) *MockLayer
 }
 
 // Open provides a mock function for the type MockLayerHost
-func (_mock *MockLayerHost) Open(cfg neferclient.LayerConfig, draw func(*nefergui.Frame)) (highlight.Layer, error) {
+func (_mock *MockLayerHost) Open(cfg wayland.LayerConfig, draw func(*gui.Frame)) (highlight.Layer, error) {
 	ret := _mock.Called(cfg, draw)
 
 	if len(ret) == 0 {
@@ -147,17 +147,17 @@ func (_mock *MockLayerHost) Open(cfg neferclient.LayerConfig, draw func(*nefergu
 
 	var r0 highlight.Layer
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(neferclient.LayerConfig, func(*nefergui.Frame)) (highlight.Layer, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(wayland.LayerConfig, func(*gui.Frame)) (highlight.Layer, error)); ok {
 		return returnFunc(cfg, draw)
 	}
-	if returnFunc, ok := ret.Get(0).(func(neferclient.LayerConfig, func(*nefergui.Frame)) highlight.Layer); ok {
+	if returnFunc, ok := ret.Get(0).(func(wayland.LayerConfig, func(*gui.Frame)) highlight.Layer); ok {
 		r0 = returnFunc(cfg, draw)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(highlight.Layer)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(neferclient.LayerConfig, func(*nefergui.Frame)) error); ok {
+	if returnFunc, ok := ret.Get(1).(func(wayland.LayerConfig, func(*gui.Frame)) error); ok {
 		r1 = returnFunc(cfg, draw)
 	} else {
 		r1 = ret.Error(1)
@@ -171,21 +171,21 @@ type MockLayerHost_Open_Call struct {
 }
 
 // Open is a helper method to define mock.On call
-//   - cfg neferclient.LayerConfig
-//   - draw func(*nefergui.Frame)
+//   - cfg wayland.LayerConfig
+//   - draw func(*gui.Frame)
 func (_e *MockLayerHost_Expecter) Open(cfg any, draw any) *MockLayerHost_Open_Call {
 	return &MockLayerHost_Open_Call{Call: _e.mock.On("Open", cfg, draw)}
 }
 
-func (_c *MockLayerHost_Open_Call) Run(run func(cfg neferclient.LayerConfig, draw func(*nefergui.Frame))) *MockLayerHost_Open_Call {
+func (_c *MockLayerHost_Open_Call) Run(run func(cfg wayland.LayerConfig, draw func(*gui.Frame))) *MockLayerHost_Open_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 neferclient.LayerConfig
+		var arg0 wayland.LayerConfig
 		if args[0] != nil {
-			arg0 = args[0].(neferclient.LayerConfig)
+			arg0 = args[0].(wayland.LayerConfig)
 		}
-		var arg1 func(*nefergui.Frame)
+		var arg1 func(*gui.Frame)
 		if args[1] != nil {
-			arg1 = args[1].(func(*nefergui.Frame))
+			arg1 = args[1].(func(*gui.Frame))
 		}
 		run(
 			arg0,
@@ -200,7 +200,7 @@ func (_c *MockLayerHost_Open_Call) Return(layer highlight.Layer, err error) *Moc
 	return _c
 }
 
-func (_c *MockLayerHost_Open_Call) RunAndReturn(run func(cfg neferclient.LayerConfig, draw func(*nefergui.Frame)) (highlight.Layer, error)) *MockLayerHost_Open_Call {
+func (_c *MockLayerHost_Open_Call) RunAndReturn(run func(cfg wayland.LayerConfig, draw func(*gui.Frame)) (highlight.Layer, error)) *MockLayerHost_Open_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -464,19 +464,19 @@ func (_c *MockLayer_Draw_Call) RunAndReturn(run func() error) *MockLayer_Draw_Ca
 }
 
 // Renderer provides a mock function for the type MockLayer
-func (_mock *MockLayer) Renderer() *nefergui.Renderer {
+func (_mock *MockLayer) Renderer() *gui.Renderer {
 	ret := _mock.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for Renderer")
 	}
 
-	var r0 *nefergui.Renderer
-	if returnFunc, ok := ret.Get(0).(func() *nefergui.Renderer); ok {
+	var r0 *gui.Renderer
+	if returnFunc, ok := ret.Get(0).(func() *gui.Renderer); ok {
 		r0 = returnFunc()
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*nefergui.Renderer)
+			r0 = ret.Get(0).(*gui.Renderer)
 		}
 	}
 	return r0
@@ -499,12 +499,12 @@ func (_c *MockLayer_Renderer_Call) Run(run func()) *MockLayer_Renderer_Call {
 	return _c
 }
 
-func (_c *MockLayer_Renderer_Call) Return(renderer *nefergui.Renderer) *MockLayer_Renderer_Call {
+func (_c *MockLayer_Renderer_Call) Return(renderer *gui.Renderer) *MockLayer_Renderer_Call {
 	_c.Call.Return(renderer)
 	return _c
 }
 
-func (_c *MockLayer_Renderer_Call) RunAndReturn(run func() *nefergui.Renderer) *MockLayer_Renderer_Call {
+func (_c *MockLayer_Renderer_Call) RunAndReturn(run func() *gui.Renderer) *MockLayer_Renderer_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"bnema.dev/go-wayland-bindings/client/virtualkeyboard"
-	"bnema.dev/neferclient"
+	"bnema.dev/libnefer/wayland"
 
 	"bnema.dev/nefervox/internal/adapters/sink/vkbd"
 	"bnema.dev/nefervox/internal/domain"
@@ -27,7 +27,7 @@ type keyboardDevice interface {
 }
 
 type handKeyboard struct {
-	conn     *neferclient.Conn
+	conn     *wayland.Conn
 	validate func() error
 	*virtualkeyboard.VirtualKeyboard
 }

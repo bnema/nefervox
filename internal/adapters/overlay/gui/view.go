@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -188,39 +188,39 @@ func cssBar(h float64) string {
 }
 
 // view draws the pill for the current phase.
-func view(f *nefergui.Frame, m *model, now time.Time) {
-	pill := f.Root(nefergui.Inline(cssRoot)).Row(nefergui.Key("pill"), nefergui.Inline(cssPill))
+func view(f *gui.Frame, m *model, now time.Time) {
+	pill := f.Root(gui.Inline(cssRoot)).Row(gui.Key("pill"), gui.Inline(cssPill))
 	t := now.Sub(m.since).Seconds()
 	switch m.v.Phase {
 	case domain.PhaseRecording:
 		// A slow red pulse says "listening" even in silence.
-		pill.Box(nefergui.Key("dot"), nefergui.Inline(cssDot("#ff4d4f", 0.65+0.35*math.Cos(t*math.Pi))))
+		pill.Box(gui.Key("dot"), gui.Inline(cssDot("#ff4d4f", 0.65+0.35*math.Cos(t*math.Pi))))
 		if label := modeLabel(m.v.Mode); label != "" {
-			pill.Text(label, nefergui.Key("mode"), nefergui.Inline(cssMode))
+			pill.Text(label, gui.Key("mode"), gui.Inline(cssMode))
 		}
-		wave := pill.Row(nefergui.Key("wave"), nefergui.Inline(cssWave))
+		wave := pill.Row(gui.Key("wave"), gui.Inline(cssWave))
 		for i, l := range m.levels {
-			wave.Box(nefergui.Key(barKeys[i]), nefergui.Inline(cssBar(3+math.Pow(l, 1.6)*19)))
+			wave.Box(gui.Key(barKeys[i]), gui.Inline(cssBar(3+math.Pow(l, 1.6)*19)))
 		}
 		el := int(now.Sub(m.v.Started).Seconds())
-		pill.Text(fmt.Sprintf("%d:%02d", el/60, el%60), nefergui.Key("time"), nefergui.Inline(cssTime))
+		pill.Text(fmt.Sprintf("%d:%02d", el/60, el%60), gui.Key("time"), gui.Inline(cssTime))
 	case domain.PhaseTranscribing, domain.PhaseWorking:
 		for i := range 3 {
 			a := 0.35 + 0.65*math.Max(0, math.Sin(t*2*math.Pi-float64(i)*0.9))
-			pill.Box(nefergui.Key(tdotKeys[i]), nefergui.Inline(cssDot("#f2f2f2", a)))
+			pill.Box(gui.Key(tdotKeys[i]), gui.Inline(cssDot("#f2f2f2", a)))
 		}
-		pill.Text(phaseLabel(m.v.Phase), nefergui.Key("label"), nefergui.Inline(cssLabel))
+		pill.Text(phaseLabel(m.v.Phase), gui.Key("label"), gui.Inline(cssLabel))
 	case domain.PhaseDone:
 		// A summary goes to the bubble: the pill just confirms.
-		pill.Text("✓", nefergui.Key("label"), nefergui.Inline(cssLabel))
+		pill.Text("✓", gui.Key("label"), gui.Inline(cssLabel))
 	case domain.PhaseConfirm:
-		pill.Box(nefergui.Key("dot"), nefergui.Inline(cssDot("#ffb300", 1)))
-		pill.Text("Confirm?", nefergui.Key("label"), nefergui.Inline(cssLabel))
+		pill.Box(gui.Key("dot"), gui.Inline(cssDot("#ffb300", 1)))
+		pill.Text("Confirm?", gui.Key("label"), gui.Inline(cssLabel))
 	case domain.PhaseError:
-		pill.Box(nefergui.Key("dot"), nefergui.Inline(cssDot("#ff8a80", 1)))
-		pill.Text("Error", nefergui.Key("label"), nefergui.Inline(cssError))
+		pill.Box(gui.Key("dot"), gui.Inline(cssDot("#ff8a80", 1)))
+		pill.Text("Error", gui.Key("label"), gui.Inline(cssError))
 	default:
-		pill.Text(" ", nefergui.Key("label"))
+		pill.Text(" ", gui.Key("label"))
 	}
 }
 

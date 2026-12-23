@@ -3,7 +3,7 @@ package gui
 import (
 	"time"
 
-	"bnema.dev/neferclient"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -14,7 +14,7 @@ import (
 type BubbleDriver struct{ b *bubble }
 
 // PillID is the pill's surface ID in a BubbleDriver.
-const PillID neferclient.SurfaceID = 1
+const PillID wayland.SurfaceID = 1
 
 func NewBubbleDriver(host BubbleHost, log zerowrap.Logger) *BubbleDriver {
 	return &BubbleDriver{&bubble{host: host, w: &owner{id: PillID}, m: newModel(false), log: log}}
@@ -32,7 +32,7 @@ func (d *BubbleDriver) Show(v domain.View, now time.Time) {
 
 func (d *BubbleDriver) Draw(_ time.Time)           { d.b.draw() }
 func (d *BubbleDriver) Animate(now time.Time) bool { return d.b.nextFrame(now) == tick }
-func (d *BubbleDriver) Closed(id neferclient.SurfaceID) {
+func (d *BubbleDriver) Closed(id wayland.SurfaceID) {
 	d.b.w.Closed(id)
 }
 func (d *BubbleDriver) Open() bool       { return d.b.s != nil }

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
-	"bnema.dev/nefergui/neferguitest"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/gui/guitest"
+	"bnema.dev/libnefer/wayland"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -20,9 +20,9 @@ const menuLabel = "Menu > Téléchargements"
 
 var labelled = domain.Highlight{Output: "DP-1", OutputW: 1920, OutputH: 1080, Rect: domain.Rect{X: 1890, Y: 14, W: 16, H: 16}, Label: menuLabel}
 
-func renderer(t *testing.T) *nefergui.Renderer {
+func renderer(t *testing.T) *gui.Renderer {
 	t.Helper()
-	r, err := neferguitest.NewRenderer(nefergui.RendererConfig{Transparent: true})
+	r, err := guitest.NewRenderer(gui.RendererConfig{Transparent: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
 	return r
@@ -31,7 +31,7 @@ func renderer(t *testing.T) *nefergui.Renderer {
 // sized matches the layer config of region with a label of w x h.
 func sized(region domain.Highlight, w, h int) any {
 	want := highlight.LayerFor(region, w, h)
-	return mock.MatchedBy(func(cfg neferclient.LayerConfig) bool {
+	return mock.MatchedBy(func(cfg wayland.LayerConfig) bool {
 		return cfg.Width == want.Width && cfg.Height == want.Height && cfg.Margin == want.Margin
 	})
 }
@@ -176,7 +176,7 @@ func TestWorkerCancelledAfterOpen(t *testing.T) {
 	w := highlight.NewWorkerDriver(t.Context(), host)
 	ctx, cancel := context.WithCancel(t.Context())
 	host.EXPECT().Open(mock.Anything, mock.Anything).
-		Run(func(neferclient.LayerConfig, func(*nefergui.Frame)) { cancel() }).Return(s, nil).Once()
+		Run(func(wayland.LayerConfig, func(*gui.Frame)) { cancel() }).Return(s, nil).Once()
 	s.EXPECT().Close().Return(nil).Once()
 	require.ErrorIs(t, w.Show(ctx, labelled), context.Canceled)
 	require.Nil(t, w.Shown())

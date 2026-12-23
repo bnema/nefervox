@@ -4,17 +4,17 @@ import (
 	"math"
 	"testing"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
-	"bnema.dev/nefergui/neferguitest"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/gui/guitest"
+	"bnema.dev/libnefer/wayland"
 	"github.com/stretchr/testify/require"
 
 	"bnema.dev/nefervox/internal/domain"
 )
 
-func testRenderer(t *testing.T) *nefergui.Renderer {
+func testRenderer(t *testing.T) *gui.Renderer {
 	t.Helper()
-	r, err := neferguitest.NewRenderer(base)
+	r, err := guitest.NewRenderer(base)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
 	return r
@@ -23,7 +23,7 @@ func testRenderer(t *testing.T) *nefergui.Renderer {
 const menuLabel = "Menu > Téléchargements"
 
 // screen returns b, surface-local in cfg, in output pixels.
-func screen(cfg neferclient.LayerConfig, b box) box {
+func screen(cfg wayland.LayerConfig, b box) box {
 	return box{b.X + int(cfg.Margin[3]), b.Y + int(cfg.Margin[0]), b.W, b.H}
 }
 
@@ -39,10 +39,10 @@ func overlaps(a, b box) bool {
 // surface on the output holding the ring and the whole callout, the ring
 // around the target with a gap, the callout outside the ring with its tail
 // between them.
-func requireLayout(t *testing.T, h domain.Highlight, cfg neferclient.LayerConfig, m model, lw, lh int) {
+func requireLayout(t *testing.T, h domain.Highlight, cfg wayland.LayerConfig, m model, lw, lh int) {
 	t.Helper()
 	require.Equal(t, h.Output, cfg.Output)
-	require.Equal(t, neferclient.KeyboardNone, cfg.Keyboard)
+	require.Equal(t, wayland.KeyboardNone, cfg.Keyboard)
 	require.NotNil(t, cfg.InputRects)
 	require.Empty(t, cfg.InputRects, "click-through")
 	surface := box{0, 0, int(cfg.Width), int(cfg.Height)}
@@ -287,7 +287,7 @@ func TestLabelEstimateCoversMeasure(t *testing.T) {
 
 // span is the extent of keyed element key along a line of the last
 // committed layout.
-func span(r *nefergui.Renderer, key string, n int, at func(i int) (x, y float64)) (lo, hi int, ok bool) {
+func span(r *gui.Renderer, key string, n int, at func(i int) (x, y float64)) (lo, hi int, ok bool) {
 	lo, hi = -1, -1
 	for i := range n {
 		if x, y := at(i); r.HitWithin(x, y, key) {
@@ -319,7 +319,7 @@ func TestViewLayout(t *testing.T) {
 		w, ht := int(cfg.Width), int(cfg.Height)
 		r.Resize(w, ht, 1)
 		r.Invalidate()
-		var out nefergui.Output
+		var out gui.Output
 		ok, err := r.Render(&out, &m, view)
 		require.NoError(t, err)
 		require.True(t, ok)

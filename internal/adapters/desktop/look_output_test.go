@@ -10,8 +10,8 @@ import (
 	"math"
 	"testing"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/neferclient/capture"
+	"bnema.dev/libnefer/wayland"
+	"bnema.dev/libnefer/wayland/capture"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -30,7 +30,7 @@ func TestOutputLookSize(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			c := newOutputCaptureDouble(t)
-			c.EXPECT().Outputs(ctx).Return([]neferclient.Output{{Name: "DP-1", LogicalWidth: int32(tt.lw), LogicalHeight: int32(tt.lh)}}, nil).Once()
+			c.EXPECT().Outputs(ctx).Return([]wayland.Output{{Name: "DP-1", LogicalWidth: int32(tt.lw), LogicalHeight: int32(tt.lh)}}, nil).Once()
 			c.EXPECT().Capture(ctx, "DP-1", mock.Anything).Run(func(_ context.Context, _ string, f *capture.Frame) {
 				f.Resize(tt.fw, tt.fh, tt.fw*4, formatXRGB8888)
 			}).Return(nil).Once()
@@ -101,9 +101,9 @@ func TestOutputLookErrors(t *testing.T) {
 				cancel()
 			}
 			c := newOutputCaptureDouble(t)
-			var outputs []neferclient.Output
+			var outputs []wayland.Output
 			if !tt.missing && tt.listErr == nil {
-				outputs = []neferclient.Output{{Name: "DP-1", LogicalWidth: 100, LogicalHeight: 50}}
+				outputs = []wayland.Output{{Name: "DP-1", LogicalWidth: 100, LogicalHeight: 50}}
 			}
 			c.EXPECT().Outputs(ctx).Return(outputs, tt.listErr).Once()
 			if len(outputs) != 0 {

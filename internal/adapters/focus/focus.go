@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	wlr "bnema.dev/go-wayland-bindings/client/wlrforeigntoplevelmanagement"
-	"bnema.dev/neferclient"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/wlturbo/wl"
 
 	"bnema.dev/nefervox/internal/ports"
@@ -51,13 +51,13 @@ func (Watcher) Watch(ctx context.Context) (ports.FocusWatch, error) {
 // and queue destructor requests for the owner.
 func (w *watch) run(ctx context.Context, ready chan<- error) {
 	defer close(w.done)
-	conn, err := neferclient.Connect(ctx, "")
+	conn, err := wayland.Connect(ctx, "")
 	if err != nil {
 		ready <- fmt.Errorf("connect: %w", err)
 		return
 	}
 	defer func() { w.err = errors.Join(w.err, conn.Close()) }()
-	// Like neferclient's setup, interrupt blocking roundtrips on cancellation.
+	// Like libnefer/wayland's setup, interrupt blocking roundtrips on cancellation.
 	setupCanceled := make(chan struct{})
 	cancelSetup := context.AfterFunc(ctx, func() {
 		_ = conn.Display().Close()

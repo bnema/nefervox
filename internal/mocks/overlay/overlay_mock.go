@@ -7,8 +7,8 @@ package overlaymocks
 import (
 	"time"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
+	gui0 "bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/nefervox/internal/adapters/overlay/gui"
 	mock "github.com/stretchr/testify/mock"
 )
@@ -50,7 +50,7 @@ func (_m *MockBubbleHost) EXPECT() *MockBubbleHost_Expecter {
 }
 
 // Open provides a mock function for the type MockBubbleHost
-func (_mock *MockBubbleHost) Open(cfg neferclient.LayerConfig) (gui.BubbleSurface, error) {
+func (_mock *MockBubbleHost) Open(cfg wayland.LayerConfig) (gui.BubbleSurface, error) {
 	ret := _mock.Called(cfg)
 
 	if len(ret) == 0 {
@@ -59,17 +59,17 @@ func (_mock *MockBubbleHost) Open(cfg neferclient.LayerConfig) (gui.BubbleSurfac
 
 	var r0 gui.BubbleSurface
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(neferclient.LayerConfig) (gui.BubbleSurface, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(wayland.LayerConfig) (gui.BubbleSurface, error)); ok {
 		return returnFunc(cfg)
 	}
-	if returnFunc, ok := ret.Get(0).(func(neferclient.LayerConfig) gui.BubbleSurface); ok {
+	if returnFunc, ok := ret.Get(0).(func(wayland.LayerConfig) gui.BubbleSurface); ok {
 		r0 = returnFunc(cfg)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(gui.BubbleSurface)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(neferclient.LayerConfig) error); ok {
+	if returnFunc, ok := ret.Get(1).(func(wayland.LayerConfig) error); ok {
 		r1 = returnFunc(cfg)
 	} else {
 		r1 = ret.Error(1)
@@ -83,16 +83,16 @@ type MockBubbleHost_Open_Call struct {
 }
 
 // Open is a helper method to define mock.On call
-//   - cfg neferclient.LayerConfig
+//   - cfg wayland.LayerConfig
 func (_e *MockBubbleHost_Expecter) Open(cfg any) *MockBubbleHost_Open_Call {
 	return &MockBubbleHost_Open_Call{Call: _e.mock.On("Open", cfg)}
 }
 
-func (_c *MockBubbleHost_Open_Call) Run(run func(cfg neferclient.LayerConfig)) *MockBubbleHost_Open_Call {
+func (_c *MockBubbleHost_Open_Call) Run(run func(cfg wayland.LayerConfig)) *MockBubbleHost_Open_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 neferclient.LayerConfig
+		var arg0 wayland.LayerConfig
 		if args[0] != nil {
-			arg0 = args[0].(neferclient.LayerConfig)
+			arg0 = args[0].(wayland.LayerConfig)
 		}
 		run(
 			arg0,
@@ -106,7 +106,7 @@ func (_c *MockBubbleHost_Open_Call) Return(bubbleSurface gui.BubbleSurface, err 
 	return _c
 }
 
-func (_c *MockBubbleHost_Open_Call) RunAndReturn(run func(cfg neferclient.LayerConfig) (gui.BubbleSurface, error)) *MockBubbleHost_Open_Call {
+func (_c *MockBubbleHost_Open_Call) RunAndReturn(run func(cfg wayland.LayerConfig) (gui.BubbleSurface, error)) *MockBubbleHost_Open_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -280,18 +280,18 @@ func (_c *MockBubbleSurface_Draw_Call) RunAndReturn(run func() error) *MockBubbl
 }
 
 // ID provides a mock function for the type MockBubbleSurface
-func (_mock *MockBubbleSurface) ID() neferclient.SurfaceID {
+func (_mock *MockBubbleSurface) ID() wayland.SurfaceID {
 	ret := _mock.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for ID")
 	}
 
-	var r0 neferclient.SurfaceID
-	if returnFunc, ok := ret.Get(0).(func() neferclient.SurfaceID); ok {
+	var r0 wayland.SurfaceID
+	if returnFunc, ok := ret.Get(0).(func() wayland.SurfaceID); ok {
 		r0 = returnFunc()
 	} else {
-		r0 = ret.Get(0).(neferclient.SurfaceID)
+		r0 = ret.Get(0).(wayland.SurfaceID)
 	}
 	return r0
 }
@@ -313,12 +313,12 @@ func (_c *MockBubbleSurface_ID_Call) Run(run func()) *MockBubbleSurface_ID_Call 
 	return _c
 }
 
-func (_c *MockBubbleSurface_ID_Call) Return(surfaceID neferclient.SurfaceID) *MockBubbleSurface_ID_Call {
+func (_c *MockBubbleSurface_ID_Call) Return(surfaceID wayland.SurfaceID) *MockBubbleSurface_ID_Call {
 	_c.Call.Return(surfaceID)
 	return _c
 }
 
-func (_c *MockBubbleSurface_ID_Call) RunAndReturn(run func() neferclient.SurfaceID) *MockBubbleSurface_ID_Call {
+func (_c *MockBubbleSurface_ID_Call) RunAndReturn(run func() wayland.SurfaceID) *MockBubbleSurface_ID_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -357,19 +357,19 @@ func (_c *MockBubbleSurface_Invalidate_Call) RunAndReturn(run func()) *MockBubbl
 }
 
 // Renderer provides a mock function for the type MockBubbleSurface
-func (_mock *MockBubbleSurface) Renderer() *nefergui.Renderer {
+func (_mock *MockBubbleSurface) Renderer() *gui0.Renderer {
 	ret := _mock.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for Renderer")
 	}
 
-	var r0 *nefergui.Renderer
-	if returnFunc, ok := ret.Get(0).(func() *nefergui.Renderer); ok {
+	var r0 *gui0.Renderer
+	if returnFunc, ok := ret.Get(0).(func() *gui0.Renderer); ok {
 		r0 = returnFunc()
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*nefergui.Renderer)
+			r0 = ret.Get(0).(*gui0.Renderer)
 		}
 	}
 	return r0
@@ -392,12 +392,12 @@ func (_c *MockBubbleSurface_Renderer_Call) Run(run func()) *MockBubbleSurface_Re
 	return _c
 }
 
-func (_c *MockBubbleSurface_Renderer_Call) Return(renderer *nefergui.Renderer) *MockBubbleSurface_Renderer_Call {
+func (_c *MockBubbleSurface_Renderer_Call) Return(renderer *gui0.Renderer) *MockBubbleSurface_Renderer_Call {
 	_c.Call.Return(renderer)
 	return _c
 }
 
-func (_c *MockBubbleSurface_Renderer_Call) RunAndReturn(run func() *nefergui.Renderer) *MockBubbleSurface_Renderer_Call {
+func (_c *MockBubbleSurface_Renderer_Call) RunAndReturn(run func() *gui0.Renderer) *MockBubbleSurface_Renderer_Call {
 	_c.Call.Return(run)
 	return _c
 }

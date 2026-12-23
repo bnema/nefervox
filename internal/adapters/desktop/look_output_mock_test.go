@@ -7,8 +7,8 @@ package desktop
 import (
 	"context"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/neferclient/capture"
+	"bnema.dev/libnefer/wayland"
+	"bnema.dev/libnefer/wayland/capture"
 	mock "github.com/stretchr/testify/mock"
 )
 
@@ -156,23 +156,23 @@ func (_c *outputCaptureDouble_Close_Call) RunAndReturn(run func() error) *output
 }
 
 // Outputs provides a mock function for the type outputCaptureDouble
-func (_mock *outputCaptureDouble) Outputs(ctx context.Context) ([]neferclient.Output, error) {
+func (_mock *outputCaptureDouble) Outputs(ctx context.Context) ([]wayland.Output, error) {
 	ret := _mock.Called(ctx)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Outputs")
 	}
 
-	var r0 []neferclient.Output
+	var r0 []wayland.Output
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context) ([]neferclient.Output, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context) ([]wayland.Output, error)); ok {
 		return returnFunc(ctx)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context) []neferclient.Output); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context) []wayland.Output); ok {
 		r0 = returnFunc(ctx)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]neferclient.Output)
+			r0 = ret.Get(0).([]wayland.Output)
 		}
 	}
 	if returnFunc, ok := ret.Get(1).(func(context.Context) error); ok {
@@ -207,12 +207,12 @@ func (_c *outputCaptureDouble_Outputs_Call) Run(run func(ctx context.Context)) *
 	return _c
 }
 
-func (_c *outputCaptureDouble_Outputs_Call) Return(outputs []neferclient.Output, err error) *outputCaptureDouble_Outputs_Call {
+func (_c *outputCaptureDouble_Outputs_Call) Return(outputs []wayland.Output, err error) *outputCaptureDouble_Outputs_Call {
 	_c.Call.Return(outputs, err)
 	return _c
 }
 
-func (_c *outputCaptureDouble_Outputs_Call) RunAndReturn(run func(ctx context.Context) ([]neferclient.Output, error)) *outputCaptureDouble_Outputs_Call {
+func (_c *outputCaptureDouble_Outputs_Call) RunAndReturn(run func(ctx context.Context) ([]wayland.Output, error)) *outputCaptureDouble_Outputs_Call {
 	_c.Call.Return(run)
 	return _c
 }

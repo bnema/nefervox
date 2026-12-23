@@ -1,5 +1,5 @@
 // Package gui draws the dictation pill as a wlr-layer-shell surface with
-// NeferGUI, and messages as a speech bubble on a second layer
+// libnefer/gui, and messages as a speech bubble on a second layer
 // surface next to the pill, sized to the whole text. The surfaces take no
 // keyboard focus and no pointer input, so the window being dictated into
 // keeps its focus.
@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/neferclient/gui"
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/gui/host"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/zerowrap"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -121,20 +121,20 @@ func (o *Overlay) Err() error {
 	return o.err
 }
 
-func layer(top bool) neferclient.LayerConfig {
-	cfg := neferclient.LayerConfig{
+func layer(top bool) wayland.LayerConfig {
+	cfg := wayland.LayerConfig{
 		Namespace:     "nefervox",
-		Level:         neferclient.LayerOverlay,
-		Anchors:       neferclient.AnchorBottom,
-		Keyboard:      neferclient.KeyboardNone,
+		Level:         wayland.LayerOverlay,
+		Anchors:       wayland.AnchorBottom,
+		Keyboard:      wayland.KeyboardNone,
 		ExclusiveZone: -1,
-		InputRects:    []neferclient.Rect{}, // click-through
+		InputRects:    []wayland.Rect{}, // click-through
 		Width:         surfaceW,
 		Height:        surfaceH,
 		Margin:        [4]int32{0, 0, margin, 0},
 	}
 	if top {
-		cfg.Anchors = neferclient.AnchorTop
+		cfg.Anchors = wayland.AnchorTop
 		cfg.Margin = [4]int32{margin, 0, 0, 0}
 	}
 	return cfg
@@ -143,7 +143,7 @@ func layer(top bool) neferclient.LayerConfig {
 // bubbleLayer places the bubble surface of w by h logical pixels on the
 // pill's edge, right past the pill. The bubble rises bubbleSlide away from
 // the pill as it appears and rests there.
-func bubbleLayer(top bool, w, h int32) neferclient.LayerConfig {
+func bubbleLayer(top bool, w, h int32) wayland.LayerConfig {
 	cfg := layer(top)
 	cfg.Namespace = "nefervox-bubble"
 	cfg.Width, cfg.Height = w, h
@@ -179,16 +179,16 @@ func columns(s string) int {
 	return n
 }
 
-// owner is the app handler behind the gui.Router; everything runs on run's
+// owner is the app handler behind the host.Router; everything runs on run's
 // goroutine. NopHandler drops Handler.Error: non-fatal event failures (an
 // output that could not be bound, say) never stop the overlay.
 type owner struct {
-	neferclient.NopHandler
-	id     neferclient.SurfaceID
+	wayland.NopHandler
+	id     wayland.SurfaceID
 	closed bool
 	// bubble is the message bubble's surface ID, zero without one;
 	// bubbleClosed says the compositor closed it.
-	bubble           neferclient.SurfaceID
+	bubble           wayland.SurfaceID
 	bubbleClosed     bool
 	reportFrame      bool
 	onReportFrame    func()
@@ -198,7 +198,7 @@ type owner struct {
 
 // Closed: the compositor closed a surface. Without the pill the overlay
 // stops; without the bubble the message is just not shown.
-func (w *owner) Closed(id neferclient.SurfaceID) {
+func (w *owner) Closed(id wayland.SurfaceID) {
 	switch id {
 	case w.id:
 		w.closed = true
@@ -207,7 +207,7 @@ func (w *owner) Closed(id neferclient.SurfaceID) {
 	}
 }
 
-func (w *owner) Frame(id neferclient.SurfaceID) {
+func (w *owner) Frame(id wayland.SurfaceID) {
 	if id == w.bubble && w.reportFrame {
 		w.reportFrame = false
 		if w.onReportFrame != nil {
@@ -219,18 +219,18 @@ func (w *owner) Frame(id neferclient.SurfaceID) {
 	}
 }
 
-func viewNow(f *nefergui.Frame, m *model) { view(f, m, time.Now()) }
+func viewNow(f *gui.Frame, m *model) { view(f, m, time.Now()) }
 
 // BubbleHost opens the bubble's layer surfaces, hosted on the overlay's
 // connection and drawing the overlay's model.
 type BubbleHost interface {
-	Open(cfg neferclient.LayerConfig) (BubbleSurface, error)
+	Open(cfg wayland.LayerConfig) (BubbleSurface, error)
 }
 
 // BubbleSurface is one hosted bubble surface; Close also stops hosting it.
 type BubbleSurface interface {
-	ID() neferclient.SurfaceID
-	Renderer() *nefergui.Renderer
+	ID() wayland.SurfaceID
+	Renderer() *gui.Renderer
 	Invalidate()
 	Draw() error
 	Wake() <-chan struct{}
@@ -242,34 +242,34 @@ type BubbleSurface interface {
 // connHost is the BubbleHost of a live connection.
 type connHost struct {
 	owner  *owner
-	conn   *neferclient.Conn
-	router *gui.Router
+	conn   *wayland.Conn
+	router *host.Router
 	m      *model
 	log    zerowrap.Logger
 	styles string // stylesheet path, empty without one
 }
 
-func dismissReportAt(stack *messageStack, r *nefergui.Renderer, x, y float64, now time.Time) bool {
+func dismissReportAt(stack *messageStack, r *gui.Renderer, x, y float64, now time.Time) bool {
 	id := stack.reportID()
 	return id != 0 && r.HitWithin(x, y, closeKey(id)) && stack.dismissReport(id, now)
 }
 
-func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
+func (h *connHost) Open(cfg wayland.LayerConfig) (BubbleSurface, error) {
 	surf, err := h.conn.NewLayerSurface(cfg)
 	if err != nil {
 		return nil, err
 	}
-	var s *gui.Surface[model]
-	cfgGUI := gui.Config{Renderer: nefergui.RendererConfig{Transparent: true, Styles: h.styles}, InputRegion: true,
-		OnPointer: func(ev *neferclient.PointerEvent) bool {
+	var s *host.Surface[model]
+	cfgGUI := host.Config{Renderer: gui.RendererConfig{Transparent: true, Styles: h.styles}, InputRegion: true,
+		OnPointer: func(ev *wayland.PointerEvent) bool {
 			now := time.Now()
 			if h.m.stack.reportID() == 0 {
-				h.m.stack.hover(ev.Kind != neferclient.PointerLeave, now)
+				h.m.stack.hover(ev.Kind != wayland.PointerLeave, now)
 			}
 			// The seat records BTN_LEFT's press serial before dispatching here.
 			// Copy synchronously on the owner goroutine using that serial.
 			const buttonLeft = 0x110
-			if r := s.Renderer(); r != nil && ev.Kind == neferclient.PointerButton && ev.Button == buttonLeft && ev.Pressed {
+			if r := s.Renderer(); r != nil && ev.Kind == wayland.PointerButton && ev.Button == buttonLeft && ev.Pressed {
 				if dismissReportAt(&h.m.stack, r, ev.X, ev.Y, now) {
 					return true
 				}
@@ -285,7 +285,7 @@ func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 			return h.m.stack.reportID() == 0 // Let the renderer handle report scrolling.
 		},
 	}
-	s = gui.NewSurface(h.conn, surf, cfgGUI, h.m, func(f *nefergui.Frame, m *model) {
+	s = host.NewSurface(h.conn, surf, cfgGUI, h.m, func(f *gui.Frame, m *model) {
 		width, _, scale := surf.Size()
 		now := time.Now()
 		m.layout.view(f, m, now, scale)
@@ -301,8 +301,8 @@ func (h *connHost) Open(cfg neferclient.LayerConfig) (BubbleSurface, error) {
 
 // hosted is a bubble surface the router feeds until Close.
 type hosted struct {
-	*gui.Surface[model]
-	router *gui.Router
+	*host.Surface[model]
+	router *host.Router
 }
 
 func (s *hosted) Close() error {
@@ -325,7 +325,7 @@ type bubble struct {
 	surfaceReport uint64
 }
 
-func reportCaps(outputs []neferclient.Output) (w, maxH int32) {
+func reportCaps(outputs []wayland.Output) (w, maxH int32) {
 	var width, height int32
 	for _, o := range outputs {
 		if o.LogicalWidth <= 0 || o.LogicalHeight <= 0 {
@@ -349,7 +349,7 @@ func (b *bubble) drained(reportDismissed bool) bool {
 }
 
 // sync measures added entries and only replaces the layer when its size changes.
-func (b *bubble) sync(measure *nefergui.Renderer, now time.Time) {
+func (b *bubble) sync(measure *gui.Renderer, now time.Time) {
 	stack := &b.m.stack
 	stack.expire(now)
 	if len(stack.entries) == 0 {
@@ -499,14 +499,14 @@ func (b *bubble) draw() {
 
 func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-chan struct{}, reporting *atomic.Bool) (err error) {
 	defer reporting.Store(false)
-	conn, err := neferclient.Connect(ctx, opts.Display)
+	conn, err := wayland.Connect(ctx, opts.Display)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return fmt.Errorf("overlay: connect: %w", err)
 	}
-	var s *gui.Surface[model]
+	var s *host.Surface[model]
 	m := newModel(opts.Top)
 	m.stack.log = opts.Log
 	b := &bubble{m: m, top: opts.Top, log: opts.Log}
@@ -534,9 +534,9 @@ func run(ctx context.Context, opts Options, views <-chan domain.View, drain <-ch
 		return fmt.Errorf("overlay: surface: %w", err)
 	}
 	// The input region stays the click-through one from the layer config.
-	s = gui.NewSurface(conn, surf, gui.Config{Renderer: nefergui.RendererConfig{Transparent: true, Styles: styles.path}}, m, viewNow)
+	s = host.NewSurface(conn, surf, host.Config{Renderer: gui.RendererConfig{Transparent: true, Styles: styles.path}}, m, viewNow)
 	w := &owner{id: s.ID(), onReportFrame: opts.OnReportFrame, onReportGeometry: opts.OnReportGeometry}
-	router := gui.NewRouter(w)
+	router := host.NewRouter(w)
 	router.Add(s)
 	b.host, b.w = &connHost{owner: w, conn: conn, router: router, m: m, log: opts.Log, styles: styles.path}, w
 

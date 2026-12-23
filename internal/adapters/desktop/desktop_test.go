@@ -13,8 +13,8 @@ import (
 
 	"bnema.dev/libnefer/control"
 	"bnema.dev/libnefer/control/controltest"
-	"bnema.dev/neferclient"
-	"bnema.dev/neferclient/capture"
+	"bnema.dev/libnefer/wayland"
+	"bnema.dev/libnefer/wayland/capture"
 	"bnema.dev/zerowrap"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -162,7 +162,7 @@ func TestDesktopLookAndHighlight(t *testing.T) {
 	hl := portsmocks.NewMockHighlighter(t)
 	ctx := t.Context()
 	clear := hl.EXPECT().Clear().Return(errors.New("old highlight already gone")).Once()
-	outputs := cap.EXPECT().Outputs(ctx).Return([]neferclient.Output{{Name: "DP-1", LogicalWidth: 100, LogicalHeight: 50}}, nil).Once()
+	outputs := cap.EXPECT().Outputs(ctx).Return([]wayland.Output{{Name: "DP-1", LogicalWidth: 100, LogicalHeight: 50}}, nil).Once()
 	mock.InOrder(clear, outputs)
 	cap.EXPECT().Capture(ctx, "DP-1", mock.Anything).Run(func(_ context.Context, _ string, f *capture.Frame) { f.Resize(200, 100, 800, formatXRGB8888) }).Return(nil).Once()
 	hl.EXPECT().Show(ctx, domain.Highlight{Output: "DP-1", OutputW: 100, OutputH: 50, Rect: domain.Rect{X: 10, Y: 5, W: 20, H: 15}, Label: "target"}).Return(nil).Once()

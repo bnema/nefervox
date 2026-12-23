@@ -21,7 +21,7 @@ const (
 type iconPoint struct{ x, y float64 }
 
 // iconCache belongs to the overlay's render goroutine. Images are immutable
-// after creation so NeferGUI can reuse them by pointer identity.
+// after creation so gui can reuse them by pointer identity.
 type iconCache map[iconKey]*image.RGBA
 
 type iconKey struct {

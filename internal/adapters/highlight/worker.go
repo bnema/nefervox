@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -38,7 +38,7 @@ func (w *worker) apply(r request) error {
 		return err
 	}
 	// The shown surface's renderer, once it has one, measures the label.
-	var measure *nefergui.Renderer
+	var measure *gui.Renderer
 	if w.s != nil {
 		measure = w.s.Renderer()
 	}
@@ -76,7 +76,7 @@ func (w *worker) connect(ctx context.Context) error {
 // be opened the previous one stays and open fails.
 func (w *worker) open(region domain.Highlight, lw, lh int, measured bool) error {
 	cfg, m := plan(region, lw, lh)
-	s, err := w.host.Open(cfg, func(f *nefergui.Frame) { view(f, &m) })
+	s, err := w.host.Open(cfg, func(f *gui.Frame) { view(f, &m) })
 	if err != nil {
 		return fmt.Errorf("highlight: surface: %w", err)
 	}

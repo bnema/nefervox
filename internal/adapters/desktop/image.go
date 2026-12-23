@@ -9,7 +9,7 @@ import (
 	"image/png"
 	"math"
 
-	"bnema.dev/neferclient/capture"
+	"bnema.dev/libnefer/wayland/capture"
 
 	"bnema.dev/nefervox/internal/domain"
 )

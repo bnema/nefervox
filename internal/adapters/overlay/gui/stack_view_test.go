@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,11 +26,11 @@ func TestStackInputRects(t *testing.T) {
 			m.stack.add(bubbleMessage{text: "Newer", kind: bubbleError}, start)
 			m.layout = stackLayout{boxes: map[uint64]bubbleBox{1: {80, 32}, 2: {100, 32}}, icons: make(iconCache)}
 			r.Resize(200, 112, 1)
-			var out nefergui.Output
-			ok, err := r.Render(&out, m, func(f *nefergui.Frame, m *model) { m.layout.view(f, m, start.Add(bubbleIn), 2) })
+			var out gui.Output
+			ok, err := r.Render(&out, m, func(f *gui.Frame, m *model) { m.layout.view(f, m, start.Add(bubbleIn), 2) })
 			require.NoError(t, err)
 			require.True(t, ok)
-			assert.Equal(t, []nefergui.Rect{{X: 60, Y: tc.olderY, Width: 80, Height: 32}, {X: 50, Y: tc.newerY, Width: 100, Height: 32}}, out.InputRects)
+			assert.Equal(t, []gui.Rect{{X: 60, Y: tc.olderY, Width: 80, Height: 32}, {X: 50, Y: tc.newerY, Width: 100, Height: 32}}, out.InputRects)
 			for key := range m.layout.icons {
 				assert.Equal(t, 32, key.size)
 			}
@@ -75,10 +75,10 @@ func TestStackEntrance(t *testing.T) {
 		require.NoError(t, err)
 		m.layout = stackLayout{boxes: map[uint64]bubbleBox{1: box}, icons: make(iconCache)}
 		r.Resize(int(box.w), int(box.h)+2*stackGap, 1)
-		rectAt := func(elapsed time.Duration) nefergui.Rect {
+		rectAt := func(elapsed time.Duration) gui.Rect {
 			r.Invalidate()
-			var out nefergui.Output
-			_, err := r.Render(&out, m, func(f *nefergui.Frame, m *model) { m.layout.view(f, m, now.Add(elapsed), 1) })
+			var out gui.Output
+			_, err := r.Render(&out, m, func(f *gui.Frame, m *model) { m.layout.view(f, m, now.Add(elapsed), 1) })
 			require.NoError(t, err)
 			require.Len(t, out.InputRects, 1)
 			return out.InputRects[0]

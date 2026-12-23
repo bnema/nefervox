@@ -4,15 +4,15 @@ import (
 	"context"
 	"time"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/neferclient/gui"
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/gui/host"
+	"bnema.dev/libnefer/wayland"
 )
 
 // LayerHost is the worker's Wayland connection: it opens layer surfaces
 // that draw with draw and dispatches their events.
 type LayerHost interface {
-	Open(cfg neferclient.LayerConfig, draw func(*nefergui.Frame)) (Layer, error)
+	Open(cfg wayland.LayerConfig, draw func(*gui.Frame)) (Layer, error)
 	// Wake is ready when Dispatch has events to handle.
 	Wake() <-chan struct{}
 	Dispatch() error
@@ -23,7 +23,7 @@ type LayerHost interface {
 type Layer interface {
 	// Renderer is nil until the surface is configured and has dmabuf
 	// feedback.
-	Renderer() *nefergui.Renderer
+	Renderer() *gui.Renderer
 	Draw() error
 	Wake() <-chan struct{}
 	Timer() <-chan time.Time
@@ -36,39 +36,39 @@ type Layer interface {
 
 // dial connects a LayerHost to display ("" for the default display).
 func dial(ctx context.Context, display string) (LayerHost, error) {
-	conn, err := neferclient.Connect(ctx, display)
+	conn, err := wayland.Connect(ctx, display)
 	if err != nil {
 		return nil, err
 	}
 	o := &owner{}
-	return &connHost{conn: conn, router: gui.NewRouter(o), owner: o}, nil
+	return &connHost{conn: conn, router: host.NewRouter(o), owner: o}, nil
 }
 
 type owner struct {
-	neferclient.NopHandler
-	closed neferclient.SurfaceID
+	wayland.NopHandler
+	closed wayland.SurfaceID
 }
 
-func (o *owner) Closed(id neferclient.SurfaceID) { o.closed = id }
+func (o *owner) Closed(id wayland.SurfaceID) { o.closed = id }
 
 // connHost is the LayerHost of a live connection.
 type connHost struct {
-	conn   *neferclient.Conn
-	router *gui.Router
+	conn   *wayland.Conn
+	router *host.Router
 	owner  *owner
 }
 
 // drawing is a surface's model: the view it draws.
-type drawing struct{ draw func(*nefergui.Frame) }
+type drawing struct{ draw func(*gui.Frame) }
 
-func drawView(f *nefergui.Frame, d *drawing) { d.draw(f) }
+func drawView(f *gui.Frame, d *drawing) { d.draw(f) }
 
-func (h *connHost) Open(cfg neferclient.LayerConfig, draw func(*nefergui.Frame)) (Layer, error) {
+func (h *connHost) Open(cfg wayland.LayerConfig, draw func(*gui.Frame)) (Layer, error) {
 	surf, err := h.conn.NewLayerSurface(cfg)
 	if err != nil {
 		return nil, err
 	}
-	s := gui.NewSurface(h.conn, surf, gui.Config{Renderer: base}, &drawing{draw}, drawView)
+	s := host.NewSurface(h.conn, surf, host.Config{Renderer: base}, &drawing{draw}, drawView)
 	h.router.Add(s)
 	return &hosted{Surface: s, host: h}, nil
 }
@@ -79,7 +79,7 @@ func (h *connHost) Close() error          { return h.conn.Close() }
 
 // hosted is a surface the router feeds until Close.
 type hosted struct {
-	*gui.Surface[drawing]
+	*host.Surface[drawing]
 	host *connHost
 }
 

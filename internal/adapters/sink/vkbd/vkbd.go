@@ -11,8 +11,8 @@ import (
 	"unicode"
 
 	"bnema.dev/go-wayland-bindings/client/virtualkeyboard"
-	"bnema.dev/go-wayland-bindings/client/wayland"
-	"bnema.dev/neferclient"
+	wlproto "bnema.dev/go-wayland-bindings/client/wayland"
+	"bnema.dev/libnefer/wayland"
 	"golang.org/x/sys/unix"
 
 	"bnema.dev/nefervox/internal/ports"
@@ -49,7 +49,7 @@ type Emitter interface {
 }
 
 type waylandEmitter struct {
-	conn *neferclient.Conn
+	conn *wayland.Conn
 	kb   *virtualkeyboard.VirtualKeyboard
 }
 
@@ -110,7 +110,7 @@ func newSession(out Emitter) *session {
 	return &session{out: out, mapping: newKeymapState(), start: time.Now()}
 }
 func openSession(ctx context.Context) (_ *session, err error) {
-	conn, err := neferclient.Connect(ctx, "")
+	conn, err := wayland.Connect(ctx, "")
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
@@ -119,7 +119,7 @@ func openSession(ctx context.Context) (_ *session, err error) {
 			err = errors.Join(err, conn.Close())
 		}
 	}()
-	seat, _, err := conn.Bind(wayland.SeatInterface, 1, wayland.NewSeat)
+	seat, _, err := conn.Bind(wlproto.SeatInterface, 1, wlproto.NewSeat)
 	if err != nil {
 		return nil, fmt.Errorf("bind wl_seat: %w", err)
 	}
@@ -238,7 +238,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 
 // UploadKeymap sends the keymap through a sealed memfd and waits until the
 // compositor has it.
-func UploadKeymap(ctx context.Context, conn *neferclient.Conn, kb *virtualkeyboard.VirtualKeyboard, km string) error {
+func UploadKeymap(ctx context.Context, conn *wayland.Conn, kb *virtualkeyboard.VirtualKeyboard, km string) error {
 	fd, err := unix.MemfdCreate("nefervox-keymap", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
 		return fmt.Errorf("keymap memfd: %w", err)

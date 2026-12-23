@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/wayland"
 	"bnema.dev/zerowrap"
 	"github.com/stretchr/testify/require"
 
@@ -17,13 +17,13 @@ import (
 func TestReportCaps(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		outputs []neferclient.Output
+		outputs []wayland.Output
 		want    bubbleBox
 	}{
-		{"single", []neferclient.Output{{LogicalWidth: 1024, LogicalHeight: 640}}, bubbleBox{460, 384}},
-		{"mixed HiDPI and unknown", []neferclient.Output{{LogicalWidth: 1200, LogicalHeight: 900, Scale: 2}, {LogicalWidth: 1920, LogicalHeight: 800}, {LogicalWidth: 1}}, bubbleBox{540, 480}},
+		{"single", []wayland.Output{{LogicalWidth: 1024, LogicalHeight: 640}}, bubbleBox{460, 384}},
+		{"mixed HiDPI and unknown", []wayland.Output{{LogicalWidth: 1200, LogicalHeight: 900, Scale: 2}, {LogicalWidth: 1920, LogicalHeight: 800}, {LogicalWidth: 1}}, bubbleBox{540, 480}},
 		{"fallback", nil, bubbleBox{576, 432}},
-		{"720 cap", []neferclient.Output{{LogicalWidth: 1920, LogicalHeight: 1080}}, bubbleBox{720, 648}},
+		{"720 cap", []wayland.Output{{LogicalWidth: 1920, LogicalHeight: 1080}}, bubbleBox{720, 648}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, h := reportCaps(tc.outputs)
@@ -52,11 +52,11 @@ func TestReportPersistsCopiesAndCloses(t *testing.T) {
 	box := bubbleBox{460, 384}
 	m.layout = stackLayout{boxes: map[uint64]bubbleBox{id: box}, icons: make(iconCache)}
 	r.Resize(int(box.w), int(box.h)+2*stackGap, 1)
-	var out nefergui.Output
-	_, err := r.Render(&out, m, func(f *nefergui.Frame, m *model) { m.layout.view(f, m, now, 1) })
+	var out gui.Output
+	_, err := r.Render(&out, m, func(f *gui.Frame, m *model) { m.layout.view(f, m, now, 1) })
 	require.NoError(t, err)
-	require.Equal(t, []nefergui.Rect{{Y: stackGap, Width: box.w, Height: box.h}}, out.InputRects)
-	require.True(t, r.Input(&nefergui.Input{Kind: nefergui.InputPointerAxis, X: 30, Y: 55, DY: 40, Source: nefergui.AxisSourceFinger}), "report body accepts scrolling")
+	require.Equal(t, []gui.Rect{{Y: stackGap, Width: box.w, Height: box.h}}, out.InputRects)
+	require.True(t, r.Input(&gui.Input{Kind: gui.InputPointerAxis, X: 30, Y: 55, DY: 40, Source: gui.AxisSourceFinger}), "report body accepts scrolling")
 	clipboard := clipboardmocks.NewMockClipboard(t)
 	clipboard.EXPECT().SetClipboardText([]byte(full)).Return(nil).Once()
 	require.True(t, m.stack.copy(id, clipboard, now, zerowrap.Logger{}))

@@ -10,8 +10,8 @@ import (
 	"math"
 	"time"
 
-	"bnema.dev/neferclient"
-	"bnema.dev/nefergui"
+	"bnema.dev/libnefer/gui"
+	"bnema.dev/libnefer/wayland"
 
 	"bnema.dev/nefervox/internal/domain"
 )
@@ -168,7 +168,7 @@ type model struct {
 
 // plan lays out the ring around h's target and the label's callout, a pill
 // of labelW x labelH (ignored without a label), on one layer surface.
-func plan(h domain.Highlight, labelW, labelH int) (neferclient.LayerConfig, model) {
+func plan(h domain.Highlight, labelW, labelH int) (wayland.LayerConfig, model) {
 	ring, radius := ringBox(h)
 	m := model{Ring: ring, Radius: radius, Label: h.Label}
 	bounds := ring
@@ -180,10 +180,10 @@ func plan(h domain.Highlight, labelW, labelH int) (neferclient.LayerConfig, mode
 	shift(&m.Ring)
 	shift(&m.Callout)
 	shift(&m.Tail)
-	return neferclient.LayerConfig{
-		Output: h.Output, Namespace: "nefervox-highlight", Level: neferclient.LayerOverlay,
-		Anchors: neferclient.AnchorTop | neferclient.AnchorLeft, Keyboard: neferclient.KeyboardNone,
-		ExclusiveZone: -1, InputRects: []neferclient.Rect{},
+	return wayland.LayerConfig{
+		Output: h.Output, Namespace: "nefervox-highlight", Level: wayland.LayerOverlay,
+		Anchors: wayland.AnchorTop | wayland.AnchorLeft, Keyboard: wayland.KeyboardNone,
+		ExclusiveZone: -1, InputRects: []wayland.Rect{},
 		Margin: [4]int32{int32(bounds.Y), 0, 0, int32(bounds.X)},
 		Width:  int32(bounds.W), Height: int32(bounds.H),
 	}, m
@@ -282,7 +282,7 @@ func union(a, b box) box {
 // labelSize is the pill's logical size for label, 0 x 0 without one:
 // measured by r, or estimated generously when there is no renderer yet or measuring fails.
 // The view shrink-wraps the pill inside an estimated callout.
-func labelSize(r *nefergui.Renderer, label string) (w, h int) {
+func labelSize(r *gui.Renderer, label string) (w, h int) {
 	if label == "" {
 		return 0, 0
 	}
@@ -344,7 +344,7 @@ func run(ctx context.Context, dial func(context.Context) (LayerHost, error), req
 
 // base configures every renderer: the surface is transparent outside the
 // ring and the callout.
-var base = nefergui.RendererConfig{Transparent: true}
+var base = gui.RendererConfig{Transparent: true}
 
 const (
 	ringKey    = "ring"
@@ -353,9 +353,9 @@ const (
 	labelKey   = "label"
 )
 
-func view(f *nefergui.Frame, m *model) {
-	st := f.Root(nefergui.Inline("width:100%;height:100%")).Stack(nefergui.Inline("width:100%;height:100%"))
-	st.Box(nefergui.Key(ringKey), nefergui.Inline(fmt.Sprintf(cssRing, ringStroke, m.Radius))).
+func view(f *gui.Frame, m *model) {
+	st := f.Root(gui.Inline("width:100%;height:100%")).Stack(gui.Inline("width:100%;height:100%"))
+	st.Box(gui.Key(ringKey), gui.Inline(fmt.Sprintf(cssRing, ringStroke, m.Radius))).
 		Rect(float64(m.Ring.X), float64(m.Ring.Y), float64(m.Ring.W), float64(m.Ring.H))
 	if m.Label == "" {
 		return
@@ -365,19 +365,19 @@ func view(f *nefergui.Frame, m *model) {
 		if m.TailUp {
 			side = "bottom"
 		}
-		st.Box(nefergui.Key(tailKey), nefergui.Inline(fmt.Sprintf(cssTail, tailW/2, tailW/2, side, tailH))).
+		st.Box(gui.Key(tailKey), gui.Inline(fmt.Sprintf(cssTail, tailW/2, tailW/2, side, tailH))).
 			Rect(float64(m.Tail.X), float64(m.Tail.Y), float64(m.Tail.W), float64(m.Tail.H))
 	}
-	c := st.Row(nefergui.Key(calloutKey), nefergui.Inline(fmt.Sprintf(cssCallout, m.Justify))).
+	c := st.Row(gui.Key(calloutKey), gui.Inline(fmt.Sprintf(cssCallout, m.Justify))).
 		Rect(float64(m.Callout.X), float64(m.Callout.Y), float64(m.Callout.W), float64(m.Callout.H))
 	pill(c, m.Label)
 }
 
 // pillView is the label alone, as Measure sizes it.
-func pillView(f *nefergui.Frame, label *string) {
-	pill(f.Root(nefergui.Inline("display:flex;flex-direction:row;align-items:flex-start")), *label)
+func pillView(f *gui.Frame, label *string) {
+	pill(f.Root(gui.Inline("display:flex;flex-direction:row;align-items:flex-start")), *label)
 }
 
-func pill(n nefergui.Node, label string) {
-	n.Text(label, nefergui.Key(labelKey), nefergui.Inline(cssPill))
+func pill(n gui.Node, label string) {
+	n.Text(label, gui.Key(labelKey), gui.Inline(cssPill))
 }
