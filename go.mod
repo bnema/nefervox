@@ -8,12 +8,12 @@ require (
 	bnema.dev/libnefer v0.5.0
 	bnema.dev/libnefer/ai v0.1.0
 	bnema.dev/neferclient v0.10.0
-	bnema.dev/nefergui v0.18.5
+	bnema.dev/nefergui v0.19.0
 	bnema.dev/wlturbo v0.7.0
 	bnema.dev/zerowrap v1.5.0
 	github.com/rs/zerolog v1.35.1
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/image v0.48.0
+	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
 )
@@ -28,6 +28,6 @@ require (
 	github.com/mattn/go-isatty v0.0.22 // indirect
 	github.com/stretchr/objx v0.8.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 )
