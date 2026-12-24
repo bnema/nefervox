@@ -122,6 +122,40 @@ func (d *testDesktop) state(t *testing.T, ctx context.Context) control.State {
 	return st
 }
 
+// await returns the first control state that satisfies ok. The executor follows
+// Wayland, which NeferWL can update before its control state.
+func (d *testDesktop) await(t *testing.T, ctx context.Context, what string, ok func(control.State) bool) control.State {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sub, err := unixsock.Subscribe(ctx, d.s.ID, control.WithRuntimeDir(d.s.RuntimeDir))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, sub.Close()) }()
+	for {
+		ev, err := sub.Next(ctx)
+		require.NoError(t, err, "waiting for %s", what)
+		if (ev.Kind == control.EventReset || ev.Kind == control.EventState) && ok(ev.State) {
+			return ev.State
+		}
+	}
+}
+
+// awaitFocus waits for window id to be focused on workspace ws.
+func (d *testDesktop) awaitFocus(t *testing.T, ctx context.Context, id uint64, ws int) {
+	t.Helper()
+	d.await(t, ctx, fmt.Sprintf("window %d focused on workspace %d", id, ws), func(st control.State) bool {
+		return st.FocusedID() == id && len(st.Outputs) == 1 && st.Outputs[0].Active == ws
+	})
+}
+
+// awaitClosed waits for window id to leave the control state.
+func (d *testDesktop) awaitClosed(t *testing.T, ctx context.Context, id uint64) control.State {
+	t.Helper()
+	return d.await(t, ctx, fmt.Sprintf("window %d closed", id), func(st control.State) bool {
+		return !slices.ContainsFunc(st.Windows, func(w control.Window) bool { return w.ID == id })
+	})
+}
+
 func (d *testDesktop) executors(t *testing.T) desktop.Executors {
 	t.Helper()
 	hl := highlight.NewLazy(d.display)
@@ -173,22 +207,23 @@ func isRing(img image.Image, x, y int) bool {
 	return true
 }
 
-// ringShots caps the shots awaitRing takes. The ring needed one or two in
-// measured runs.
-const ringShots = 10
+// ringWait bounds awaitRing. Under load the ring took up to 12 shots and 1 s
+// to show in 300 runs.
+const ringWait = 5 * time.Second
 
 // awaitRing checks that the ring's left border shows at the middle of rect.
 // The ring's 3px stroke starts 6px outside rect, or at the output's edge.
 // Each shot waits for the next presented frame, but nothing tells when the
 // ring is in one: Show returns once the layer surface exists, the
 // highlighter draws its first frame after configure and dmabuf feedback, and
-// the control state lists no layer surfaces. So it takes up to ringShots
-// shots, one presented frame apart, instead of one.
+// the control state lists no layer surfaces. So it takes shots, one presented
+// frame apart, until the ring shows.
 func (d *testDesktop) awaitRing(t *testing.T, ctx context.Context, output string, rect domain.Rect) {
 	t.Helper()
 	x, y := max(rect.X-5, 1), rect.Y+rect.H/2
 	var last string
-	for range ringShots {
+	shotsTaken := 0
+	for began := time.Now(); time.Since(began) < ringWait; shotsTaken++ {
 		shots, err := d.c.Shot(ctx, []string{output}, true, 10*time.Second)
 		require.NoError(t, err)
 		require.Len(t, shots, 1)
@@ -199,7 +234,7 @@ func (d *testDesktop) awaitRing(t *testing.T, ctx context.Context, output string
 		}
 		last = fmt.Sprint(img.At(x, y))
 	}
-	t.Fatalf("no ring at %d,%d after %d shots: last pixel %s", x, y, ringShots, last)
+	t.Fatalf("no ring at %d,%d after %d shots: last pixel %s", x, y, shotsTaken, last)
 }
 
 func TestDesktopStandardProtocols(t *testing.T) {
@@ -226,14 +261,14 @@ func TestDesktopStandardProtocols(t *testing.T) {
 	}
 	res := run(domain.ToolFocusWindow, domain.Action{Window: b})
 	require.Contains(t, res.Text, fmt.Sprintf("focused %d", b))
-	require.Equal(t, d.b, d.state(t, ctx).FocusedID())
+	d.awaitFocus(t, ctx, d.b, 2)
 	run(domain.ToolFocusWorkspace, domain.Action{Workspace: 1})
-	st = d.state(t, ctx)
-	require.Equal(t, 1, st.Outputs[0].Active)
-	require.Equal(t, d.a, st.FocusedID())
+	d.awaitFocus(t, ctx, d.a, 1)
 	for _, fullscreen := range []bool{true, false} {
 		run(domain.ToolToggleFullscreen, domain.Action{Window: a})
-		require.Equal(t, fullscreen, window(t, d.state(t, ctx), d.a).Fullscreen)
+		d.await(t, ctx, fmt.Sprintf("fullscreen %t", fullscreen), func(st control.State) bool {
+			return window(t, st, d.a).Fullscreen == fullscreen
+		})
 	}
 	res = run(domain.ToolLook, domain.Action{})
 	img, err := png.Decode(bytes.NewReader(res.Image))
@@ -246,9 +281,7 @@ func TestDesktopStandardProtocols(t *testing.T) {
 	run(domain.ToolHighlight, domain.Action{Area: &area, Label: "test"})
 	d.awaitRing(t, ctx, out.Name, domain.Rect{X: out.Width / 4, Y: out.Height / 4, W: out.Width / 4, H: out.Height / 4})
 	run(domain.ToolCloseWindow, domain.Action{Window: a})
-	for _, win := range d.state(t, ctx).Windows {
-		require.NotEqual(t, d.a, win.ID)
-	}
+	d.awaitClosed(t, ctx, d.a)
 }
 
 // inputMethod is a zwp_input_method_v2 client on the isolated session. NeferWL
@@ -495,8 +528,9 @@ func TestDesktopAgentConfirm(t *testing.T) {
 	res, err := a.Submit(ctx, domain.ModeDesktop, "Close the other terminal")
 	require.NoError(t, err)
 	require.Equal(t, "Closed the other terminal.", res.Summary)
-	require.Len(t, d.state(t, ctx).Windows, 1)
-	require.Equal(t, d.a, d.state(t, ctx).FocusedID())
+	st := d.awaitClosed(t, ctx, d.b)
+	require.Len(t, st.Windows, 1)
+	require.Equal(t, d.a, st.FocusedID())
 }
 
 func TestDesktopPointerFollowMouse(t *testing.T) {
