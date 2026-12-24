@@ -9,13 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"testing"
 	"time"
 
 	"bnema.dev/libnefer/ai"
 	"bnema.dev/libnefer/session"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -51,34 +51,35 @@ func isolate(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "")
 }
 
-func roots(t *testing.T) []string {
+// requireRemoved checks at the end of the test that s left no files behind. Call
+// it before registering the cleanup that closes s: cleanups run last to first.
+// Other programs may run sessions meanwhile, so only this one is looked at.
+func requireRemoved(t *testing.T, s *session.Session) {
 	t.Helper()
-	roots, err := filepath.Glob("/tmp/nvh-*")
-	require.NoError(t, err)
-	return roots
-}
-
-func newRoots(t *testing.T, before []string) []string {
-	t.Helper()
-	after := roots(t)
-	return slices.DeleteFunc(after, func(path string) bool { return slices.Contains(before, path) })
+	root := s.Root
+	assert.DirExists(t, root) // not require: an agent may call this from its goroutine
+	t.Cleanup(func() { assert.NoDirExists(t, root, "leaked session root") })
 }
 
 func setup(t *testing.T, onSession func(*session.Session)) (*core.Agent, *aimocks.MockChat, context.Context, string) {
 	t.Helper()
 	bin := requireTools(t)
 	isolate(t)
-	before := roots(t)
-	t.Cleanup(func() { require.Empty(t, newRoots(t, before), "leaked session roots") })
 	chat := aimocks.NewMockChat(t)
 	results := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
+	observe := func(s *session.Session) {
+		requireRemoved(t, s)
+		if onSession != nil {
+			onSession(s)
+		}
+	}
 	a := &core.Agent{
 		Planner: &planner.Planner{Chat: chat, Provider: ai.ChatGPT, Model: "m"},
 		Modes: map[domain.CommandMode]ports.Executors{
 			domain.ModeHeadless: headless.Executors{Opts: headless.Options{
-				Bin: bin, OnSession: onSession, ResultDir: results, Size: "1024x640", TTL: 2 * time.Minute,
+				Bin: bin, OnSession: observe, ResultDir: results, Size: "1024x640", TTL: 2 * time.Minute,
 			}},
 		},
 	}

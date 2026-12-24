@@ -4,8 +4,6 @@ import (
 	"bnema.dev/libnefer/control"
 	"bnema.dev/nefervox/internal/domain"
 	"github.com/stretchr/testify/require"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -13,27 +11,9 @@ import (
 func TestCheckMissingPrograms(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("NEFER"+"WL_BIN", "")
-	before, err := filepath.Glob("/tmp/nvh-*")
-	require.NoError(t, err)
 	for _, bin := range []string{"", "/nonexistent"} {
 		require.ErrorIs(t, (Executors{Opts: Options{Bin: bin}}).Check(), domain.ErrCapabilityMissing)
 	}
-	after, err := filepath.Glob("/tmp/nvh-*")
-	require.NoError(t, err)
-	for _, path := range after {
-		if !containsPath(before, path) {
-			_, err := os.Stat(path)
-			require.ErrorIs(t, err, os.ErrNotExist)
-		}
-	}
-}
-func containsPath(paths []string, path string) bool {
-	for _, candidate := range paths {
-		if candidate == path {
-			return true
-		}
-	}
-	return false
 }
 func TestCheckCaps(t *testing.T) {
 	for _, tc := range []struct {
