@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,8 +19,11 @@ func TestRunLaunch(t *testing.T) {
 		elapsed time.Duration
 		wantErr error
 	}{
-		{"new focus", 2 * time.Second, nil},
-		{"split focus events", 2 * time.Second, nil},
+		{"new focus", 2*time.Second + settleQuiet, nil},
+		{"split focus events", 2*time.Second + settleQuiet, nil},
+		{"workspace after focus", 2*time.Second + 5*time.Millisecond + settleQuiet, nil},
+		{"never settles", launchTimeout, nil},
+		{"focused just before the limit", launchTimeout, nil},
 		{"no window", launchTimeout, nil},
 		{"new window without focus", launchTimeout, nil},
 		{"old window focused", time.Second, domain.ErrFocusChanged},
@@ -41,12 +45,14 @@ func TestRunLaunch(t *testing.T) {
 				x.guard.recordLook(focusOf(c.Snapshot()))
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
+				done := make(chan struct{})
+				var wg sync.WaitGroup
 				sp.EXPECT().Spawn(entry, display).RunAndReturn(func(apps.Entry, string) (int, error) {
 					if tc.name == "spawn error" {
 						return 0, errors.New("private exec detail")
 					}
 					if tc.name != "no window" {
-						go func() {
+						wg.Go(func() {
 							time.Sleep(time.Second)
 							switch tc.name {
 							case "canceled":
@@ -65,13 +71,27 @@ func TestRunLaunch(t *testing.T) {
 										m.Windows[0].Activated = false
 									}
 								})
-								if tc.name == "new focus" || tc.name == "split focus events" {
+								if tc.name != "new window without focus" {
 									synctest.Wait()
-									time.Sleep(time.Second)
+									wait := time.Second
+									if tc.name == "focused just before the limit" {
+										wait = launchTimeout - time.Second - settleQuiet/2
+									}
+									<-time.After(wait)
 									update(func(m *model) { m.Windows[0].Activated = false; m.Windows[2].Activated = true })
 								}
+								switch tc.name {
+								case "workspace after focus":
+									<-time.After(5 * time.Millisecond)
+									update(func(m *model) {
+										w := m.Outputs[0].Workspaces
+										w[0].Active, w[1].Active = false, true
+									})
+								case "never settles":
+									churn(update, nil, nil, done)
+								}
 							}
-						}()
+						})
 					}
 					return 123, nil
 				}).Once()
@@ -83,9 +103,18 @@ func TestRunLaunch(t *testing.T) {
 				x.Granted(a)
 				start := time.Now()
 				got, err := x.Run(ctx, a)
+				elapsed := time.Since(start)
+				close(done) // before any assertion, so that churn ends
+				wg.Wait()
 				require.ErrorIs(t, err, tc.wantErr)
-				require.Equal(t, tc.elapsed, time.Since(start))
+				require.Equal(t, tc.elapsed, elapsed)
 				switch tc.name {
+				case "workspace after focus":
+					require.Contains(t, got.Text, "shows #2, focused 3")
+				case "never settles", "focused just before the limit":
+					require.Equal(t, "launched Editor; desktop still changing, look again", got.Text)
+					require.False(t, got.IsError)
+					require.NoError(t, x.guard.check(), "the launched window may keep focus")
 				case "new focus", "split focus events":
 					require.Contains(t, got.Text, "launched Editor")
 					require.NoError(t, x.guard.check())

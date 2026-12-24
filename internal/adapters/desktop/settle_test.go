@@ -102,9 +102,10 @@ func TestDesktopGestureInterruptedSettling(t *testing.T) {
 				})
 				start := time.Now()
 				_, err := x.Run(ctx, domain.Action{Tool: domain.ToolFocusWindow, Window: 2})
-				require.Equal(t, tt.elapsed, time.Since(start))
-				close(done)
+				elapsed := time.Since(start)
+				close(done) // before any assertion, so that churn ends
 				wg.Wait()
+				require.Equal(t, tt.elapsed, elapsed)
 				require.ErrorIs(t, err, tt.want)
 				// The gesture's own focus change is not held against it.
 				if tt.tripped {
