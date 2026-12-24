@@ -11,6 +11,15 @@ import (
 
 const actionTimeout = 2 * time.Second
 
+// settleQuiet is how long focus and the shown workspaces must hold still
+// before a gesture is complete. Under load the second half of a change followed
+// the first by under 4 ms in 1500 gestures on NeferWL.
+const settleQuiet = 50 * time.Millisecond
+
+// errUnsettled ends a gesture whose requested change arrived but whose effects
+// had not stopped: its focus is still the gesture's own, not an unexpected one.
+var errUnsettled = errors.New("desktop still changing")
+
 func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult, error) {
 	if a.Tool == domain.ToolLaunch {
 		if err := x.takeLaunchGrant(a.App); err != nil {
@@ -50,10 +59,11 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 			}
 			return domain.ToolResult{}, fmt.Errorf("%w: no active workspace on focused screen", domain.ErrActionFailed)
 		}
-		// The protocols do not say which windows a workspace holds, so the
-		// focus observed when the workspace became active is accepted.
-		// Any later change trips the guard.
-		return x.gesture(m, 0, focusedID, func() (model, error) {
+		// The protocols do not say which windows a workspace holds, so
+		// whatever has focus once focus and workspaces have settled is
+		// accepted, even a window that took it on its own, without user
+		// input. Any later change trips the guard.
+		return x.gesture(m, 0, focusedID, x.thenSettle(ctx, func() (model, error) {
 			if err := x.client.ActivateWorkspace(ctx, output, a.Workspace); err != nil {
 				return model{}, err
 			}
@@ -64,7 +74,7 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 				}
 				return w.Active, nil
 			})
-		})
+		}))
 	case domain.ToolFocusWindow, domain.ToolToggleFullscreen, domain.ToolCloseWindow:
 		w, ok := m.Window(a.Window)
 		if !ok {
@@ -82,7 +92,7 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 				return before
 			}
 		}
-		return x.gesture(m, a.Window, expected, func() (model, error) {
+		return x.gesture(m, a.Window, expected, x.thenSettle(ctx, func() (model, error) {
 			switch a.Tool {
 			case domain.ToolFocusWindow:
 				if err := x.client.Activate(ctx, w.ID); err != nil {
@@ -109,7 +119,7 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 				}
 				return x.waitModel(ctx, func(m model) (bool, error) { _, ok := m.Window(w.ID); return !ok, nil })
 			}
-		})
+		}))
 	default:
 		return domain.ToolResult{}, fmt.Errorf("%w: %s is not a desktop tool", domain.ErrActionFailed, a.Tool)
 	}
@@ -117,14 +127,15 @@ func (x *executor) Run(ctx context.Context, a domain.Action) (domain.ToolResult,
 
 // gesture runs a window or workspace request. On success, expected names the
 // focus the gesture may leave from the model where it completed; any other
-// focus trips the guard. Failed or uncertain gestures keep the focus from before.
+// focus trips the guard. Failed or uncertain gestures keep the focus from before,
+// unless their change arrived and only did not settle (errUnsettled).
 func (x *executor) gesture(before model, id uint64, expected func(after model) uint64, run func() (model, error)) (domain.ToolResult, error) {
 	if err := x.guard.begin(false); err != nil {
 		return domain.ToolResult{}, err
 	}
 	focus := focusedID(before)
 	after, err := run()
-	if err == nil {
+	if err == nil || errors.Is(err, errUnsettled) {
 		focus = expected(after)
 	}
 	x.guard.settle(focus)
@@ -135,6 +146,69 @@ func (x *executor) gesture(before model, id uint64, expected func(after model) u
 		return domain.ToolResult{}, err
 	}
 	return domain.ToolResult{Text: deltaText(after, id)}, nil
+}
+
+// thenSettle follows a successful request with settled. One actionTimeout
+// covers both waits.
+func (x *executor) thenSettle(ctx context.Context, run func() (model, error)) func() (model, error) {
+	return func() (model, error) {
+		limit := time.NewTimer(actionTimeout)
+		defer limit.Stop()
+		if _, err := run(); err != nil {
+			return model{}, err
+		}
+		return x.settled(ctx, limit.C)
+	}
+}
+
+// settled waits until a gesture's effects stop arriving and returns the model.
+// A compositor reports focus and workspaces through separate protocols in no
+// fixed order, so the change a gesture waited for can precede the rest: taken
+// for the user's, or leaving the next gesture an outdated model. Other changes,
+// such as titles, do not delay it. At limit the action is uncertain, as when
+// its change does not arrive. A canceled or unsettled wait returns the latest
+// model with errUnsettled.
+func (x *executor) settled(ctx context.Context, limit <-chan time.Time) (model, error) {
+	quiet := time.NewTimer(settleQuiet)
+	defer quiet.Stop()
+	changed := x.client.Changed()
+	last := shownState(x.client.Snapshot())
+	for {
+		select {
+		case <-changed:
+			changed = x.client.Changed()
+			if now := shownState(x.client.Snapshot()); now != last {
+				last = now
+				quiet.Reset(settleQuiet)
+			}
+			continue
+		case <-quiet.C:
+			return x.client.Snapshot(), x.guard.check()
+		case <-limit:
+			if err := x.guard.check(); err != nil {
+				return model{}, err
+			}
+			return x.client.Snapshot(), fmt.Errorf("%w: %w", domain.ErrActionUncertain, errUnsettled)
+		case <-x.guard.done:
+			if err := x.LossErr(); err != nil {
+				return model{}, err
+			}
+			return model{}, context.Canceled
+		case <-ctx.Done():
+			return x.client.Snapshot(), fmt.Errorf("%w: %w", errUnsettled, ctx.Err())
+		}
+	}
+}
+
+// shownState names the focus and the workspace shown on each screen.
+func shownState(m model) string {
+	s := fmt.Sprint(focusOf(m))
+	for _, o := range m.Outputs {
+		if w, ok := activeWorkspace(m, o.Name); ok {
+			s += fmt.Sprintf(" %q#%d", o.Name, w.Number)
+		}
+	}
+	return s
 }
 
 func (x *executor) waitModel(ctx context.Context, matched func(model) (bool, error)) (model, error) {
