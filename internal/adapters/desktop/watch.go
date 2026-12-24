@@ -247,7 +247,10 @@ func (g *watchGuard) restrictGestureFocus(allowed func(model) bool) error {
 func (g *watchGuard) settle(focus uint64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	current := focusOf(g.view.Snapshot())
+	m := g.view.Snapshot()
+	// Still in flight: only the gesture's restriction can trip here.
+	g.checkModelLocked(m)
+	current := focusOf(m)
 	g.gestureFocus = nil
 	g.inFlight, g.focus = false, focusState{focus, current.seq}
 	g.focusSettleUntil = time.Time{}
