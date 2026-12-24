@@ -7,7 +7,7 @@ require (
 	bnema.dev/kvconf v0.2.0
 	bnema.dev/libnefer v0.5.0
 	bnema.dev/libnefer/ai v0.1.0
-	bnema.dev/libnefer/gui v0.20.0
+	bnema.dev/libnefer/gui v0.20.1
 	bnema.dev/libnefer/wayland v0.11.1
 	bnema.dev/wlturbo v0.7.0
 	bnema.dev/zerowrap v1.5.0
