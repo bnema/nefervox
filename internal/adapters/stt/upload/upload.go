@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"strings"
 
 	"bnema.dev/nefervox/internal/domain"
@@ -26,7 +27,7 @@ type Request struct {
 	Header  http.Header
 	Audio   domain.Audio
 	Fields  map[string]string // empty values are skipped
-	Client  *http.Client      // default: http.DefaultClient; ctx bounds the request
+	Client  *http.Client      // optional; redirects are never followed; ctx bounds the request
 	FileKey string            // multipart field of the audio, default "file"
 }
 
@@ -61,23 +62,24 @@ func Do(ctx context.Context, r Request) (string, error) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.URL, &body)
 	if err != nil {
-		return "", err
+		return "", errors.New("invalid request URL") // the cause can quote a password
 	}
 	for k, vs := range r.Header {
 		req.Header[k] = vs
 	}
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	req.Header.Set("Accept", "application/json")
-	client := r.Client
-	if client == nil {
-		client = http.DefaultClient
+	var client http.Client // a copy: the caller's client is not modified
+	if r.Client != nil {
+		client = *r.Client
 	}
+	client.Transport = noRedirect{client.Transport}
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("send: %w", err)
+		return "", fmt.Errorf("send: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
@@ -98,4 +100,35 @@ func Do(ctx context.Context, r Request) (string, error) {
 		return "", errors.New("unexpected response")
 	}
 	return strings.TrimSpace(out.Text), nil
+}
+
+// noRedirect removes the Location of redirects, so that http.Client returns them
+// as they are: following one could send the credentials and the audio to another
+// host. CheckRedirect is not enough, as the error for a malformed Location
+// quotes it.
+type noRedirect struct{ next http.RoundTripper } // nil means http.DefaultTransport
+
+func (t noRedirect) RoundTrip(req *http.Request) (*http.Response, error) {
+	next := t.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	resp, err := next.RoundTrip(req)
+	if err != nil {
+		return resp, err
+	}
+	if resp.StatusCode/100 == 3 {
+		resp.Header.Del("Location")
+	}
+	return resp, nil
+}
+
+// withoutURL drops the request URL that net/http puts around an error, and keeps
+// the cause.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return ue.Err
+	}
+	return err
 }
