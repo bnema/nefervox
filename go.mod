@@ -3,7 +3,7 @@ module bnema.dev/nefervox
 go 1.27.4
 
 require (
-	bnema.dev/go-wayland-bindings v0.2.0
+	bnema.dev/go-wayland-bindings v0.4.0
 	bnema.dev/kvconf v0.2.0
 	bnema.dev/libnefer v0.5.0
 	bnema.dev/libnefer/ai v0.1.1
