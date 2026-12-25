@@ -6,7 +6,7 @@ require (
 	bnema.dev/go-wayland-bindings v0.2.0
 	bnema.dev/kvconf v0.2.0
 	bnema.dev/libnefer v0.5.0
-	bnema.dev/libnefer/ai v0.1.0
+	bnema.dev/libnefer/ai v0.1.1
 	bnema.dev/libnefer/gui v0.20.1
 	bnema.dev/libnefer/wayland v0.11.1
 	bnema.dev/wlturbo v0.7.0
@@ -22,7 +22,7 @@ require (
 	bnema.dev/purego v0.13.0-bnema.4 // indirect
 	bnema.dev/purego-vulkan v0.8.0 // indirect
 	bnema.dev/purego-xkbcommon v0.3.0 // indirect
-	github.com/coder/websocket v1.8.14 // indirect
+	github.com/coder/websocket v1.8.16 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect
